@@ -19,7 +19,7 @@ const KINDS = {
   note:{i:'📝',l:'Note'}, photo:{i:'📷',l:'Photo'}, video:{i:'🎬',l:'Video'},
   receipt:{i:'🧾',l:'Receipt'}, ticket:{i:'🎫',l:'Ticket'}, email:{i:'✉️',l:'Email'},
   event:{i:'📅',l:'Event'}, document:{i:'📄',l:'Document'}, link:{i:'🔗',l:'Link'},
-  data:{i:'◆',l:'Data'}, diary:{i:'📔',l:'Diary'},
+  data:{i:'◆',l:'Data'}, diary:{i:'📔',l:'Diary'}, transaction:{i:'💳',l:'Transaction'},
 };
 const kind = k => KINDS[k] || {i:'◆', l:k||'Item'};
 const PTYPE = {HOME:'Home',INFERRED_HOME:'Home',WORK:'Work',INFERRED_WORK:'Work',
@@ -640,7 +640,8 @@ async function renderOverview() {
       const dr = S.drift?.get(ds); if (dr && metric === 'drift') ydrift++;
       const v = dayValue(ds, metric);
       const tip = `${fmtDay(ds, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'})}${s ? ' · ' + fmtKm(s.km) + ' · ' + s.v + ' places' : ''}${it ? ' · ' + it.length + ' items' : ''}${metric === 'drift' && dr ? ` · GPS drift: ${fmtKm(dr.fake)} of fake movement (${dr.n} points, up to ${fmtKm(dr.maxErr)} off)` : ''}`;
-      cells += `<i data-d="${ds}" class="l${level(v)}${it && metric !== 'items' ? ' it' : ''}${ds === today ? ' today' : ''}" title="${esc(tip)}"></i>`;
+      const own = it && it.some(x => x.kind !== 'transaction');
+      cells += `<i data-d="${ds}" class="l${level(v)}${own && metric !== 'items' ? ' it' : ''}${ds === today ? ' today' : ''}" title="${esc(tip)}"></i>`;
     }
     years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${metric === 'drift' ? (ydays ? `${ydrift} of ${ydays} days with drift` : '') : ydays ? ydays + ' days · ' + fmtKm(ykm) : ''}</small></span></div>
       <div class="months">${months}</div><div class="cal">${cells}</div></div>`;
@@ -1412,7 +1413,7 @@ async function renderData() {
       <p>Data lives only in this browser. Export a backup file to keep it safe, or to move it to your phone/computer and restore it there.</p>
       <label><input type="checkbox" id="bkTl" checked> Include timeline data</label>
       <label><input type="checkbox" id="bkFiles" checked> Include photos and files</label>
-      <div class="btns"><button class="primary" id="bkOut">Export backup</button><button id="bkInBtn">Restore backup…</button></div>
+      <div class="btns"><button class="primary" id="bkOut">Export backup</button><button id="bkInBtn">Restore backup or import file…</button></div>
       <input type="file" id="bkIn" accept=".json,.lifelog" hidden><p id="bkProg" class="mute"></p></div>
 
     <div class="card"><h3>Storage</h3>
@@ -1478,7 +1479,11 @@ async function importBackup(file, onProg) {
   if (d.format !== 'lifelog-backup') throw new Error('Not a Lifelog backup file');
   if (d.days) { onProg('Restoring timeline…'); await dbClear('days'); await dbClear('trips'); await dbPutMany('days', d.days); await dbPutMany('trips', d.trips || []); await dbPut('meta', d.summary || {}, 'summary'); if (d.timelineInfo) await dbPut('meta', d.timelineInfo, 'timelineInfo'); }
   if (d.places) { // merge: keep names from either side
-    const merged = d.places.map(p => { const o = S.places.get(p.id); return o ? {...p, name: p.name || o.name, cat: p.cat || o.cat, alias: p.alias || o.alias, keep: p.keep || o.keep, g: p.g || o.g} : p; });
+    // works for full backups and for partial files that only carry {id, name, cat}
+    const merged = d.places.map(p => { const o = S.places.get(p.id); if (!o) return p.ll ? p : null;
+      const {en, edays, ...base} = o;
+      return {...base, ...p, name: p.name || o.name, cat: p.cat || o.cat, alias: p.alias || o.alias, keep: p.keep || o.keep, g: p.g || o.g,
+        ll: p.ll || o.ll, n: p.n ?? o.n, days: p.days || o.days, type: p.type || o.type}; }).filter(Boolean);
     await dbPutMany('places', merged);
   }
   if (d.blobs) {
