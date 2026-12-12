@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Your data is in IndexedDB, not here.
-const CACHE = 'lifelog-v13';
+const CACHE = 'lifelog-v14';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.json', 'icon.svg',
   'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css',
   'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',

@@ -968,6 +968,7 @@ async function renderDay(date) {
       if (v.raws.length > 1) notes.push(`${v.raws.length} visits merged`);
       if (moved && !v.from) notes.push('includes nearby spots you merged');
       if (v.note) notes.push('↻ ' + esc(v.note));
+      if (S.phantomIds?.has(v.pid)) notes.push('⚠️ Google\'s location for this place looks wrong');
       const title = v.lunchAtWork ? 'Lunch break <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : esc(placeName(v.pid));
       return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}"><span class="tm">${st}</span><span class="ic">${v.lunchAtWork ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
@@ -1190,6 +1191,8 @@ async function openPlace(pid, ctx) {
     <div class="chips catchips">${Object.entries(CATS).map(([k, c]) => `<button type="button" data-c="${k}" class="${(p.cat || auto) === k ? 'on' : ''}">${c.i} ${esc(c.l)}</button>`).join('')}</div>
     <div class="btns"><button class="primary" id="plSave">Save</button>${!p.g ? '<button id="plGeo">Look up address</button>' : ''}
       <a href="https://www.google.com/maps/search/?api=1&query=${p.ll[0]},${p.ll[1]}${pid.startsWith('Ch') ? '&query_place_id=' + encodeURIComponent(pid) : ''}" target="_blank" rel="noopener"><button>Open in Google Maps</button></a></div>
+    ${p.llGoogle ? `<div class="warnbox"><small>📍 Moved by you from Google's location${p.gGoogle?.name ? ` (${esc(p.gGoogle.name)})` : ''}, ${fmtKm(hav(p.llGoogle, p.ll))} away, to where your phone was.</small> <button id="plUnmove">Undo move</button></div>`
+      : S.phantomIds?.has(pid) ? `<div class="warnbox"><small>⚠️ Google's location for this place looks wrong: your phone was somewhere else on almost every visit.</small> <a href="#/cleanup"><button>Fix in Clean up</button></a></div>` : ''}
     ${ctx?.from ? `<div class="warnbox"><small>↻ Shown here because ${esc(ctx.note)}.</small> <button id="plNotAuto">No, I was at ${esc(placeName(ctx.from))}</button></div>`
       : ctx?.lunchAtWork ? `<div class="warnbox"><small>🍽 This short stay at lunch time is shown as a lunch break. If you know where you ate, pick it under “I wasn't here”.</small></div>` : ''}
     ${movedHere.length && !ctx?.from ? `<div class="warnbox"><small>This stay includes ${movedHere.length} visit${movedHere.length > 1 ? 's' : ''} that Google placed at ${[...new Set(movedHere.map(x => esc(placeName(x.pid) === placeName(pid) ? 'a nearby spot' : placeName(x.pid))))].join(', ')}.</small>
@@ -1220,6 +1223,7 @@ async function openPlace(pid, ctx) {
       closeModal(); toast(`Now counted as ${placeName(target)}`); route();
     });
     $$('[data-unmerge]', b).forEach(btn => btn.onclick = async () => { await mergePlace(btn.dataset.unmerge, null); openPlace(pid, ctx); route(); });
+    if ($('#plUnmove', b)) $('#plUnmove', b).onclick = async () => { await unmovePlace(p); await recomputeSummaries(p.edays); closeModal(); route(); toast('Moved back'); };
     if ($('#plNotAuto', b)) $('#plNotAuto', b).onclick = async () => { await reassignVisits(ctx.raws.filter(x => resolveVisit(x).from === ctx.from), ctx.from); closeModal(); toast(`Counted as ${placeName(ctx.from)}`); route(); };
     const uv = $('#plUndoVisit', b);
     if (uv) uv.onclick = async () => { await reassignVisits(ctx.raws, null); closeModal(); route(); };
@@ -1504,6 +1508,65 @@ async function ensureDrift() {
 
 // ---------------------------------------------------------------- place clean-up
 // Rarely visited places right next to a frequently visited one are probably drift.
+// ---- Places at the wrong spot: Google's coordinates for a place id can be wrong (a business
+// moved, closed, or its id now points elsewhere). Found by comparing with your phone's own GPS.
+const median = a => { const b = [...a].sort((x, y) => x - y); return b[b.length >> 1]; };
+async function findPhantoms() {
+  const acc = new Map();
+  for (const d of await dbAll('days')) for (const v of d.v) {
+    const p = S.places.get(v.pid); if (!p?.ll || p.llGoogle || p.phOk) continue;
+    const m0 = minOfDay(v.s, d.date), m1 = minOfDay(v.e, d.date);
+    const pts = d.p.filter(x => x[2] >= m0 - 5 && x[2] <= m1 + 5); if (pts.length < 3) continue;
+    const c = [median(pts.map(x => x[0])), median(pts.map(x => x[1]))];
+    let a = acc.get(v.pid); if (!a) acc.set(v.pid, a = {n: 0, far: [], days: []});
+    a.n++; if (hav(c, p.ll) > 1000) { a.far.push(c); a.days.push(d.date); }
+  }
+  const out = [];
+  for (const [pid, a] of acc) {
+    if (a.n < 3 || a.far.length / a.n < 0.7) continue;
+    const ll = [median(a.far.map(c => c[0])), median(a.far.map(c => c[1]))];
+    if (median(a.far.map(c => hav(c, ll))) > 400) continue;     // scattered: drift, not a moved place
+    const p = S.places.get(pid), days = [...new Set(a.days)].sort();
+    // what you paid for on those days hints at the real name
+    const shops = new Map();
+    const NOT_A_PLACE = /bil|kollektivtrafik|telefoni|bostad|internet|tv\/|bredband|fack|bank|försäkring|övrigt/i;
+    for (const day of days) for (const t of new Set((S.byDay.get(day) || []).filter(i => i.kind === 'transaction' && !i.pid && !/taxi|parker|easypark|betala p/i.test(i.title) && !(i.tags || []).some(t => NOT_A_PLACE.test(t))).map(i => i.title))) shops.set(t, (shops.get(t) || 0) + 1);
+    const top = [...shops].sort((x, y) => y[1] - x[1])[0];
+    const shop = top && top[1] >= Math.max(3, days.length * 0.4) ? {title: top[0], days: top[1],
+      food: [...S.items.values()].some(i => i.kind === 'transaction' && i.title === top[0] && (i.tags || []).some(t => /lunch|restaurang/i.test(t)))} : null;
+    let near = null;
+    for (const q of S.places.values()) { if (q.alias || q.id === pid || (q.en ?? q.n ?? 0) < 5) continue; const d = hav(q.ll, ll); if (d < 400 && (!near || d < near.d)) near = {id: q.id, d}; }
+    out.push({pid, n: a.n, far: a.far.length, ll, off: hav(ll, p.ll), days, shop, near});
+  }
+  S.phantoms = out.sort((x, y) => y.far - x.far);
+  S.phantomIds = new Set(out.map(x => x.pid));
+  return S.phantoms;
+}
+async function movePlace(ph, name) {
+  const p = S.places.get(ph.pid);
+  p.llGoogle = p.ll; p.ll = ph.ll; if (p.g) { p.gGoogle = p.g; delete p.g; }
+  if (name) p.name = name;
+  if (ph.shop && name === ph.shop.title && ph.shop.food && !p.cat) p.cat = 'restaurant';
+  await dbPut('places', p);
+  // purchases at this shop on those days become part of the visits
+  let n = 0;
+  if (ph.shop && name === ph.shop.title) {
+    for (const it of S.items.values()) {
+      if (it.kind !== 'transaction' || it.pid || it.link === 'none' || it.title !== ph.shop.title || !ph.days.includes(it.day)) continue;
+      const rec = await dbGet('days', it.day); if (!rec) continue;
+      linkItem(it, p.id, 'auto', dayVisitsOf(rec)); it.linkWhy = 'same shop as your visits here'; await dbPut('items', it); n++;
+      S.shopFix[itemShopKey(it)] = p.id;
+    }
+    await dbPut('meta', S.shopFix, 'shopFix');
+  }
+  computeEff(); indexItems(); S.phantoms = null; S.phantomIds?.delete(p.id);
+  return n;
+}
+async function unmovePlace(p) {
+  p.ll = p.llGoogle; delete p.llGoogle; if (p.gGoogle) { p.g = p.gGoogle; delete p.gGoogle; }
+  await dbPut('places', p); computeEff(); S.phantoms = null;
+}
+
 function mergeSuggestions() {
   const roots = [...S.places.values()].filter(p => !p.alias && p.en > 0);
   const out = [];
@@ -1519,11 +1582,22 @@ function mergeSuggestions() {
   }
   return out.sort((a, b) => b.q.en - a.q.en || a.d - b.d);
 }
-function renderCleanup() {
+async function renderCleanup() {
   const el = $('#v-cleanup');
+  if (!S.phantoms) { el.innerHTML = '<p class="mute">Checking places against your GPS…</p>'; await findPhantoms(); }
+  const phs = S.phantoms;
   const sug = mergeSuggestions(), lim = S.cuLimit || 100;
   const merged = [...S.places.values()].filter(p => p.alias).length, vfix = Object.keys(S.visitFix).length;
   el.innerHTML = `<p><a href="#/places">← Places</a></p><h2>Clean up places</h2>
+    ${phs.length ? `<h3>Places at the wrong spot</h3>
+    <p class="mute">Google put these visits at a place where your phone wasn't: every time, your GPS was in one other spot. This happens when a business moves or closes and its Google place now points somewhere else. Moving the place puts its visits where you really were.</p>
+    <ol class="feed" id="cuPh">${phs.map((x, i) => `<li class="rev" data-i="${i}"><span class="ic">⚠️</span><div class="bd">
+      <b>${esc(placeName(x.pid))}</b> <span class="mute"><small>· ${x.n} visits, ${x.days[0].slice(0, 4)}${x.days.at(-1).slice(0, 4) !== x.days[0].slice(0, 4) ? '–' + x.days.at(-1).slice(0, 4) : ''}</small></span>
+      <div class="sub">Your phone was ${fmtKm(x.off)} away in ${x.far} of ${x.n} visits${x.near ? `, ${fmtKm(x.near.d)} from ${esc(placeName(x.near.id))}` : ''} · <a href="#/day/${x.days.at(-1)}">see a day</a></div>
+      ${x.shop ? `<div class="sub">💳 You paid at <b>${esc(x.shop.title)}</b> on ${x.shop.days} of these days.</div>` : ''}
+      <div class="form" style="margin-top:.35em"><label>Real name</label><input data-name value="${esc(x.shop?.title || '')}" placeholder="Name of the place you were at (optional)"></div>
+      <div class="btns" style="margin-top:.35em"><button class="primary" data-act="move">Move to where I was</button><button data-act="ok">Google is right</button></div></div></li>`).join('')}</ol>
+    <h3>Drift</h3>` : ''}
     <p class="mute">${sug.length ? `${sug.length} rarely visited spots lie within 250 m of a place you visit often. They are probably GPS drift. Merging one moves its visits to the real place: they stay in your timeline, but not at that spot on the map.` : 'No suggestions right now.'}
     ${merged || vfix ? ` You have merged ${merged} place${merged === 1 ? '' : 's'}${vfix ? ` and reassigned ${vfix} single visit${vfix === 1 ? '' : 's'}` : ''}; open the target place to undo.` : ''}</p>
     ${sug.length ? `<div class="btns" style="margin-bottom:1em"><button id="cuAll">Merge all ${sug.length}</button></div>` : ''}
@@ -1539,7 +1613,20 @@ function renderCleanup() {
     computeEff(); await recomputeSummaries(); toast(`Merged ${sug.length} spots`); renderCleanup();
   };
   const more = $('#cuMore', el); if (more) more.onclick = () => { S.cuLimit = lim + 200; renderCleanup(); };
-  $('ol.feed', el).onclick = async e => {
+  const phl = $('#cuPh', el);
+  if (phl) phl.onclick = async e => {
+    const btn = e.target.closest('button[data-act]'); if (!btn) return;
+    const li = btn.closest('li[data-i]'), x = phs[+li.dataset.i], p = S.places.get(x.pid), was = placeName(x.pid);
+    btn.disabled = true;
+    if (btn.dataset.act === 'move') {
+      const n = await movePlace(x, $('[data-name]', li).value.trim());
+      await recomputeSummaries(x.days);
+      li.querySelector('.btns').innerHTML = `<small class="mute">Moved “${esc(was)}” to where you were${n ? ` · ${n} purchases joined the visits` : ''} · undo from the place</small>`;
+    } else { p.phOk = true; await dbPut('places', p); S.phantomIds?.delete(p.id); li.querySelector('.btns').innerHTML = '<small class="mute">Kept</small>'; }
+    li.style.opacity = .5; $('[data-name]', li)?.closest('.form')?.remove();
+  };
+  const sugList = [...el.querySelectorAll('ol.feed')].find(o => o.id !== 'cuPh');
+  if (sugList) sugList.onclick = async e => {
     const btn = e.target.closest('button[data-act]'); if (!btn) return;
     const li = btn.closest('li[data-p]'), p = S.places.get(li.dataset.p);
     if (btn.dataset.act === 'open') return openPlace(p.id);
@@ -1556,7 +1643,8 @@ function renderPlaces() {
   setTimeout(() => pMap.invalidateSize(), 0);
   const list = [...S.places.values()].filter(p => !p.alias && p.en).sort((a, b) => b.en - a.en);
   const sugg = mergeSuggestions().length;
-  $('#pTools').innerHTML = `<a href="#/cleanup"><button>${sugg ? `🧹 Clean up places (${sugg} suggestions)` : '🧹 Clean up places'}</button></a>`;
+  const nph = S.phantomIds?.size || 0;
+  $('#pTools').innerHTML = `<a href="#/cleanup"><button>🧹 Clean up places${sugg || nph ? ` (${[nph ? nph + ' at the wrong spot' : '', sugg ? sugg + ' suggestions' : ''].filter(Boolean).join(', ')})` : ''}</button></a>`;
   pLayer.clearLayers();
   const max = list[0]?.en || 1, b = [];
   for (const p of list) {
@@ -1753,6 +1841,7 @@ async function loadState() {
 async function boot() {
   await openDB();
   await loadState();
+  setTimeout(() => findPhantoms().catch(console.error), 2500);
   wireDay();
   $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.target.closest('.mclose')) closeModal(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
