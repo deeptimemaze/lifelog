@@ -19,7 +19,7 @@ const KINDS = {
   note:{i:'📝',l:'Note'}, photo:{i:'📷',l:'Photo'}, video:{i:'🎬',l:'Video'},
   receipt:{i:'🧾',l:'Receipt'}, ticket:{i:'🎫',l:'Ticket'}, email:{i:'✉️',l:'Email'},
   event:{i:'📅',l:'Event'}, document:{i:'📄',l:'Document'}, link:{i:'🔗',l:'Link'},
-  data:{i:'◆',l:'Data'}, diary:{i:'📔',l:'Diary'}, transaction:{i:'💳',l:'Transaction'},
+  data:{i:'◆',l:'Data'}, diary:{i:'📔',l:'Diary'}, transaction:{i:'💳',l:'Transaction'}, concert:{i:'🎤',l:'Concert'},
 };
 const kind = k => KINDS[k] || {i:'◆', l:k||'Item'};
 const PTYPE = {HOME:'Home',INFERRED_HOME:'Home',WORK:'Work',INFERRED_WORK:'Work',
@@ -555,6 +555,55 @@ function rowToItem(o) {
     kind: kKind ? String(o[kKind]).toLowerCase() : 'data', meta};
 }
 
+// setlist.fm export (Date, Artist, Venue, City, Country, Tour, Songs, Setlist ID, URL):
+// one concert per night and venue; the act with the longest set is the headliner
+const isSetlistFm = rows => rows.length && ['Artist', 'Venue', 'Setlist ID'].every(k => k in rows[0]);
+function setlistToCands(rows) {
+  const groups = new Map();
+  for (const r of rows) {
+    if (!/^\d{4}-\d\d-\d\d$/.test((r.Date || '').trim())) continue;
+    const k = r.Date.trim() + '|' + shopKey(r.Venue) + '|' + shopKey(r.City);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  return [...groups.values()].map(g => {
+    const songs = r => (r.Songs || '').split(';').map(x => x.trim()).filter(Boolean);
+    const acts = [...g].reverse().sort((a, b) => songs(b).length - songs(a).length);
+    const head = acts[0], others = acts.slice(1).map(r => r.Artist);
+    const text = acts.map(r => { const l = songs(r); return `${r.Artist}${r.Tour ? ' · ' + r.Tour : ''}${l.length ? '\n' + l.map((x, i) => `${i + 1}. ${x}`).join('\n') : ''}`; }).join('\n\n');
+    const date = head.Date.trim();
+    return {id: 'setlist-' + date + '-' + shopKey(head.Venue).replace(/ /g, '-'), kind: 'concert', t: date + 'T00:00', allDay: true, sure: true,
+      title: head.Artist + (others.length ? ' (with ' + others.join(', ') + ')' : ''), text, url: head.URL || '', tags: ['concert'],
+      meta: {Venue: head.Venue, City: head.City, Country: head.Country, Tour: head.Tour, Artists: acts.map(r => r.Artist).join(', ')}};
+  });
+}
+// a concert belongs to your visit at the venue that day; if no place matches the venue's name,
+// the day's only evening outing is used as a guess
+async function linkConcert(it) {
+  if (it.pid || it.link === 'none' || !it.meta?.Venue) return;
+  const rec = await dbGet('days', it.day); if (!rec) return;
+  const vis = dayVisitsOf(rec).filter(v => !/^(home|work|family|friends|school)$/.test(placeCat(S.places.get(v.pid)) || '') && !/HOME|WORK/.test(S.places.get(v.pid)?.type || ''));
+  const vk = shopKey(it.meta.Venue);
+  const known = new Set([...S.items.values()].filter(x => x.kind === 'concert' && x.pid && x.link !== 'none' && x.id !== it.id && shopKey(x.meta?.Venue) === vk).map(x => rootOf(x.pid)));
+  const GEN = new Set(['the', 'och', 'and', 'stockholm', 'club', 'klubb', 'bar', 'live', 'hall', 'scen', 'scene', 'stage', 'arena']);
+  const vt = shopKey(it.meta.Venue).split(' ').filter(t => t.length > 2 && !GEN.has(t));
+  const nameOf = p => shopKey([p?.name, p?.g?.name].join(' ')).split(' ');
+  const textOf = p => shopKey([p?.name, p?.g?.name, p?.g?.display].join(' ')).split(' ');
+  let v = vt.length && vis.find(v => { const t = new Set(textOf(S.places.get(v.pid))); return vt.every(x => t.has(x)); });
+  let why = 'the place matches the venue';
+  if (!v) { v = vis.find(v => known.has(v.pid)); if (v) why = 'same place as another concert at this venue'; }
+  if (!v && vt.length) v = vis.find(v => { const t = new Set(nameOf(S.places.get(v.pid))); return vt.some(x => x.length >= 5 && t.has(x)); });
+  if (!v) {
+    const eve = vis.filter(v => v.e > it.day + 'T21:00' && v.s < it.day + 'T23:30' && minsBetween(v.s, v.e) >= 60);
+    if (eve.length !== 1) return;
+    v = eve[0]; why = 'guess: your only evening outing that day';
+  } else if (why === 'the place matches the venue') {
+    const p = S.places.get(v.pid);
+    if (p && !p.cat) { p.cat = 'music'; await dbPut('places', p); }
+  }
+  linkItem(it, v.pid, 'auto', vis); it.linkWhy = why;
+}
+
 async function resizeImage(file, max, q=0.82) {
   let bmp;
   try { bmp = await createImageBitmap(file, {imageOrientation: 'from-image'}); }
@@ -589,6 +638,7 @@ async function analyzeFiles(files, ctxDay) {
         const txt = await f.text();
         let rows = /\.json$/i.test(f.name) ? JSON.parse(txt) : parseCsv(txt);
         if (!Array.isArray(rows)) rows = rows.items || rows.data || rows.records || Object.values(rows).find(Array.isArray) || [];
+        if (isSetlistFm(rows)) { out.push(...setlistToCands(rows)); continue; }
         for (const r of rows) { const it = rowToItem(r); out.push({...it, sure: !!it.t, t: it.t || fallback(f), title: it.title || f.name}); }
       } else {
         const t = timeFromName(f.name);
@@ -603,8 +653,10 @@ async function saveCandidates(cands, keepOriginal, onProg) {
   let i = 0;
   for (const c of cands) {
     onProg && onProg(++i, cands.length);
-    const it = {id: uid(), kind: c.kind, t: c.t, t2: c.t2 || null, title: c.title || '', text: c.text || '', tags: [], url: c.url || '',
+    const it = {id: c.id || uid(), kind: c.kind, t: c.t, t2: c.t2 || null, allDay: !!c.allDay, title: c.title || '', text: c.text || '', tags: c.tags || [], url: c.url || '',
       ll: c.ll || null, llSrc: c.ll ? 'file' : null, meta: c.meta || {}, created: Date.now(), src: 'import'};
+    const old = S.items.get(it.id);
+    if (old && (old.pid || old.link === 'none')) Object.assign(it, {pid: old.pid, link: old.link, linkWhy: old.linkWhy, t: old.t, allDay: old.allDay, ll: old.ll, llSrc: old.llSrc, created: old.created});
     const f = c.file;
     if (f) {
       it.fname = f.name; it.mime = f.type || ''; it.size = f.size;
@@ -619,9 +671,15 @@ async function saveCandidates(cands, keepOriginal, onProg) {
         if (!(c.kind === 'video' && f.size > 200e6)) { it.blob = uid(); await dbPut('blobs', f, it.blob); }
       }
     }
-    if (!it.ll) { const ll = await locationAt(it.t); if (ll) { it.ll = ll; it.llSrc = 'timeline'; } }
+    it.day = dayOf(it.t);
+    if (it.kind === 'concert') await linkConcert(it);
+    if (!it.ll && !it.allDay) { const ll = await locationAt(it.t); if (ll) { it.ll = ll; it.llSrc = 'timeline'; } }
     it.day = dayOf(it.t); S.items.set(it.id, it);
     await dbPut('items', it);
+  }
+  for (const c of cands) {
+    const it = S.items.get(c.id); if (!it || it.kind !== 'concert' || it.pid) continue;
+    await linkConcert(it); if (it.pid) await dbPut('items', it);
   }
   indexItems();
 }
@@ -951,7 +1009,7 @@ async function openItem(id) {
   const sk = it.title ? itemShopKey(it) : '', rule = S.shopFix[sk];
   const at = visitFor(it, visits);
   const linkHtml = at ? `<div class="linkbox">📍 Part of your visit at <a href="#" id="iPlace">${esc(placeName(at.pid))}</a> <span class="mute">${hm(at.s < it.day ? it.day + 'T00:00' : at.s)}–${dayOf(at.e) > it.day ? '→' : hm(at.e)}</span>
-      <span class="mute">${it.link === 'rule' ? '(linked by your rule for this shop)' : it.link === 'script' ? '(matched by the transaction script)' : !it.pid ? '(taken during the visit)' : ''}</span>
+      <span class="mute">${it.link === 'rule' ? '(linked by your rule for this shop)' : it.link === 'script' ? '(matched by the transaction script)' : it.link === 'auto' ? '(' + esc(it.linkWhy || 'linked automatically') + ')' : !it.pid ? '(taken during the visit)' : ''}</span>
       <div class="btns"><button id="iUnlink">Not part of this visit</button>${rule ? '<button id="iForget">Stop linking this shop automatically</button>' : ''}</div></div>`
     : visits.length ? `<div class="linkbox"><label for="iVisit">Part of a visit this day?</label>
       <select id="iVisit"><option value="">— choose a visit —</option>${[...new Map(visits.map(v => [v.pid, v])).values()].map(v => `<option value="${esc(v.pid)}">${hm(v.s < it.day ? it.day + 'T00:00' : v.s)} ${esc(placeName(v.pid))}</option>`).join('')}</select>
@@ -1487,7 +1545,7 @@ async function renderData() {
 
     <div class="card"><h3>Add photos, receipts, tickets, emails…</h3>
       <p>Pick any files. Times are read from photo EXIF, email headers, calendar files, or dates in file names; you can check them before saving.</p>
-      <p class="mute"><small>Photos · videos · PDFs and documents (receipts, tickets) · .eml emails · .ics calendars · .csv/.json tables (needs a time/date column; title, text, lat, lng, type columns are used if present).</small></p>
+      <p class="mute"><small>Photos · videos · PDFs and documents (receipts, tickets) · .eml emails · .ics calendars · .csv/.json tables (needs a time/date column; title, text, lat, lng, type columns are used if present) · setlist.fm concert exports.</small></p>
       <button class="primary" id="addBtn">Choose files…</button></div>
 
     <div class="card"><h3>Place names</h3>
