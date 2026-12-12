@@ -118,7 +118,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 28, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 29, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -1161,6 +1161,13 @@ async function renderDay(date) {
   if (drift.n) $('#dStats').insertAdjacentHTML('beforeend', `<span class="driftchip" title="${drift.n} GPS points jumped away from your real position, up to ${fmtKm(drift.maxErr)} off">⚡ GPS drift: ${fmtKm(drift.fake)} of fake movement</span>
     <label class="rawtoggle"><input type="checkbox" id="dRaw" ${S.showRaw ? 'checked' : ''}> raw GPS</label>`);
   if ($('#dRaw')) $('#dRaw').onchange = e => { S.showRaw = e.target.checked; renderDay(date); };
+  if (rec.a.some(a => SNAP_PROFILE[effMode(a)])) {
+    $('#dStats').insertAdjacentHTML('beforeend', `<label class="rawtoggle" title="Draw car, bus, bike and walking trips along the most likely roads"><input type="checkbox" id="dSnap" ${S.settings.snap ? 'checked' : ''}> snap to roads</label>`);
+    $('#dSnap').onchange = async e => {
+      if (e.target.checked && !confirm('Snap trips to roads?\n\nTo work out the roads, the GPS points of each car, bus, bike and walking trip you look at are sent to routing.openstreetmap.de (OpenStreetMap\'s routing service). Each trip is sent once; the result is kept in this browser. Train, subway and flights are not sent.')) { e.target.checked = false; return; }
+      S.settings.snap = e.target.checked; await dbPut('meta', S.settings, 'settings'); renderDay(date);
+    };
+  }
   renderDayWeather(date, rec);
 
   // visits resolved to their real place; back-to-back stays at the same place merged,
@@ -1278,17 +1285,24 @@ async function renderDay(date) {
   const good = S.showRaw ? rec.p : rec.p.filter((p, i) => !drift.bad.has(i));
   if (S.showRaw && rec.p.length > 1) L.polyline(rec.p.map(p => [p[0], p[1]]), {color: '#d6336c', weight: 1.5, opacity: .7, dashArray: '3 5'}).addTo(dLayer);
   if (good.length > 1) { const ll = good.map(p => [p[0], p[1]]); L.polyline(ll, {color: '#999', weight: 2, opacity: .6}).addTo(dLayer); bounds.push(...ll); }
+  const snaps = {}, snapTodo = [];
+  if (S.settings.snap) for (const a of rec.a) if (!hidden.has(a) && SNAP_PROFILE[effMode(a)]) snaps[actKey(a)] = await dbGet('meta', snapKey(a));
+  if (S.day !== date) return;
   for (const a of rec.a) {
     if (hidden.has(a)) continue;
     const m0 = +a.s.slice(11, 13)*60 + +a.s.slice(14, 16), m1 = dayOf(a.e) > date ? 1440 : +a.e.slice(11, 13)*60 + +a.e.slice(14, 16);
     const pph = (S.pp?.[date] || []).filter(x => { const m = minOfDay(x[0], date); return m >= m0 && m <= m1; });
     const pts = [...good.filter(p => p[2] >= m0 && p[2] <= m1).map(p => ({m: p[2], ll: [p[0], p[1]]})),
       ...pph.map(x => ({m: minOfDay(x[0], date) + 0.5, ll: [x[1], x[2]]}))].sort((x, y) => x.m - y.m).map(x => x.ll);
-    const line = [a.a, ...pts, a.b].filter(Boolean);
+    let line = [a.a, ...pts, a.b].filter(Boolean);
     if (line.length < 2) continue;
-    const em = effMode(a), M = mode(em);
-    L.polyline(line, {color: M.c, weight: 4, opacity: .85, dashArray: em === 'FLYING' || !pts.length ? '6 8' : null})
-      .bindTooltip(`${M.i} ${M.l} · ${fmtKm(effDist(a))} · ${hm(a.s)}`).on('click', () => openAct(rec, rec.a.indexOf(a))).addTo(dLayer);
+    const em = effMode(a), M = mode(em), sn = snaps[actKey(a)];
+    if (S.settings.snap && SNAP_PROFILE[em] && !sn) snapTodo.push([a, [...good.filter(p => p[2] >= m0 && p[2] <= m1).map(p => ({m: p[2], ll: [p[0], p[1]]})),
+      ...pph.map(x => ({m: minOfDay(x[0], date) + 0.5, ll: [x[1], x[2]]}))].sort((x, y) => x.m - y.m)]);
+    const snapped = sn?.g;
+    if (snapped) line = snapped;
+    L.polyline(line, {color: M.c, weight: 4, opacity: .85, dashArray: !snapped && (em === 'FLYING' || !pts.length) ? '6 8' : null})
+      .bindTooltip(`${M.i} ${M.l} · ${fmtKm(effDist(a))} · ${hm(a.s)}${snapped ? ' · along roads' : sn?.fail ? ' · no road match, GPS line' : S.settings.snap && SNAP_PROFILE[em] ? ' · finding roads…' : ''}`).on('click', () => openAct(rec, rec.a.indexOf(a))).addTo(dLayer);
     bounds.push(...line);
   }
   const seen = new Set();
@@ -1335,6 +1349,7 @@ async function renderDay(date) {
     if (S.showRaw) bounds.push([p[0], p[1]]);
   }
   if (bounds.length) dMap.fitBounds(L.latLngBounds(bounds).pad(0.1), {maxZoom: 15, animate: false});
+  if (snapTodo.length) snapDay(date, rec, snapTodo);
 
   if (S.settings.geoAuto) {
     geo.onEach = p => { if (p && S.day === date && seen.has(p.id)) { /* refresh names */ $$('#dFeed li[data-pid]').forEach(li => { if (li.dataset.pid === p.id) { $('b', li).textContent = placeName(p.id); } }); } };
@@ -2017,6 +2032,43 @@ function photoCheck(v, date) {   // where your photos say you were during a visi
   return {n: pts.length, off, far: off > 500 && sure, ll: c};
 }
 
+// ---------------------------------------------------------------- roads (opt-in): snap trips to the most likely roads
+// OSRM map matching on the OpenStreetMap routing servers. Each trip's points are sent once and the
+// result is kept in this browser, so a day you've seen never needs the network again.
+const SNAP_PROFILE = {IN_PASSENGER_VEHICLE: 'car', IN_VEHICLE: 'car', IN_TAXI: 'car', IN_BUS: 'car', MOTORCYCLING: 'car', DRIVING: 'car',
+  CYCLING: 'bike', WALKING: 'foot', RUNNING: 'foot', ON_FOOT: 'foot', HIKING: 'foot'};
+const snapKey = a => `snap:${actKey(a)}|${effMode(a)}`;
+async function snapTrip(a, pts, date) {
+  const prof = SNAP_PROFILE[effMode(a)]; if (!prof) return null;
+  let line = [...(a.a ? [{ll: a.a, m: minOfDay(a.s, date)}] : []), ...pts, ...(a.b ? [{ll: a.b, m: minOfDay(a.e, date)}] : [])];
+  if (line.length < 2) return null;
+  if (line.length > 90) { const step = (line.length - 1) / 89; line = [...Array(90)].map((_, i) => line[Math.round(i * step)]); }
+  const t0 = Date.parse(a.s + ':00Z') / 1000;
+  const ts = line.map((x, i) => Math.round(t0 + x.m * 60 - minOfDay(a.s, date) * 60 + i));      // strictly increasing
+  const u = `https://routing.openstreetmap.de/routed-${prof}/match/v1/driving/${line.map(x => x.ll[1].toFixed(5) + ',' + x.ll[0].toFixed(5)).join(';')}` +
+    `?overview=full&geometries=geojson&gaps=ignore&tidy=true&timestamps=${ts.join(';')}&radiuses=${line.map(() => 40).join(';')}`;
+  const r = await fetch(u); if (r.status === 429) throw new Error('busy');
+  const j = await r.json().catch(() => ({}));
+  let out = {fail: 1};
+  if (j.code === 'Ok' && j.matchings?.length) {
+    const g = j.matchings.flatMap(m => m.geometry.coordinates.map(c => [+c[1].toFixed(5), +c[0].toFixed(5)]));
+    const dist = j.matchings.reduce((t, m) => t + m.distance, 0), want = effDist(a);
+    // a wildly different length means the match went wrong: keep the GPS line instead
+    if (g.length >= 2 && (!want || (dist > want * 0.5 && dist < want * 1.8))) out = {g, dist: Math.round(dist), prof};
+  }
+  await dbPut('meta', out, snapKey(a));
+  return out;
+}
+let snapBusy = false;
+async function snapDay(date, rec, todo) {
+  if (snapBusy) return; snapBusy = true;
+  try {
+    for (const [a, pts] of todo) { await snapTrip(a, pts, date); await sleep(1100); if (S.day !== date) break; }
+  } catch (e) { console.warn('snap', e); }
+  snapBusy = false;
+  if (S.day === date && $('#v-day').classList.contains('on')) renderDay(date);
+}
+
 // ---------------------------------------------------------------- weather (Open-Meteo, opt-in)
 const WX = {0: ['☀️', 'Clear'], 1: ['🌤', 'Mostly clear'], 2: ['⛅', 'Partly cloudy'], 3: ['☁️', 'Overcast'], 45: ['🌫', 'Fog'], 48: ['🌫', 'Freezing fog'],
   51: ['🌦', 'Light drizzle'], 53: ['🌦', 'Drizzle'], 55: ['🌦', 'Heavy drizzle'], 56: ['🌧', 'Freezing drizzle'], 57: ['🌧', 'Freezing drizzle'],
@@ -2559,5 +2611,5 @@ async function boot() {
     });
   }
 }
-window.LL = {importTimelineURL, S, analyzeDrift, resolveVisit, importPhotoPoints, photoStays, photoCheck, resolvePid, learnLunch, inferLunch, visitPurpose};
+window.LL = {importTimelineURL, S, analyzeDrift, resolveVisit, importPhotoPoints, photoStays, photoCheck, resolvePid, learnLunch, inferLunch, visitPurpose, snapTrip, snapKey};
 boot().catch(e => { console.error(e); document.body.insertAdjacentHTML('afterbegin', `<p style="padding:1em;color:#c0392b">Could not start: ${esc(e.message)}</p>`); });
