@@ -344,3 +344,42 @@ input[type=checkbox],input[type=radio]{accent-color:var(--acc)}
 .legend.pattern span{display:inline-flex;align-items:center;gap:.35em;white-space:nowrap}
 .legend.pattern i{display:inline-block;width:11px;height:11px;border-radius:2px}
 #ovYears.busy{opacity:.4}
+
+/* ---- day timeline: visit groups (hue = kind of place, badge shape + outline = group, tone = how long) ---- */
+.feed>li.visit{--vh:210;--vs:12%;position:relative;margin:2px 0;border-left:3px solid hsl(var(--vh) var(--vs) 58%);
+  background:linear-gradient(90deg,hsl(var(--vh) var(--vs) 50% / .13),hsl(var(--vh) var(--vs) 50% / .03) 60%,transparent)}
+.feed>li.visit:hover{background:linear-gradient(90deg,hsl(var(--vh) var(--vs) 50% / .24),hsl(var(--vh) var(--vs) 50% / .06) 70%,transparent);border-left-color:hsl(var(--vh) var(--vs) 70%)}
+.feed>li.visit .ic{display:grid;place-items:center;width:1.9em;height:1.9em;border-radius:6px;font-size:1em;
+  background:hsl(var(--vh) var(--vs) 45% / .22);box-shadow:inset 0 0 0 1px hsl(var(--vh) var(--vs) 62% / .7)}
+.feed>li.visit .bd>b{color:hsl(var(--vh) calc(var(--vs) + 20%) 80%)}
+.feed>li.visit.long{border-left-width:5px}
+.feed>li.visit.long .ic{box-shadow:inset 0 0 0 2px hsl(var(--vh) var(--vs) 62%)}
+.feed>li.visit.brief{opacity:.78;background:none;border-left-style:dotted}
+.feed>li.visit.brief .ic{background:none}
+.vg-home   {--vh:220 !important;--vs:18% !important}
+.vg-work   {--vh:205 !important;--vs:75% !important}
+.vg-food   {--vh:32  !important;--vs:90% !important}
+.vg-grocery{--vh:78  !important;--vs:70% !important}
+.vg-shop   {--vh:318 !important;--vs:75% !important}
+.vg-culture{--vh:265 !important;--vs:75% !important}
+.vg-nature {--vh:145 !important;--vs:65% !important}
+.vg-travel {--vh:175 !important;--vs:70% !important}
+.vg-people {--vh:8   !important;--vs:80% !important}
+.vg-service{--vh:48  !important;--vs:35% !important}
+.vg-other  {--vh:210 !important;--vs:6%  !important}
+/* shapes: people and home round, nature leaf, culture cut corner, work and travel square, others rounded */
+.feed>li.vg-home .ic,.feed>li.vg-people .ic{border-radius:50%}
+.feed>li.vg-nature .ic{border-radius:50% 4px 50% 4px}
+.feed>li.vg-culture .ic{border-radius:2px 12px 2px 12px}
+.feed>li.vg-work .ic,.feed>li.vg-travel .ic{border-radius:2px}
+.feed>li.vg-other .ic{box-shadow:inset 0 0 0 1px hsl(210 6% 55% / .7);outline:1px dashed hsl(210 6% 45%);outline-offset:1px}
+/* home is the backdrop of the day: quieter */
+.feed>li.vg-home{background:linear-gradient(90deg,hsl(220 18% 50% / .07),transparent 50%)}
+.feed>li.vg-home .bd>b{color:hsl(220 15% 75%)}
+/* worked out, not recorded by Google: dashed outline all round */
+.feed>li.visit.inferred{border:1px dashed hsl(var(--vh) var(--vs) 60% / .8);border-left:3px dashed hsl(var(--vh) var(--vs) 60%);padding-left:.6em}
+.feed>li.vkey{cursor:default;flex-wrap:wrap;gap:.3em 1em;font-size:.75em;color:var(--mute);padding-top:1em;border-top:1px solid var(--line);margin-top:.5em}
+.feed>li.vkey:hover{background:none;border-left-color:transparent}
+.vkey span{display:inline-flex;align-items:center;gap:.4em}
+.vkey i{width:10px;height:10px;border-radius:2px;background:hsl(var(--vh,210) var(--vs,6%) 50%);box-shadow:inset 0 0 0 1px hsl(var(--vh,210) var(--vs,6%) 70%)}
+.vkey i.dash{background:none;box-shadow:none;border:1px dashed var(--mute)}

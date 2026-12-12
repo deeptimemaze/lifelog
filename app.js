@@ -40,6 +40,18 @@ const CATS = {
   home:{i:'🏠',l:'Home'}, other:{i:'📍',l:'Other'},
 };
 const cat = c => c ? (CATS[c] || {i:'🏷', l:c}) : null;
+// visit groups for the day timeline: each has its own hue, and a badge shape
+const VGROUPS = {
+  home: ['home'], work: ['work'], food: ['restaurant', 'cafe', 'bar', 'fastfood'], grocery: ['grocery'],
+  shop: ['shop', 'records', 'books', 'secondhand', 'electronics', 'clothes', 'furniture', 'games', 'diy'],
+  culture: ['museum', 'gallery', 'music', 'cinema', 'theatre', 'sights', 'library'], nature: ['park', 'beach', 'sport'],
+  travel: ['hotel', 'airport', 'station', 'fuel', 'car', 'parking'], people: ['friends', 'family'],
+  service: ['beauty', 'pharmacy', 'dentist', 'health', 'bank', 'school', 'worship'],
+};
+const VGROUP_OF = Object.fromEntries(Object.entries(VGROUPS).flatMap(([g, cs]) => cs.map(c => [c, g])));
+const VG_STYLE = {home: [220, 18, 'Home'], work: [205, 75, 'Work'], food: [32, 90, 'Food & drink'], grocery: [78, 70, 'Grocery'], shop: [318, 75, 'Shopping'],
+  culture: [265, 75, 'Culture'], nature: [145, 65, 'Nature & sport'], travel: [175, 70, 'Travel'], people: [8, 80, 'Friends & family'], service: [48, 35, 'Services & health'], other: [210, 6, 'Other / unknown']};
+const vgroup = pid => { const p = S.places.get(pid); return p ? (isWorkPlace(p) ? 'work' : VGROUP_OF[placeCat(p)] || 'other') : 'other'; };
 // Map OpenStreetMap categories (from place lookup) to ours
 function osmCat(c, t) {
   const k = c + '/' + t;
@@ -118,7 +130,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 32, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 33, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -1367,7 +1379,8 @@ async function renderDay(date) {
       const pc = !v.lunchAtWork && photoCheck(v, date);
       if (pc?.far) notes.push(`📷 your ${pc.n > 1 ? pc.n + ' photos put' : 'photo puts'} you ${fmtKm(pc.off)} away`);
       const title = v.shopAt && v.lunchAtWork ? esc(v.shop) + ' <span class="mute">· lunch break · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt ? esc(v.shop) + ' <span class="mute">· lunch · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shop ? esc(v.shop) + ' <span class="mute">· lunch, spot unknown, near ' + esc(placeName(v.pid)) + '</span>' : v.lunchAtWork ? 'Lunch break <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : esc(placeName(v.pid));
-      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}"${v.inferred ? ' class="inferred"' : ''}><span class="tm">${st}</span><span class="ic">${v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
+      const vg = v.lunchAtWork || v.shop ? 'food' : vgroup(v.pid), vmin = v.d ?? minsBetween(v.s, v.e);
+      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) && !(v.shop && !v.shopAt) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
         ${v.items?.some(i => AUTO_ATTACH.has(i.kind)) ? `<div class="strip">${v.items.filter(i => AUTO_ATTACH.has(i.kind)).map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy" title="${hm(i.t)}">`).join('')}</div>` : ''}
         ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
@@ -1397,6 +1410,8 @@ async function renderDay(date) {
       <div class="sub">${esc(K.l)}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
       ${it.text ? `<p>${esc(it.text.length > 280 ? it.text.slice(0, 280) + '…' : it.text)}</p>` : ''}</div></li>`;
   }).join('');
+  { const gs = [...new Set(vis.map(v => v.lunchAtWork || v.shop ? 'food' : vgroup(v.pid)))];
+    if (gs.length > 1) feed.insertAdjacentHTML('beforeend', `<li class="vkey">${Object.keys(VG_STYLE).filter(g => gs.includes(g)).map(g => `<span class="vg-${g}"><i></i>${VG_STYLE[g][2]}</span>`).join('')}<span><i class="dash"></i>worked out, not in Google</span></li>`); }
   for (const img of $$('img[data-thumb]', feed)) blobURL(img.dataset.thumb).then(u => { if (u) img.src = u; });
 
   // map
@@ -1430,7 +1445,8 @@ async function renderDay(date) {
   const seen = new Set();
   vis.forEach(v => {
     const p = S.places.get(v.pid); if (!p || seen.has(v.pid)) return; seen.add(v.pid);
-    L.circleMarker(p.ll, {radius: 8, color: '#a5f3fc', weight: 2, fillColor: '#0891b2', fillOpacity: .9})
+    const [gh, gs] = VG_STYLE[v.lunchAtWork || v.shop ? 'food' : vgroup(v.pid)];
+    L.circleMarker(p.ll, {radius: 8, color: `hsl(${gh} ${gs}% 78%)`, weight: 2, fillColor: `hsl(${gh} ${gs}% 45%)`, fillOpacity: .9, dashArray: v.inferred ? '3 3' : null})
       .bindTooltip(`${esc(placeName(v.pid))}<br><small>${hm(v.s)}–${hm(v.e)}</small>`).on('click', () => openPlace(v.pid, v)).addTo(dLayer);
     bounds.push(p.ll);
   });
