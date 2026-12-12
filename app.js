@@ -128,6 +128,7 @@ const S = {
   day: null,
   modeFix: {},          // "start|end" -> {m: mode, ok: true}  (your corrections; survive re-import)
   visitFix: {},         // "start|end|pid" -> pid   (one visit reassigned to another place)
+  lunchByDay: new Map(), // date -> [pid] places where you paid for lunch but no visit was linked
   shopFix: {},          // normalised shop name -> pid  (purchases from this shop belong to visits there)
 };
 // Items can belong to a visit: it.pid = place, it.link = 'manual' | 'rule' | 'script' | 'none' (unlinked by you)
@@ -137,9 +138,9 @@ const itemShopKey = it => shopKey((it.title || '') + (it.meta?.Address ? ' ' + i
 function dayVisitsOf(rec) {   // the day's visits, resolved, with back-to-back stays at one place merged
   const out = [];
   for (const v of rec.v) {
-    const pid = resolvePid(v), last = out[out.length - 1];
-    if (last && last.pid === pid && minsBetween(last.e, v.s) < 240) { if (v.e > last.e) last.e = v.e; continue; }
-    out.push({s: v.s, e: v.e, pid});
+    const r = resolveVisit(v), pid = r.pid, last = out[out.length - 1];
+    if (last && last.pid === pid && !r.lunchAtWork && !last.lunchAtWork && minsBetween(last.e, v.s) < 240) { if (v.e > last.e) last.e = v.e; continue; }
+    out.push({s: v.s, e: v.e, pid, lunchAtWork: r.lunchAtWork});
   }
   return out;
 }
@@ -194,6 +195,15 @@ function indexItems() {
     S.byDay.get(it.day).push(it);
   }
   for (const a of S.byDay.values()) a.sort((x, y) => x.t < y.t ? -1 : 1);
+  const shopPid = new Map();
+  for (const it of S.items.values()) if (it.kind === 'transaction' && it.pid && it.link !== 'none') shopPid.set(shopKey(it.title), it.pid);
+  S.lunchByDay = new Map();
+  for (const it of S.items.values()) {
+    if (it.kind !== 'transaction' || it.pid || !(it.tags || []).some(t => /^(lunch|restaurang)/i.test(t))) continue;
+    const pid = shopPid.get(shopKey(it.title)); if (!pid) continue;
+    if (!S.lunchByDay.has(it.day)) S.lunchByDay.set(it.day, []);
+    S.lunchByDay.get(it.day).push(pid);
+  }
 }
 async function saveItem(it) {
   it.day = dayOf(it.t);
@@ -237,9 +247,52 @@ function rootOf(pid) {
   for (let i = 0; i < 10; i++) { const p = S.places.get(id); if (!p || !p.alias || p.alias === id) return id; id = p.alias; }
   return id;
 }
-const resolvePid = v => rootOf(S.visitFix[visitKey(v)] || v.pid);
+// What a stay was probably for, from its start time, length and weekday
+const FOOD = new Set(['restaurant', 'cafe', 'bar']);
+const isWorkPlace = p => !!p && (placeCat(p) === 'work' || /WORK/.test(p.type || ''));
+function visitPurpose(v) {
+  if (dayOf(v.s) !== dayOf(v.e)) return 'night';
+  const d = v.d ?? minsBetween(v.s, v.e), st = v.s.slice(11, 16), en = v.e.slice(11, 16);
+  const wd = new Date(dayOf(v.s) + 'T12:00Z').getUTCDay();
+  if (wd >= 1 && wd <= 5 && d >= 240 && st >= '05:30' && st <= '11:00') return 'workday';
+  if (d >= 15 && d <= 100 && st >= '10:45' && st <= '13:45' && en <= '14:45') return 'lunch';
+  if (d >= 40 && d <= 200 && st >= '16:30' && st <= '21:00') return 'dinner';
+  return null;
+}
+const workNear = new Map();
+function nearWork(pid) {   // your most-visited work place within 600 m
+  if (workNear.has(pid)) return workNear.get(pid);
+  const p = S.places.get(pid); let best = null;
+  if (p?.ll) for (const q of S.places.values()) {
+    if (q.alias || !isWorkPlace(q) || (q.en ?? q.n ?? 0) < 5) continue;
+    const d = hav(p.ll, q.ll); if (d > 600) continue;
+    const sc = (q.en ?? q.n) / (1 + d / 100); if (!best || sc > best.sc) best = {id: q.id, sc};
+  }
+  workNear.set(pid, best?.id || null); return best?.id || null;
+}
+// The place a visit counts as, with the reason when the time-of-day check changed it.
+// Your own per-visit choices always win.
+function resolveVisit(v) {
+  const fix = S.visitFix[visitKey(v)];
+  if (fix) return {pid: rootOf(fix), purpose: visitPurpose(v)};
+  const base = rootOf(v.pid), p = S.places.get(base), purpose = visitPurpose(v);
+  if (purpose === 'workday' && FOOD.has(placeCat(p))) {
+    const w = nearWork(base);
+    if (w) return {pid: w, from: base, purpose, note: `${fmtDur(v.d ?? minsBetween(v.s, v.e))} on a weekday from the morning looks like work, not ${placeName(base)}`};
+  }
+  if (purpose === 'lunch' && isWorkPlace(p)) {
+    const raw = S.places.get(v.pid);
+    if (raw && raw.id !== base && FOOD.has(placeCat(raw))) return {pid: raw.id, from: base, purpose, note: 'a lunch-time visit, kept apart from work'};
+    const paid = (S.lunchByDay.get(dayOf(v.s)) || []).map(rootOf).find(q => { const pp = S.places.get(q); return pp?.ll && p?.ll && !isWorkPlace(pp) && hav(pp.ll, p.ll) < 1500; });
+    if (paid) return {pid: paid, from: base, purpose, note: `lunch: you paid at ${placeName(paid)} that day`};
+    return {pid: base, purpose, lunchAtWork: true};
+  }
+  return {pid: base, purpose};
+}
+const resolvePid = v => resolveVisit(v).pid;
 // effective visit counts and days per place after merging (p.en, p.edays)
 function computeEff() {
+  workNear.clear();
   for (const p of S.places.values()) { p.en = 0; p.edays = new Set(); }
   for (const p of S.places.values()) {
     const r = S.places.get(rootOf(p.id)) || p;
@@ -819,7 +872,7 @@ const tiles = () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png'
   maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'});
 
 async function renderDay(date) {
-  S.day = date;
+  S.day = date; workNear.clear();
   if (location.hash !== '#/day/' + date) history.replaceState(null, '', '#/day/' + date);
   $('#dTitle').textContent = fmtDay(date);
   $('#dPick').value = date;
@@ -844,18 +897,19 @@ async function renderDay(date) {
   // dropping the short (drift) trips between them
   const hidden = new Set(), vis = [];
   for (const v of rec.v) {
-    const pid = resolvePid(v), last = vis[vis.length - 1];
-    if (last && last.pid === pid) {
+    const r = resolveVisit(v), pid = r.pid, last = vis[vis.length - 1];
+    if (last && last.pid === pid && !r.lunchAtWork && !last.lunchAtWork) {
       const between = rec.a.filter(a => a.s >= last.e && a.e <= v.s);
       const gapDist = between.reduce((t, a) => t + effDist(a), 0), gapMin = minsBetween(last.e, v.s);
       if (gapDist < 2000 && gapMin < 240) {
         between.forEach(a => hidden.add(a));
         last.d = (last.d ?? minsBetween(last.s, last.e)) + Math.max(0, gapMin) + (v.d ?? minsBetween(v.s, v.e));
         if (v.e > last.e) last.e = v.e;
-        last.raws.push(v); continue;
+        last.raws.push(v); if (r.note && !last.note) { last.note = r.note; last.from = r.from; }
+        continue;
       }
     }
-    vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v]});
+    vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v], note: r.note, from: r.from, purpose: r.purpose, lunchAtWork: r.lunchAtWork});
   }
   S.dayVisits = vis;
   const entries = [];
@@ -884,8 +938,10 @@ async function renderDay(date) {
       const st = v.s < date ? '←' : hm(v.s), en = dayOf(v.e) > date ? '→' : hm(v.e);
       const moved = v.raws.some(x => x.pid !== v.pid), notes = [];
       if (v.raws.length > 1) notes.push(`${v.raws.length} visits merged`);
-      if (moved) notes.push('includes nearby spots you merged');
-      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}"><span class="tm">${st}</span><span class="ic">${placeIcon(v.pid)}</span><div class="bd"><b>${esc(placeName(v.pid))}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
+      if (moved && !v.from) notes.push('includes nearby spots you merged');
+      if (v.note) notes.push('↻ ' + esc(v.note));
+      const title = v.lunchAtWork ? 'Lunch break <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : esc(placeName(v.pid));
+      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}"><span class="tm">${st}</span><span class="ic">${v.lunchAtWork ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
         ${v.items?.some(i => AUTO_ATTACH.has(i.kind)) ? `<div class="strip">${v.items.filter(i => AUTO_ATTACH.has(i.kind)).map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy" title="${hm(i.t)}">`).join('')}</div>` : ''}
         ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
@@ -1106,7 +1162,9 @@ async function openPlace(pid, ctx) {
     <div class="chips catchips">${Object.entries(CATS).map(([k, c]) => `<button type="button" data-c="${k}" class="${(p.cat || auto) === k ? 'on' : ''}">${c.i} ${esc(c.l)}</button>`).join('')}</div>
     <div class="btns"><button class="primary" id="plSave">Save</button>${!p.g ? '<button id="plGeo">Look up address</button>' : ''}
       <a href="https://www.google.com/maps/search/?api=1&query=${p.ll[0]},${p.ll[1]}${pid.startsWith('Ch') ? '&query_place_id=' + encodeURIComponent(pid) : ''}" target="_blank" rel="noopener"><button>Open in Google Maps</button></a></div>
-    ${movedHere.length ? `<div class="warnbox"><small>This stay includes ${movedHere.length} visit${movedHere.length > 1 ? 's' : ''} that Google placed at ${[...new Set(movedHere.map(x => esc(placeName(x.pid) === placeName(pid) ? 'a nearby spot' : placeName(x.pid))))].join(', ')}.</small>
+    ${ctx?.from ? `<div class="warnbox"><small>↻ Shown here because ${esc(ctx.note)}.</small> <button id="plNotAuto">No, I was at ${esc(placeName(ctx.from))}</button></div>`
+      : ctx?.lunchAtWork ? `<div class="warnbox"><small>🍽 This short stay at lunch time is shown as a lunch break. If you know where you ate, pick it under “I wasn't here”.</small></div>` : ''}
+    ${movedHere.length && !ctx?.from ? `<div class="warnbox"><small>This stay includes ${movedHere.length} visit${movedHere.length > 1 ? 's' : ''} that Google placed at ${[...new Set(movedHere.map(x => esc(placeName(x.pid) === placeName(pid) ? 'a nearby spot' : placeName(x.pid))))].join(', ')}.</small>
       ${movedHere.some(x => S.visitFix[visitKey(x)]) ? '<button id="plUndoVisit">Undo for this visit</button>' : ''}</div>` : ''}
     ${kids.length ? `<h3 style="margin-top:1em">Merged into this place</h3><ol class="mergelist">${kids.map(q => `<li>${esc(placeName(q.id) === placeName(pid) ? 'Spot at ' + q.ll[0].toFixed(4) + ', ' + q.ll[1].toFixed(4) : placeName(q.id))} <span class="mute"><small>· ${q.n} visits · ${fmtKm(hav(q.ll, p.ll))} away</small></span> <button data-unmerge="${esc(q.id)}">Undo</button></li>`).join('')}</ol>` : ''}
     <details class="wasnt" ${S.openWasnt ? 'open' : ''}><summary>I wasn't here</summary>
@@ -1134,6 +1192,7 @@ async function openPlace(pid, ctx) {
       closeModal(); toast(`Now counted as ${placeName(target)}`); route();
     });
     $$('[data-unmerge]', b).forEach(btn => btn.onclick = async () => { await mergePlace(btn.dataset.unmerge, null); openPlace(pid, ctx); route(); });
+    if ($('#plNotAuto', b)) $('#plNotAuto', b).onclick = async () => { await reassignVisits(ctx.raws.filter(x => resolveVisit(x).from === ctx.from), ctx.from); closeModal(); toast(`Counted as ${placeName(ctx.from)}`); route(); };
     const uv = $('#plUndoVisit', b);
     if (uv) uv.onclick = async () => { await reassignVisits(ctx.raws, null); closeModal(); route(); };
   });
@@ -1421,7 +1480,7 @@ function mergeSuggestions() {
   const roots = [...S.places.values()].filter(p => !p.alias && p.en > 0);
   const out = [];
   for (const p of roots) {
-    if (p.keep || p.name || p.cat || p.en > 3) continue;
+    if (p.keep || p.name || p.cat || p.en > 3 || FOOD.has(placeCat(p))) continue;
     let best = null;
     for (const q of roots) {
       if (q === p || q.en < Math.max(5, 4 * p.en)) continue;
@@ -1683,5 +1742,5 @@ async function boot() {
   route();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.LL = {importTimelineURL, S, analyzeDrift};
+window.LL = {importTimelineURL, S, analyzeDrift, resolveVisit};
 boot().catch(e => { console.error(e); document.body.insertAdjacentHTML('afterbegin', `<p style="padding:1em;color:#c0392b">Could not start: ${esc(e.message)}</p>`); });
