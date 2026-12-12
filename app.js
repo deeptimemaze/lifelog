@@ -1289,7 +1289,7 @@ async function renderDay(date) {
   const seen = new Set();
   vis.forEach(v => {
     const p = S.places.get(v.pid); if (!p || seen.has(v.pid)) return; seen.add(v.pid);
-    L.circleMarker(p.ll, {radius: 8, color: '#fff', weight: 2, fillColor: '#0f766e', fillOpacity: 1})
+    L.circleMarker(p.ll, {radius: 8, color: '#a5f3fc', weight: 2, fillColor: '#0891b2', fillOpacity: .9})
       .bindTooltip(`${esc(placeName(v.pid))}<br><small>${hm(v.s)}–${hm(v.e)}</small>`).on('click', () => openPlace(v.pid, v)).addTo(dLayer);
     bounds.push(p.ll);
   });
@@ -2501,6 +2501,9 @@ async function boot() {
   });
   window.addEventListener('hashchange', route);
   route();
+  // status line in the header
+  const hud = () => { const n = new Date(); $('#hud').innerHTML = `<b>●</b> LOCAL ${n.toTimeString().slice(0, 8)} · ${Object.keys(S.summary).length.toLocaleString(LANG)} DAYS · ${[...S.places.values()].filter(p => !p.alias).length.toLocaleString(LANG)} PLACES · ${S.items.size.toLocaleString(LANG)} RECORDS`; };
+  hud(); setInterval(hud, 1000);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     // an open page keeps running its old code: look for a new version when you come back to it, and say so
     const had = !!navigator.serviceWorker.controller;
