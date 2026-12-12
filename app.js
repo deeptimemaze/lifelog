@@ -118,6 +118,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
+const APP_V = 27, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -2349,6 +2350,7 @@ async function renderData() {
 
     <div class="card"><h3>Backup & move to another device</h3>
       <p>Data lives only in this browser. Export a backup file to keep it safe, or to move it to your phone/computer and restore it there.</p>
+      <p class="mute"><small>This is Lifelog v${APP_V}. Restore on a device running the same version or newer: an older version skips what it doesn't know about.</small></p>
       <p class="mute"><small>Always included: ${[...S.items.values()].filter(i => i.kind === 'transaction').length.toLocaleString(LANG)} purchases and their links to visits, your shop rules, ${[...S.items.values()].filter(i => i.kind !== 'transaction').length.toLocaleString(LANG)} notes, photos, concerts and other items, place names, categories, merges and moves, places you named for single visits, visit and transport corrections, and lunches you removed.</small></p>
       <label><input type="checkbox" id="bkTl" checked> Include timeline data</label>
       <label><input type="checkbox" id="bkPp" ${Object.keys(S.pp || {}).length ? 'checked' : 'disabled'}> Include photo locations${Object.keys(S.pp || {}).length ? ` (${Object.values(S.ppSum || {}).reduce((t, x) => t + x.n, 0).toLocaleString(LANG)})` : ' (none added)'}</label>
@@ -2408,7 +2410,7 @@ async function renderData() {
 
 async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   onProg('Collecting…');
-  const parts = [`{"format":"lifelog-backup","v":2,"exported":${JSON.stringify(new Date().toISOString())}`];
+  const parts = [`{"format":"lifelog-backup","v":${BACKUP_V},"app":${APP_V},"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
   const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
   parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`);
@@ -2445,6 +2447,7 @@ async function importBackup(file, onProg) {
   const d = JSON.parse(await file.text());
   if (d.format === 'lifelog-photopoints') return importPhotoPoints(d, onProg);
   if (d.format !== 'lifelog-backup') throw new Error('Not a Lifelog backup file');
+  if ((d.v || 1) > BACKUP_V || (d.app || 0) > APP_V) throw new Error(`this backup was made by a newer version of Lifelog${d.app ? ' (v' + d.app + ')' : ''} than this one (v${APP_V}). Reload Lifelog to update it (on a phone: close the app fully and open it again), then restore again, so nothing in the backup is skipped`);
   if (d.days) { onProg('Restoring timeline…'); await dbClear('days'); await dbClear('trips'); await dbPutMany('days', d.days); await dbPutMany('trips', d.trips || []); await dbPut('meta', d.summary || {}, 'summary'); if (d.timelineInfo) await dbPut('meta', d.timelineInfo, 'timelineInfo'); }
   if (d.places) { // merge: keep names from either side
     // works for full backups and for partial files that only carry {id, name, cat}
@@ -2526,7 +2529,7 @@ async function boot() {
   window.addEventListener('hashchange', route);
   route();
   // status line in the header
-  const hud = () => { const n = new Date(); $('#hud').innerHTML = `<b>●</b> LOCAL ${n.toTimeString().slice(0, 8)} · ${Object.keys(S.summary).length.toLocaleString(LANG)} DAYS · ${[...S.places.values()].filter(p => !p.alias).length.toLocaleString(LANG)} PLACES · ${S.items.size.toLocaleString(LANG)} RECORDS`; };
+  const hud = () => { const n = new Date(); $('#hud').innerHTML = `<b>●</b> V${APP_V} · LOCAL ${n.toTimeString().slice(0, 8)} · ${Object.keys(S.summary).length.toLocaleString(LANG)} DAYS · ${[...S.places.values()].filter(p => !p.alias).length.toLocaleString(LANG)} PLACES · ${S.items.size.toLocaleString(LANG)} RECORDS`; };
   hud(); setInterval(hud, 1000);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     // an open page keeps running its old code: look for a new version when you come back to it, and say so
