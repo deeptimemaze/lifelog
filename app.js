@@ -117,6 +117,7 @@ const rq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r
 const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
+const dbKeys = s => rq(os(s).getAllKeys());
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -2348,7 +2349,10 @@ async function renderData() {
 
     <div class="card"><h3>Backup & move to another device</h3>
       <p>Data lives only in this browser. Export a backup file to keep it safe, or to move it to your phone/computer and restore it there.</p>
+      <p class="mute"><small>Always included: ${[...S.items.values()].filter(i => i.kind === 'transaction').length.toLocaleString(LANG)} purchases and their links to visits, your shop rules, ${[...S.items.values()].filter(i => i.kind !== 'transaction').length.toLocaleString(LANG)} notes, photos, concerts and other items, place names, categories, merges and moves, places you named for single visits, visit and transport corrections, and lunches you removed.</small></p>
       <label><input type="checkbox" id="bkTl" checked> Include timeline data</label>
+      <label><input type="checkbox" id="bkPp" ${Object.keys(S.pp || {}).length ? 'checked' : 'disabled'}> Include photo locations${Object.keys(S.pp || {}).length ? ` (${Object.values(S.ppSum || {}).reduce((t, x) => t + x.n, 0).toLocaleString(LANG)})` : ' (none added)'}</label>
+      <label><input type="checkbox" id="bkWx" ${Object.keys(S.wxDays || {}).length ? 'checked' : 'disabled'}> Include weather${Object.keys(S.wxDays || {}).length ? ` (${Object.keys(S.wxDays).length.toLocaleString(LANG)} days, saves fetching it again)` : ' (none fetched)'}</label>
       <label><input type="checkbox" id="bkFiles" checked> Include photos and files</label>
       <div class="btns"><button class="primary" id="bkOut">Export backup</button><button id="bkInBtn">Restore backup or import file…</button></div>
       <input type="file" id="bkIn" accept=".json,.lifelog" hidden><p id="bkProg" class="mute"></p></div>
@@ -2391,7 +2395,7 @@ async function renderData() {
     } catch (e) { console.error(e); pr.textContent = 'Stopped: ' + e.message + '. Press again to continue where it left off.'; }
     S.wxBusy = false; btn.disabled = false;
   };
-  $('#bkOut').onclick = () => exportBackup($('#bkTl').checked, $('#bkFiles').checked, m => $('#bkProg').textContent = m);
+  $('#bkOut').onclick = () => exportBackup($('#bkTl').checked, $('#bkFiles').checked, m => $('#bkProg').textContent = m, {pp: $('#bkPp').checked, wx: $('#bkWx').checked});
   $('#bkInBtn').onclick = () => $('#bkIn').click();
   $('#bkIn').onchange = async e => { const f = e.target.files[0]; if (f) { try { const msg = await importBackup(f, m => $('#bkProg').textContent = m); $('#bkProg').textContent = msg || ''; toast(msg || 'Backup restored'); } catch (er) { $('#bkProg').textContent = 'Restore failed: ' + er.message; } } };
   const ps = $('#persist'); if (ps) ps.onclick = async () => { const ok = await navigator.storage.persist(); toast(ok ? 'Data protected' : 'The browser declined. On iPhone, add to Home Screen first.'); renderData(); };
@@ -2402,11 +2406,18 @@ async function renderData() {
   };
 }
 
-async function exportBackup(withTl, withFiles, onProg) {
+async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   onProg('Collecting…');
-  const parts = [`{"format":"lifelog-backup","v":1,"exported":${JSON.stringify(new Date().toISOString())}`];
+  const parts = [`{"format":"lifelog-backup","v":2,"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
-  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify([...S.places.values()])}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`);
+  const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`);
+  if (opt.pp && Object.keys(S.pp || {}).length) parts.push(`,"photoPts":${JSON.stringify(S.pp)}`);
+  if (opt.wx && Object.keys(S.wxDays || {}).length) {
+    onProg('Packing weather…');
+    const wx = {}; for (const k of await dbKeys('meta')) if (String(k).startsWith('wx:')) wx[k] = await dbGet('meta', k);
+    parts.push(`,"weather":${JSON.stringify({days: S.wxDays, docs: wx})}`);
+  }
   if (withTl) {
     parts.push(`,"trips":${JSON.stringify(S.trips)}`, `,"summary":${JSON.stringify(S.summary)}`, `,"timelineInfo":${JSON.stringify(await dbGet('meta', 'timelineInfo') || null)}`);
     parts.push(`,"days":${JSON.stringify(await dbAll('days'))}`);
@@ -2456,9 +2467,22 @@ async function importBackup(file, onProg) {
   if (d.settings) await dbPut('meta', d.settings, 'settings');
   if (d.modeFix) await dbPut('meta', {...S.modeFix, ...d.modeFix}, 'modeFix');
   if (d.visitFix) await dbPut('meta', {...S.visitFix, ...d.visitFix}, 'visitFix');
+  if (d.noLunch) await dbPut('meta', {...S.noLunch, ...d.noLunch}, 'noLunch');
+  if (d.photoPts) { onProg('Restoring photo locations…'); await dbPut('meta', {...(S.pp || {}), ...d.photoPts}, 'photoPts'); }
+  if (d.weather) {
+    onProg('Restoring weather…');
+    for (const [k, v] of Object.entries(d.weather.docs || {})) await dbPut('meta', v, k);
+    await dbPut('meta', {...(S.wxDays || {}), ...(d.weather.days || {})}, 'wxDays');
+  }
   await loadState();
+  S.phantoms = null; S.homeLL = null; S.txP = null;
   if (d.items || d.shopFix) await applyShopRules();
-  onProg(`Restored ${d.items?.length || 0} items${d.days ? ' and ' + d.days.length + ' timeline days' : ''}.`);
+  const nTx = (d.items || []).filter(i => i.kind === 'transaction').length, nLinked = (d.items || []).filter(i => i.kind === 'transaction' && i.pid).length;
+  const msg = [`${(d.items?.length || 0).toLocaleString(LANG)} items (${nTx.toLocaleString(LANG)} purchases, ${nLinked.toLocaleString(LANG)} linked to visits)`,
+    d.days && `${d.days.length.toLocaleString(LANG)} timeline days`, d.places && `${d.places.filter(p => p.name).length} named places`,
+    d.photoPts && `${Object.values(d.photoPts).reduce((t, a) => t + a.length, 0).toLocaleString(LANG)} photo locations`, d.weather && `weather for ${Object.keys(d.weather.days || {}).length.toLocaleString(LANG)} days`].filter(Boolean);
+  onProg(`Restored ${msg.join(', ')}.`);
+  return `Restored ${msg.join(', ')}.`;
 }
 
 // ---------------------------------------------------------------- boot
