@@ -172,3 +172,11 @@ details.wasnt .scope label{display:block;margin:.2em 0}
 .nearlist,.mergelist{list-style:none;margin:.4em 0;padding:0}
 .nearlist li,.mergelist li{padding:.25em 0}
 .mergelist button{padding:.15em .6em;font-size:.85em}
+
+.attached{display:flex;flex-wrap:wrap;gap:4px;margin-top:.35em}
+.att{font-size:.85em;padding:2px 8px;border-radius:12px;background:rgba(15,118,110,.1);border:1px solid rgba(15,118,110,.3);cursor:pointer;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.att b{font-weight:600}
+.linkbox{margin:.8em 0;padding:.6em .8em;border-radius:8px;border:1px solid rgba(127,127,127,.3)}
+.linkbox select{width:100%;margin:.4em 0}
+.linkbox .chk{display:block;font-size:.9em;margin:.3em 0}
+.linkbox .btns{margin-top:.4em}

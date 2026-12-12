@@ -128,7 +128,49 @@ const S = {
   day: null,
   modeFix: {},          // "start|end" -> {m: mode, ok: true}  (your corrections; survive re-import)
   visitFix: {},         // "start|end|pid" -> pid   (one visit reassigned to another place)
+  shopFix: {},          // normalised shop name -> pid  (purchases from this shop belong to visits there)
 };
+// Items can belong to a visit: it.pid = place, it.link = 'manual' | 'rule' | 'script' | 'none' (unlinked by you)
+const shopKey = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+// a shop is its name plus the bank's address, so branches of a chain get their own rule
+const itemShopKey = it => shopKey((it.title || '') + (it.meta?.Address ? ' ' + it.meta.Address : ''));
+function dayVisitsOf(rec) {   // the day's visits, resolved, with back-to-back stays at one place merged
+  const out = [];
+  for (const v of rec.v) {
+    const pid = resolvePid(v), last = out[out.length - 1];
+    if (last && last.pid === pid && minsBetween(last.e, v.s) < 240) { if (v.e > last.e) last.e = v.e; continue; }
+    out.push({s: v.s, e: v.e, pid});
+  }
+  return out;
+}
+function linkItem(it, pid, how, visits) {
+  const inV = (v) => v.s <= it.t && it.t <= v.e ? 0 : 1;
+  const v = visits.filter(x => x.pid === rootOf(pid)).sort((a, b) => inV(a) - inV(b))[0];
+  it.pid = pid; it.link = how;
+  const p = S.places.get(pid); if (p?.ll) { it.ll = p.ll; it.llSrc = 'timeline'; }
+  if (v && (it.allDay || it.t < v.s || it.t > v.e)) { it.t = v.s.slice(0, 10) === it.day ? v.s : it.day + 'T00:00'; it.allDay = false; }
+}
+function unlinkItem(it) {
+  it.pid = null; it.link = 'none'; it.ll = null; it.llSrc = null;
+  if (it.kind === 'transaction') { it.t = it.day + 'T00:00'; it.allDay = true; }
+}
+// link every purchase whose shop has a rule, on days you were at that place
+async function applyShopRules(only) {
+  const rules = only ? {[only]: S.shopFix[only]} : S.shopFix;
+  if (!Object.keys(rules).length) return 0;
+  let n = 0;
+  for (const it of S.items.values()) {
+    if (it.kind !== 'transaction' || it.link === 'none' || it.link === 'manual') continue;
+    const pid = rules[itemShopKey(it)];
+    if (!pid || (it.pid && rootOf(it.pid) === rootOf(pid))) continue;
+    const rec = await dbGet('days', it.day); if (!rec) continue;
+    const visits = dayVisitsOf(rec);
+    if (!visits.some(v => v.pid === rootOf(pid))) continue;
+    linkItem(it, pid, 'rule', visits); it.updated = Date.now(); await dbPut('items', it); n++;
+  }
+  indexItems();
+  return n;
+}
 function indexItems() {
   S.byDay = new Map();
   for (const it of S.items.values()) {
@@ -745,7 +787,14 @@ async function renderDay(date) {
   const entries = [];
   vis.forEach((v, vi) => entries.push({t: v.s < date ? date + 'T00:00' : v.s, type: 'visit', v, vi}));
   for (const a of rec.a) if (!hidden.has(a)) entries.push({t: a.s, type: 'act', a});
-  for (const it of items) entries.push({t: it.t, type: 'item', it});
+  const attached = new Set();
+  for (const it of items) {
+    if (!it.pid) continue;
+    const cand = vis.filter(v => v.pid === rootOf(it.pid));
+    const v = cand.find(v => v.s <= it.t && it.t <= v.e) || cand.sort((a, b) => Math.abs(minsBetween(a.s, it.t)) - Math.abs(minsBetween(b.s, it.t)))[0];
+    if (v) { (v.items ||= []).push(it); attached.add(it); }
+  }
+  for (const it of items) if (!attached.has(it)) entries.push({t: it.t, type: 'item', it});
   entries.sort((x, y) => x.t < y.t ? -1 : x.t > y.t ? 1 : (x.type === 'item') - (y.type === 'item'));
   // group consecutive photos
   const grouped = [];
@@ -765,7 +814,8 @@ async function renderDay(date) {
       if (v.raws.length > 1) notes.push(`${v.raws.length} visits merged`);
       if (moved) notes.push('includes nearby spots you merged');
       return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}"><span class="tm">${st}</span><span class="ic">${placeIcon(v.pid)}</span><div class="bd"><b>${esc(placeName(v.pid))}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
-        <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div></div></li>`;
+        <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
+        ${v.items ? `<div class="attached">${v.items.map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
     }
     if (e.type === 'act') {
       const a = e.a, M = mode(effMode(a)), iss = checkAct(a), fixed = S.modeFix[actKey(a)];
@@ -812,7 +862,7 @@ async function renderDay(date) {
     bounds.push(p.ll);
   });
   for (const it of items) {
-    if (!it.ll) continue;
+    if (!it.ll || attached.has(it)) continue;
     let icon;
     if (it.kind === 'photo' && it.thumb) { const u = await blobURL(it.thumb); icon = L.divIcon({className: 'pmark', html: `<img src="${u}">`, iconSize: [38, 38]}); }
     else icon = L.divIcon({className: 'imark', html: kind(it.kind).i, iconSize: [22, 22]});
@@ -857,7 +907,7 @@ function wireDay() {
     }, 600);
   });
   $('#dFeed').onclick = e => {
-    const img = e.target.closest('img[data-id]'); if (img) return openItem(img.dataset.id);
+    const img = e.target.closest('img[data-id], .att[data-id]'); if (img) return openItem(img.dataset.id);
     const li = e.target.closest('li'); if (!li) return;
     if (li.dataset.id) openItem(li.dataset.id);
     else if (li.dataset.pid) openPlace(li.dataset.pid, li.dataset.vi != null ? S.dayVisits?.[+li.dataset.vi] : null);
@@ -880,7 +930,17 @@ async function openItem(id) {
   const K = kind(it.kind);
   const view = it.view ? await blobURL(it.view) : (it.kind === 'photo' && it.blob ? await blobURL(it.blob) : null);
   const file = it.blob ? await blobURL(it.blob) : null;
-  const metaRows = Object.entries(it.meta || {}).filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+  const metaRows = Object.entries(it.meta || {}).filter(([k, v]) => v && k !== 'Place').map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+  const rec = it.kind !== 'diary' ? await dbGet('days', it.day) : null;
+  const visits = rec ? dayVisitsOf(rec) : [];
+  const sk = it.title ? itemShopKey(it) : '', rule = S.shopFix[sk];
+  const linkHtml = it.pid ? `<div class="linkbox">📍 Part of your visit at <a href="#" id="iPlace">${esc(placeName(rootOf(it.pid)))}</a>
+      <span class="mute">${it.link === 'rule' ? '(linked by your rule for this shop)' : it.link === 'script' ? '(matched by the transaction script)' : ''}</span>
+      <div class="btns"><button id="iUnlink">Not part of this visit</button>${rule ? '<button id="iForget">Stop linking this shop automatically</button>' : ''}</div></div>`
+    : visits.length ? `<div class="linkbox"><label for="iVisit">Part of a visit this day?</label>
+      <select id="iVisit"><option value="">— choose a visit —</option>${[...new Map(visits.map(v => [v.pid, v])).values()].map(v => `<option value="${esc(v.pid)}">${hm(v.s < it.day ? it.day + 'T00:00' : v.s)} ${esc(placeName(v.pid))}</option>`).join('')}</select>
+      ${it.kind === 'transaction' && sk ? `<label class="chk"><input type="checkbox" id="iRule" checked> Also link other purchases from “${esc(it.title)}”${it.meta?.Address ? ' (' + esc(it.meta.Address) + ')' : ''} on days I was there</label>` : ''}
+      <div class="btns"><button class="primary" id="iLink">Link</button></div></div>` : '';
   modal(`
     ${view ? `<img class="big" src="${view}" alt="">` : ''}
     <div class="mute"><small>${K.i} ${esc(K.l)} · ${fmtDay(it.day)} ${it.allDay ? '' : hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}</small></div>
@@ -889,7 +949,8 @@ async function openItem(id) {
     ${it.text ? (it.kind === 'email' ? `<pre class="mail">${esc(it.text)}</pre>` : `<p style="white-space:pre-wrap">${esc(it.text)}</p>`) : ''}
     ${it.tags?.length ? `<p>${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}</p>` : ''}
     <dl class="meta">${metaRows}${it.fname ? `<dt>File</dt><dd>${esc(it.fname)}${it.size ? ' · ' + (it.size / 1e6).toFixed(1) + ' MB' : ''}${!it.blob && it.kind !== 'photo' ? ' (not stored)' : ''}</dd>` : ''}
-      ${it.ll ? `<dt>Location</dt><dd>${it.ll[0].toFixed(5)}, ${it.ll[1].toFixed(5)} <span class="mute">(${it.llSrc === 'timeline' ? 'from your timeline' : it.llSrc === 'manual' ? 'set by you' : 'from file'})</span></dd>` : ''}</dl>
+      ${it.ll && !it.pid ? `<dt>Location</dt><dd>${it.ll[0].toFixed(5)}, ${it.ll[1].toFixed(5)} <span class="mute">(${it.llSrc === 'timeline' ? 'from your timeline' : it.llSrc === 'manual' ? 'set by you' : 'from file'})</span></dd>` : ''}</dl>
+    ${linkHtml}
     <div class="btns">
       <button class="primary" id="iEdit">Edit</button>
       ${file ? `<a href="${file}" target="_blank" rel="noopener"><button>Open file</button></a><a href="${file}" download="${esc(it.fname || 'file')}"><button>Download</button></a>` : ''}
@@ -899,6 +960,17 @@ async function openItem(id) {
     $('#iEdit', b).onclick = () => editItem(it);
     $('#iDay', b).onclick = () => { closeModal(); go('#/day/' + it.day); };
     $('#iDel', b).onclick = () => confirmDelete(it);
+    if ($('#iPlace', b)) $('#iPlace', b).onclick = e => { e.preventDefault(); openPlace(rootOf(it.pid)); };
+    if ($('#iUnlink', b)) $('#iUnlink', b).onclick = async () => { unlinkItem(it); await saveItem(it); closeModal(); route(); toast('Unlinked'); };
+    if ($('#iForget', b)) $('#iForget', b).onclick = async () => { delete S.shopFix[sk]; await dbPut('meta', S.shopFix, 'shopFix'); toast(`New purchases from “${it.title}” won't be linked automatically`); openItem(it.id); };
+    if ($('#iLink', b)) $('#iLink', b).onclick = async () => {
+      const pid = $('#iVisit', b).value; if (!pid) return toast('Choose a visit');
+      linkItem(it, pid, 'manual', visits); await saveItem(it);
+      let n = 0;
+      if ($('#iRule', b)?.checked) { S.shopFix[sk] = pid; await dbPut('meta', S.shopFix, 'shopFix'); n = await applyShopRules(sk); }
+      closeModal(); route();
+      toast(`Linked to ${placeName(rootOf(pid))}${n ? ` · ${n} more purchase${n > 1 ? 's' : ''} from this shop linked` : ''}`);
+    };
     $$('[data-tag]', b).forEach(a => a.onclick = () => { closeModal(); S.searchQ = '#' + a.dataset.tag; });
   });
 }
@@ -1450,7 +1522,7 @@ async function exportBackup(withTl, withFiles, onProg) {
   onProg('Collecting…');
   const parts = [`{"format":"lifelog-backup","v":1,"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
-  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify([...S.places.values()])}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`);
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify([...S.places.values()])}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`);
   if (withTl) {
     parts.push(`,"trips":${JSON.stringify(S.trips)}`, `,"summary":${JSON.stringify(S.summary)}`, `,"timelineInfo":${JSON.stringify(await dbGet('meta', 'timelineInfo') || null)}`);
     parts.push(`,"days":${JSON.stringify(await dbAll('days'))}`);
@@ -1490,11 +1562,17 @@ async function importBackup(file, onProg) {
     const ent = Object.entries(d.blobs); let n = 0;
     for (const [id, du] of ent) { await dbPut('blobs', await (await fetch(du)).blob(), id); if (++n % 20 === 0) onProg(`Restoring files ${n}/${ent.length}…`); }
   }
-  if (d.items) await dbPutMany('items', d.items);
+  if (d.items) { // keep links you made or removed yourself when the same item is imported again
+    const keep = d.items.map(n => { const o = S.items.get(n.id);
+      return o && (o.link === 'manual' || o.link === 'none') ? {...n, pid: o.pid, link: o.link, ll: o.ll, llSrc: o.llSrc, t: o.t, allDay: o.allDay} : n; });
+    await dbPutMany('items', keep);
+  }
+  if (d.shopFix) await dbPut('meta', {...S.shopFix, ...d.shopFix}, 'shopFix');
   if (d.settings) await dbPut('meta', d.settings, 'settings');
   if (d.modeFix) await dbPut('meta', {...S.modeFix, ...d.modeFix}, 'modeFix');
   if (d.visitFix) await dbPut('meta', {...S.visitFix, ...d.visitFix}, 'visitFix');
   await loadState();
+  if (d.items || d.shopFix) await applyShopRules();
   onProg(`Restored ${d.items?.length || 0} items${d.days ? ' and ' + d.days.length + ' timeline days' : ''}.`);
 }
 
@@ -1507,6 +1585,7 @@ async function loadState() {
   S.trips = await dbAll('trips');
   S.modeFix = (await dbGet('meta', 'modeFix')) || {};
   S.visitFix = (await dbGet('meta', 'visitFix')) || {};
+  S.shopFix = (await dbGet('meta', 'shopFix')) || {};
   computeEff();
   indexItems();
 }
