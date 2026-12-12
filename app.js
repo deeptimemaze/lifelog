@@ -25,6 +25,31 @@ const kind = k => KINDS[k] || {i:'◆', l:k||'Item'};
 const PTYPE = {HOME:'Home',INFERRED_HOME:'Home',WORK:'Work',INFERRED_WORK:'Work',
   SEARCHED_ADDRESS:'Searched address',ALIASED_LOCATION:'Saved place',UNKNOWN:'Place'};
 const PICON = t => /HOME/.test(t)?'🏠':/WORK/.test(t)?'💼':'📍';
+const CATS = {
+  restaurant:{i:'🍽',l:'Restaurant'}, cafe:{i:'☕',l:'Café'}, bar:{i:'🍺',l:'Bar / pub'}, museum:{i:'🏛',l:'Museum'},
+  gallery:{i:'🖼',l:'Gallery / art'}, records:{i:'💿',l:'Record store'}, books:{i:'📚',l:'Bookshop'}, shop:{i:'🛍',l:'Shop'},
+  grocery:{i:'🛒',l:'Grocery'}, music:{i:'🎵',l:'Concert / venue'}, cinema:{i:'🎬',l:'Cinema'}, theatre:{i:'🎭',l:'Theatre'},
+  park:{i:'🌳',l:'Park / nature'}, beach:{i:'🏖',l:'Beach'}, sport:{i:'🏋',l:'Sport / gym'}, hotel:{i:'🏨',l:'Hotel'},
+  airport:{i:'🛫',l:'Airport'}, station:{i:'🚉',l:'Station'}, friends:{i:'👥',l:'Friends'}, family:{i:'👪',l:'Family'},
+  health:{i:'🏥',l:'Health'}, school:{i:'🎓',l:'School'}, worship:{i:'⛪',l:'Church / worship'}, work:{i:'💼',l:'Work'},
+  home:{i:'🏠',l:'Home'}, other:{i:'📍',l:'Other'},
+};
+const cat = c => c ? (CATS[c] || {i:'🏷', l:c}) : null;
+// Map OpenStreetMap categories (from place lookup) to ours
+function osmCat(c, t) {
+  const k = c + '/' + t;
+  const M = [[/amenity\/(restaurant|fast_food|food_court)/,'restaurant'],[/amenity\/(cafe|ice_cream)/,'cafe'],[/amenity\/(bar|pub|nightclub|biergarten)/,'bar'],
+    [/tourism\/museum/,'museum'],[/tourism\/(gallery|artwork)|amenity\/arts_centre/,'gallery'],[/shop\/music/,'records'],[/shop\/books/,'books'],
+    [/shop\/(supermarket|convenience|greengrocer|bakery|butcher)/,'grocery'],[/^shop\//,'shop'],[/amenity\/(cinema)/,'cinema'],[/amenity\/(theatre)/,'theatre'],
+    [/amenity\/(music_venue|concert_hall)/,'music'],[/leisure\/(park|garden|nature_reserve)|boundary\/national_park|natural\/(wood|peak)/,'park'],[/natural\/beach/,'beach'],
+    [/leisure\/(fitness_centre|sports_centre|stadium|pitch|swimming_pool)/,'sport'],[/tourism\/(hotel|hostel|guest_house|motel)/,'hotel'],
+    [/aeroway\//,'airport'],[/railway\/(station|halt)|public_transport\/station/,'station'],[/amenity\/(hospital|clinic|doctors|dentist|pharmacy)/,'health'],
+    [/amenity\/(school|university|college|kindergarten)/,'school'],[/amenity\/place_of_worship/,'worship']];
+  for (const [re, v] of M) if (re.test(k)) return v;
+  return null;
+}
+const CHECKABLE = {WALKING:[0,9],RUNNING:[0,22],CYCLING:[0,40],IN_PASSENGER_VEHICLE:[0,200],IN_VEHICLE:[0,200],IN_TAXI:[0,180],MOTORCYCLING:[0,220],
+  IN_BUS:[0,130],IN_SUBWAY:[0,110],IN_TRAM:[0,80],IN_TRAIN:[0,360],BOATING:[0,90],IN_FERRY:[0,90],SKIING:[0,120]};
 
 // ---------------------------------------------------------------- helpers
 const $ = (s, r=document) => r.querySelector(s);
@@ -101,6 +126,7 @@ const S = {
   settings: {geoAuto:false},
   metric: 'km',
   day: null,
+  modeFix: {},          // "start|end" -> {m: mode, ok: true}  (your corrections; survive re-import)
 };
 function indexItems() {
   S.byDay = new Map();
@@ -141,10 +167,17 @@ function placeName(pid) {
   if (p.type && p.type !== 'UNKNOWN' && PTYPE[p.type]) return PTYPE[p.type];
   return p.ll ? 'Unnamed place · '+p.ll[0].toFixed(3)+', '+p.ll[1].toFixed(3) : 'Place';
 }
+function placeCat(p) {
+  if (!p) return null;
+  return p.cat || p.g?.cat || (/HOME/.test(p.type) ? 'home' : /WORK/.test(p.type) ? 'work' : null);
+}
+const placeIcon = pid => { const p = S.places.get(pid); const c = cat(placeCat(p)); return c ? c.i : PICON(p?.type); };
 function placeSub(pid) {
   const p = S.places.get(pid); if (!p) return '';
   const bits = [];
   if ((p.name || p.g?.name) && PTYPE[p.type] && p.type !== 'UNKNOWN') bits.push(PTYPE[p.type]);
+  const c = placeCat(p);
+  if (c && !/^(home|work)$/.test(c)) bits.push(cat(c).l + (p.cat ? '' : ' (auto)'));
   if (p.g) bits.push([p.g.city, p.g.country].filter(Boolean).join(', '));
   return bits.filter(Boolean).join(' · ');
 }
@@ -166,6 +199,7 @@ async function geocodeOne(p) {
     name: j.name || street || a.neighbourhood || a.suburb || (j.display_name || '').split(',')[0],
     street, city: a.city || a.town || a.village || a.municipality || a.county || '',
     country: a.country || '', cc: (a.country_code || '').toUpperCase(), display: j.display_name || '',
+    osm: (j.category || '') + '/' + (j.type || ''), cat: osmCat(j.category || '', j.type || ''),
   };
 }
 async function runGeo() {
@@ -295,9 +329,7 @@ async function importTimelineText(text, onProg = () => {}) {
     d.a.sort((x, y) => x.s < y.s ? -1 : 1);
     d.p.sort((x, y) => x[2] - y[2]);
     d.p = d.p.filter((q, i, arr) => !i || q[2] !== arr[i-1][2] || q[0] !== arr[i-1][0] || q[1] !== arr[i-1][1]);
-    const modes = {}; let km = 0;
-    for (const a of d.a) { km += a.m; modes[a.mode] = (modes[a.mode] || 0) + a.m; }
-    summary[d.date] = {km: Math.round(km), v: new Set(d.v.map(x => x.pid)).size, modes};
+    summary[d.date] = summarizeDay(d);
   }
   for (const p of places.values()) p.days.sort();
 
@@ -511,7 +543,7 @@ async function saveCandidates(cands, keepOriginal, onProg) {
 // ---------------------------------------------------------------- routing
 function route() {
   const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  const view = ['overview', 'day', 'places', 'search', 'data'].includes(v) ? v : 'overview';
+  const view = ['overview', 'day', 'places', 'search', 'data', 'review'].includes(v) ? v : 'overview';
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
   $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === view));
   if (view === 'overview') renderOverview();
@@ -519,6 +551,7 @@ function route() {
   if (view === 'places') renderPlaces();
   if (view === 'search') renderSearch();
   if (view === 'data') renderData();
+  if (view === 'review') renderReview();
   window.scrollTo(0, 0);
 }
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
@@ -605,6 +638,7 @@ function renderOverview() {
     <div class="ovgrid">
       <div id="ovYears">${years}</div>
       <div class="side">
+        ${totDays ? `<div class="card"><h3>Transport check</h3><p class="mute" style="margin:.2em 0 .6em"><small>Find trips where Google probably got the transport mode wrong, like a flight inside a city or walking at car speed.</small></p><a href="#/review"><button>Review transport modes →</button></a></div>` : ''}
         ${otd ? `<div class="card"><h3>On this day</h3><ol>${otd}</ol></div>` : ''}
         ${recent ? `<div class="card"><h3>Recently added</h3><ol>${recent}</ol></div>` : ''}
         ${trips ? `<div class="card"><h3>Trips</h3><ol>${trips}</ol></div>` : ''}
@@ -634,6 +668,7 @@ async function renderDay(date) {
   $('#dPick').value = date;
   const rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []};
   if (S.day !== date) return;
+  S.dayRec = rec;
   const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary');
   const diary = S.items.get('diary-' + date);
   const ta = $('#dDiary'); ta.value = diary ? diary.text : ''; ta.dataset.day = date;
@@ -664,12 +699,12 @@ async function renderDay(date) {
     if (e.type === 'visit') {
       const v = e.v, p = S.places.get(v.pid);
       const st = v.s < date ? '←' : hm(v.s), en = dayOf(v.e) > date ? '→' : hm(v.e);
-      return `<li data-pid="${esc(v.pid)}"><span class="tm">${st}</span><span class="ic">${PICON(p?.type)}</span><div class="bd"><b>${esc(placeName(v.pid))}</b>
+      return `<li data-pid="${esc(v.pid)}"><span class="tm">${st}</span><span class="ic">${placeIcon(v.pid)}</span><div class="bd"><b>${esc(placeName(v.pid))}</b>
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) ? ' · ' + esc(placeSub(v.pid)) : ''}</div></div></li>`;
     }
     if (e.type === 'act') {
-      const a = e.a, M = mode(a.mode);
-      return `<li class="act" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(a.m)} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}</div></li>`;
+      const a = e.a, M = mode(effMode(a)), iss = checkAct(a), fixed = S.modeFix[actKey(a)];
+      return `<li class="act" data-ai="${rec.a.indexOf(a)}" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(effDist(a))} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}${fixed && (fixed.m && fixed.m !== a.mode || fixed.dist != null) ? ' <span title="Corrected by you">✎</span>' : ''}${iss ? ` <span class="warn" title="${esc(iss.msg)}">⚠︎ ${esc(iss.msg)}</span>` : ''}</div></li>`;
     }
     if (e.type === 'photos') {
       return `<li class="item" data-photos="${idx}"><span class="tm">${hm(e.t)}</span><span class="ic">📷</span><div class="bd"><span class="sub">${e.list.length} photo${e.list.length > 1 ? 's' : ''}</span>
@@ -693,9 +728,9 @@ async function renderDay(date) {
     const pts = rec.p.filter(p => p[2] >= m0 && p[2] <= m1).map(p => [p[0], p[1]]);
     const line = [a.a, ...pts, a.b].filter(Boolean);
     if (line.length < 2) continue;
-    const M = mode(a.mode);
-    L.polyline(line, {color: M.c, weight: 4, opacity: .85, dashArray: a.mode === 'FLYING' || !pts.length ? '6 8' : null})
-      .bindTooltip(`${M.i} ${M.l} · ${fmtKm(a.m)} · ${hm(a.s)}`).addTo(dLayer);
+    const em = effMode(a), M = mode(em);
+    L.polyline(line, {color: M.c, weight: 4, opacity: .85, dashArray: em === 'FLYING' || !pts.length ? '6 8' : null})
+      .bindTooltip(`${M.i} ${M.l} · ${fmtKm(effDist(a))} · ${hm(a.s)}`).on('click', () => openAct(rec, rec.a.indexOf(a))).addTo(dLayer);
     bounds.push(...line);
   }
   const seen = new Set();
@@ -747,6 +782,7 @@ function wireDay() {
     const li = e.target.closest('li'); if (!li) return;
     if (li.dataset.id) openItem(li.dataset.id);
     else if (li.dataset.pid) openPlace(li.dataset.pid);
+    else if (li.dataset.ai != null && S.dayRec) openAct(S.dayRec, +li.dataset.ai);
   };
   $('#dAddNote').onclick = () => { const now = new Date(); editItem({id: uid(), kind: 'note', t: S.day + 'T' + (S.day === todayStr() ? `${pad(now.getHours())}:${pad(now.getMinutes())}` : '12:00'), title: '', text: '', tags: [], meta: {}, created: Date.now(), isNew: true}); };
   $('#dAddLink').onclick = () => editItem({id: uid(), kind: 'link', t: S.day + 'T12:00', title: '', text: '', url: '', tags: [], meta: {}, created: Date.now(), isNew: true});
@@ -830,15 +866,25 @@ function editItem(it) {
 async function openPlace(pid) {
   const p = S.places.get(pid); if (!p) return;
   const days = [...(p.days || [])].reverse();
-  modal(`<div class="mute"><small>${PICON(p.type)} ${esc(PTYPE[p.type] || 'Place')} · ${p.n || 0} visits</small></div>
+  const auto = p.g?.cat || null;
+  modal(`<div class="mute"><small>${placeIcon(pid)} ${esc(PTYPE[p.type] || 'Place')} · ${p.n || 0} visits</small></div>
     <h2>${esc(placeName(pid))}</h2>
     ${p.g?.display ? `<p class="mute"><small>${esc(p.g.display)}</small></p>` : ''}
-    <div class="form"><label>Your name</label><input id="plName" value="${esc(p.name || '')}" placeholder="${esc(p.g?.name || 'e.g. Grandma\'s house')}"></div>
-    <div class="btns"><button class="primary" id="plSave">Save name</button>${!p.g ? '<button id="plGeo">Look up address</button>' : ''}
+    <div class="form"><label>Your name</label><input id="plName" value="${esc(p.name || '')}" placeholder="${esc(p.g?.name || 'e.g. Grandma\'s house')}">
+      <label>Category</label><input id="plCat" list="catList" value="${esc(p.cat ? (CATS[p.cat]?.l || p.cat) : '')}" placeholder="${auto ? esc(cat(auto).l) + ' (from map lookup)' : 'Pick below or type your own'}">
+      <datalist id="catList">${Object.values(CATS).map(c => `<option value="${esc(c.l)}">`).join('')}</datalist></div>
+    <div class="chips catchips">${Object.entries(CATS).map(([k, c]) => `<button type="button" data-c="${k}" class="${(p.cat || auto) === k ? 'on' : ''}">${c.i} ${esc(c.l)}</button>`).join('')}</div>
+    <div class="btns"><button class="primary" id="plSave">Save</button>${!p.g ? '<button id="plGeo">Look up address</button>' : ''}
       <a href="https://www.google.com/maps/search/?api=1&query=${p.ll[0]},${p.ll[1]}${pid.startsWith('Ch') ? '&query_place_id=' + encodeURIComponent(pid) : ''}" target="_blank" rel="noopener"><button>Open in Google Maps</button></a></div>
     <h3 style="margin-top:1em">Visits</h3>
     <div class="chips">${days.slice(0, 300).map(d => `<a href="#/day/${d}"><button>${d}</button></a>`).join('')}${days.length > 300 ? `<span class="mute">+${days.length - 300} more</span>` : ''}</div>`, b => {
-    $('#plSave', b).onclick = async () => { p.name = $('#plName', b).value.trim() || undefined; await dbPut('places', p); closeModal(); route(); };
+    $$('.catchips button', b).forEach(btn => btn.onclick = () => { $('#plCat', b).value = CATS[btn.dataset.c].l; $$('.catchips button', b).forEach(x => x.classList.toggle('on', x === btn)); });
+    $('#plSave', b).onclick = async () => {
+      p.name = $('#plName', b).value.trim() || undefined;
+      const cv = $('#plCat', b).value.trim();
+      p.cat = cv ? (Object.keys(CATS).find(k => CATS[k].l.toLowerCase() === cv.toLowerCase() || k === cv.toLowerCase()) || cv) : undefined;
+      await dbPut('places', p); closeModal(); route();
+    };
     const g = $('#plGeo', b);
     if (g) g.onclick = async () => { g.disabled = true; g.textContent = 'Looking up…'; try { await geocodeOne(p); await dbPut('places', p); openPlace(pid); } catch { toast('Lookup failed'); g.disabled = false; } };
     $$('a[href^="#/day"]', b).forEach(a => a.addEventListener('click', closeModal));
@@ -885,6 +931,151 @@ function reviewImport(cands) {
   });
 }
 
+// ---------------------------------------------------------------- transport modes
+const actKey = a => a.s + '|' + a.e;
+const effMode = a => S.modeFix[actKey(a)]?.m || a.mode;
+function hav(a, b) {
+  const R = 6371000, t = x => x * Math.PI / 180;
+  const dLat = t(b[0] - a[0]), dLng = t(b[1] - a[1]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(t(a[0])) * Math.cos(t(b[0])) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+const effDist = a => S.modeFix[actKey(a)]?.dist ?? a.m;
+const MOTOR = new Set(['IN_PASSENGER_VEHICLE','IN_VEHICLE','IN_TAXI','MOTORCYCLING','IN_BUS','IN_SUBWAY','IN_TRAM','IN_TRAIN','FLYING','BOATING','IN_FERRY']);
+function actStats(a) {
+  const min = Math.max(1, a.d ?? minsBetween(a.s, a.e));
+  const straight = a.a && a.b ? hav(a.a, a.b) : null;
+  const path = effDist(a);
+  return {min, straight, path, kmhPath: path / 1000 / (min / 60), kmhStraight: straight != null ? straight / 1000 / (min / 60) : null};
+}
+function suggestMode(kmh, sk, from) {
+  if (kmh < 6) return 'WALKING';
+  if (!MOTOR.has(from) && kmh < 22) return 'CYCLING';
+  if (kmh < 140 || (sk != null && sk < 80)) return 'IN_PASSENGER_VEHICLE';
+  if (kmh < 300 && (sk == null || sk < 1000)) return 'IN_TRAIN';
+  return 'FLYING';
+}
+// Returns {msg, sug (mode) | dist (meters)} when a trip looks implausible, else null.
+function checkAct(a) {
+  const fix = S.modeFix[actKey(a)];
+  if (fix?.ok) return null;
+  const m = effMode(a), st = actStats(a), sk = st.straight != null ? st.straight / 1000 : null;
+  const best = Math.max(st.path, st.straight || 0), kmh = best / 1000 / (st.min / 60);
+  if (best < 400 || st.min < 3) return null;                    // too short to judge
+  const max = m === 'FLYING' ? 1100 : (CHECKABLE[m] || [0, 300])[1];
+  const r = x => Math.round(x);
+  // Google's distance glitched (path far longer than the straight line, impossible speed)
+  if (st.kmhPath > max && st.straight != null && st.path > 3 * st.straight && st.kmhStraight <= max)
+    return {msg: `Distance looks wrong: ${fmtKm(st.path)} in ${fmtDur(st.min)}`, dist: r(st.straight)};
+  let msg = null;
+  if (m === 'FLYING') {
+    if (st.min <= 150 && best < 150000) msg = `Flight of only ${fmtKm(best)}`;
+  } else if (m === 'UNKNOWN_ACTIVITY_TYPE') msg = 'Unknown transport mode';
+  else if (m === 'WALKING' && best < 800) return null;           // short walks: GPS too noisy
+  else if (kmh > max) msg = `${mode(m).l} at ${r(kmh)} km/h`;
+  if (!msg) return null;
+  let sug = suggestMode(kmh, sk, m);
+  if (m === 'FLYING' && sug === 'FLYING') sug = 'IN_TRAIN';
+  return {msg, sug: sug === m ? null : sug};
+}
+function summarizeDay(d) {
+  const modes = {}; let km = 0;
+  for (const a of d.a) { const m = effMode(a), x = effDist(a); km += x; modes[m] = (modes[m] || 0) + x; }
+  return {km: Math.round(km), v: new Set(d.v.map(x => x.pid)).size, modes};
+}
+// changes: [{rec, a, m?, dist?, reset?}] — any saved change also marks the trip as checked
+async function setModes(changes) {
+  const recs = new Set();
+  for (const {rec, a, m, dist, reset} of changes) {
+    const k = actKey(a);
+    if (reset) delete S.modeFix[k];
+    else { const f = S.modeFix[k] || {}; S.modeFix[k] = {...f, ok: true, ...(m ? {m} : {}), ...(dist != null ? {dist} : {})}; }
+    recs.add(rec);
+  }
+  for (const rec of recs) S.summary[rec.date] = summarizeDay(rec);
+  await dbPut('meta', S.modeFix, 'modeFix');
+  await dbPut('meta', S.summary, 'summary');
+}
+function openAct(rec, i) {
+  const a = rec.a[i]; if (!a) return;
+  const cur = effMode(a), st = actStats(a), iss = checkAct(a), fix = S.modeFix[actKey(a)];
+  const kmh = Math.max(st.path, st.straight || 0) / 1000 / (st.min / 60);
+  const choices = Object.keys(MODES).filter(k => !['UNKNOWN_ACTIVITY_TYPE', 'IN_FERRY', 'IN_VEHICLE'].includes(k));
+  let pick = cur;
+  modal(`<div class="mute"><small>${fmtDay(dayOf(a.s))} · ${hm(a.s)}–${hm(a.e)}</small></div>
+    <h2>${mode(cur).i} ${esc(mode(cur).l)}</h2>
+    <dl class="meta"><dt>Distance</dt><dd>${fmtKm(st.path)}${fix?.dist != null ? ` <span class="mute">(corrected; Google said ${fmtKm(a.m)})</span>` : ''}${st.straight != null ? ` <span class="mute">· ${fmtKm(st.straight)} in a straight line</span>` : ''}</dd>
+      <dt>Duration</dt><dd>${fmtDur(st.min)}</dd><dt>Average speed</dt><dd>${Math.round(kmh)} km/h</dd>
+      <dt>Google said</dt><dd>${mode(a.mode).i} ${esc(mode(a.mode).l)}${fix && fix.m !== a.mode ? ' · <b>you changed it</b>' : ''}</dd></dl>
+    ${iss ? `<div class="warnbox">⚠︎ ${esc(iss.msg)}. ${iss.sug ? `Probably <b>${mode(iss.sug).i} ${esc(mode(iss.sug).l)}</b>?` : ''}${iss.dist != null ? `Probably a GPS glitch. <button id="aDist">Use straight-line distance (${fmtKm(iss.dist)})</button>` : ''}</div>` : ''}
+    <h3>Means of transport</h3>
+    <div class="chips modechips">${choices.map(k => `<button type="button" data-m="${k}" class="${k === cur ? 'on' : ''}">${MODES[k].i} ${esc(MODES[k].l)}</button>`).join('')}</div>
+    <div class="btns"><button class="primary" id="aSave">Save</button>
+      ${iss ? '<button id="aOk">Google was right</button>' : ''}
+      ${fix ? `<button id="aReset">Reset to Google's data</button>` : ''}
+      <button id="aCancel">Cancel</button></div>`, b => {
+    $$('.modechips button', b).forEach(btn => btn.onclick = () => { pick = btn.dataset.m; $$('.modechips button', b).forEach(x => x.classList.toggle('on', x === btn)); });
+    const done = async ch => { await setModes(ch); closeModal(); route(); };
+    $('#aSave', b).onclick = () => done([{rec, a, m: pick}]);
+    $('#aCancel', b).onclick = closeModal;
+    if ($('#aOk', b)) $('#aOk', b).onclick = () => done([{rec, a, m: cur}]);
+    if ($('#aReset', b)) $('#aReset', b).onclick = () => done([{rec, a, reset: true}]);
+    if ($('#aDist', b)) $('#aDist', b).onclick = () => done([{rec, a, dist: iss.dist}]);
+  });
+}
+
+// Review page: scan all days for implausible modes
+async function renderReview() {
+  const el = $('#v-review');
+  el.innerHTML = '<p class="mute">Checking all trips…</p>';
+  const recs = await dbAll('days');
+  const found = [];
+  for (const rec of recs) rec.a.forEach((a, i) => { const iss = checkAct(a); if (iss) found.push({rec, a, i, iss}); });
+  found.sort((x, y) => x.a.s < y.a.s ? 1 : -1);
+  const fixedCount = Object.values(S.modeFix).length;
+  const grp = f => f.iss.dist != null ? 'Wrong distance' : mode(effMode(f.a)).l;
+  const fixable = f => f.iss.sug || f.iss.dist != null;
+  const withSug = found.filter(fixable);
+  const byMsg = {};
+  for (const f of found) { const k = grp(f); byMsg[k] = (byMsg[k] || 0) + 1; }
+  S.revFilter = S.revFilter && byMsg[S.revFilter] ? S.revFilter : '';
+  const shown = found.filter(f => !S.revFilter || grp(f) === S.revFilter);
+  const lim = S.revLimit || 150;
+  let lastY = '';
+  const rows = shown.slice(0, lim).map(f => {
+    const y = f.a.s.slice(0, 4), cur = mode(effMode(f.a)), st = actStats(f.a);
+    const fixBtn = f.iss.sug ? `<button class="primary" data-act="sug">${mode(f.iss.sug).i} ${esc(mode(f.iss.sug).l)}</button>` : f.iss.dist != null ? `<button class="primary" data-act="dist">Use ${fmtKm(f.iss.dist)}</button>` : '';
+    const hdr = y !== lastY ? `<li class="dayhdr">${y}</li>` : ''; lastY = y;
+    return `${hdr}<li class="rev" data-k="${esc(actKey(f.a))}"><span class="tm">${f.a.s.slice(5, 10)}</span><span class="ic">${cur.i}</span>
+      <div class="bd"><b>${esc(f.iss.msg)}</b><div class="sub"><a href="#/day/${dayOf(f.a.s)}">${fmtDay(dayOf(f.a.s), {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'})} ${hm(f.a.s)}</a> · ${cur.l} · ${fmtKm(st.path)} in ${fmtDur(st.min)}</div>
+      <div class="btns" style="margin-top:.35em">${fixBtn}<button data-act="edit">Other…</button><button data-act="ok">Google was right</button></div></div></li>`;
+  }).join('');
+  el.innerHTML = `<h2>Transport check</h2>
+    <p class="mute">${found.length ? `${found.length.toLocaleString(LANG)} trips look unlikely: a flight inside a city, walking faster than 9 km/h, or a GPS glitch that adds hundreds of kilometres.` : 'No unlikely trips found.'} ${fixedCount ? `You have checked or corrected ${fixedCount.toLocaleString(LANG)} trips.` : ''} Your corrections are kept separately, so they survive re-importing the timeline.</p>
+    ${found.length ? `<div class="chips"><button data-f="" class="${!S.revFilter ? 'on' : ''}">All ${found.length}</button>${Object.entries(byMsg).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<button data-f="${esc(k)}" class="${S.revFilter === k ? 'on' : ''}">${esc(k)} ${n}</button>`).join('')}</div>
+    ${withSug.length ? `<div class="btns" style="margin-bottom:1em"><button id="revAll">Accept all ${shown.filter(fixable).length} suggestions${S.revFilter ? ' in ' + esc(S.revFilter) : ''}</button></div>` : ''}` : ''}
+    <ol class="feed">${rows}</ol>
+    ${shown.length > lim ? `<p><button id="revMore">Show more (${shown.length - lim} left)</button></p>` : ''}`;
+  const byKey = new Map(found.map(f => [actKey(f.a), f]));
+  $$('.chips button[data-f]', el).forEach(b => b.onclick = () => { S.revFilter = b.dataset.f; S.revLimit = 150; renderReview(); });
+  const more = $('#revMore', el); if (more) more.onclick = () => { S.revLimit = lim + 300; renderReview(); };
+  const all = $('#revAll', el);
+  if (all) all.onclick = async () => {
+    const list = shown.filter(fixable);
+    if (!confirm(`Apply the suggested fix to ${list.length} trips? You can still change or reset each one later.`)) return;
+    await setModes(list.map(f => f.iss.sug ? {rec: f.rec, a: f.a, m: f.iss.sug} : {rec: f.rec, a: f.a, dist: f.iss.dist}));
+    toast(`Updated ${list.length} trips`); renderReview();
+  };
+  $('ol.feed', el).onclick = async e => {
+    const btn = e.target.closest('button[data-act]'); if (!btn) return;
+    const li = btn.closest('li[data-k]'), f = byKey.get(li.dataset.k);
+    if (btn.dataset.act === 'edit') { openAct(f.rec, f.i); return; }
+    const act = btn.dataset.act;
+    await setModes([act === 'sug' ? {rec: f.rec, a: f.a, m: f.iss.sug} : act === 'dist' ? {rec: f.rec, a: f.a, dist: f.iss.dist} : {rec: f.rec, a: f.a}]);
+    li.style.opacity = .35; li.querySelector('.btns').innerHTML = `<small class="mute">Saved: ${mode(effMode(f.a)).i} ${esc(mode(effMode(f.a)).l)} · ${fmtKm(effDist(f.a))}</small>`;
+  };
+}
+
 // ---------------------------------------------------------------- places view
 let pMap, pLayer;
 function renderPlaces() {
@@ -900,10 +1091,18 @@ function renderPlaces() {
   }
   if (b.length && !pMap._fitted) { pMap.fitBounds(L.latLngBounds(b).pad(0.05)); pMap._fitted = true; }
   if (!b.length) pMap.setView([30, 0], 2);
+  const counts = {}; let none = 0;
+  for (const p of list) { const c = placeCat(p); if (c) counts[c] = (counts[c] || 0) + 1; else none++; }
+  const pc = $('#pCats');
+  pc.innerHTML = `<button data-c="" class="${!S.pCat ? 'on' : ''}">All</button>` + Object.entries(counts).sort((a, b) => b[1] - a[1])
+    .map(([c, n]) => `<button data-c="${esc(c)}" class="${S.pCat === c ? 'on' : ''}">${cat(c).i} ${esc(cat(c).l)} <small>${n}</small></button>`).join('')
+    + `<button data-c="-" class="${S.pCat === '-' ? 'on' : ''}">No category <small>${none}</small></button>`;
+  pc.onclick = e => { const bt = e.target.closest('button'); if (!bt) return; S.pCat = bt.dataset.c; renderPlaces(); };
   const draw = () => {
     const q = $('#pFilter').value.toLowerCase();
-    $('#pList').innerHTML = list.filter(p => !q || (placeName(p.id) + ' ' + placeSub(p.id) + ' ' + (p.g?.display || '')).toLowerCase().includes(q)).slice(0, 500)
-      .map(p => `<li data-pid="${esc(p.id)}"><span>${PICON(p.type)} ${esc(placeName(p.id))}<br><small class="mute">${esc(placeSub(p.id))}${p.days?.length ? ' · last ' + p.days[p.days.length - 1] : ''}</small></span><span class="mute">${p.n}</span></li>`).join('')
+    const shown = list.filter(p => !S.pCat || (S.pCat === '-' ? !placeCat(p) : placeCat(p) === S.pCat));
+    $('#pList').innerHTML = shown.filter(p => !q || (placeName(p.id) + ' ' + placeSub(p.id) + ' ' + (p.g?.display || '')).toLowerCase().includes(q)).slice(0, 500)
+      .map(p => `<li data-pid="${esc(p.id)}"><span>${placeIcon(p.id)} ${esc(placeName(p.id))}<br><small class="mute">${esc(placeSub(p.id))}${p.days?.length ? ' · last ' + p.days[p.days.length - 1] : ''}</small></span><span class="mute">${p.n}</span></li>`).join('')
       || '<li class="empty">No places yet</li>';
   };
   $('#pFilter').oninput = draw;
@@ -926,8 +1125,8 @@ function renderSearch() {
     else if (s) res = res.filter(i => [i.title, i.text, i.fname, i.url, ...(i.tags || []), ...Object.values(i.meta || {})].join(' ').toLowerCase().includes(s));
     else if (!S.sKind) res = [];
     res.sort((a, b) => a.t < b.t ? 1 : -1);
-    const places = s && !s.startsWith('#') && !S.sKind ? [...S.places.values()].filter(p => (placeName(p.id) + ' ' + (p.g?.display || '')).toLowerCase().includes(s)).sort((a, b) => b.n - a.n).slice(0, 20) : [];
-    let html = places.map(p => `<li data-pid="${esc(p.id)}"><span class="tm"></span><span class="ic">${PICON(p.type)}</span><div class="bd"><b>${esc(placeName(p.id))}</b><div class="sub">${p.n} visits · ${esc(placeSub(p.id))}</div></div></li>`).join('');
+    const places = s && !s.startsWith('#') && !S.sKind ? [...S.places.values()].filter(p => (placeName(p.id) + ' ' + (p.g?.display || '') + ' ' + (cat(placeCat(p))?.l || '')).toLowerCase().includes(s)).sort((a, b) => b.n - a.n).slice(0, 20) : [];
+    let html = places.map(p => `<li data-pid="${esc(p.id)}"><span class="tm"></span><span class="ic">${placeIcon(p.id)}</span><div class="bd"><b>${esc(placeName(p.id))}</b><div class="sub">${p.n} visits · ${esc(placeSub(p.id))}</div></div></li>`).join('');
     let lastY = '';
     for (const i of res.slice(0, 400)) {
       const y = i.day.slice(0, 7);
@@ -1009,7 +1208,7 @@ async function exportBackup(withTl, withFiles, onProg) {
   onProg('Collecting…');
   const parts = [`{"format":"lifelog-backup","v":1,"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
-  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify([...S.places.values()])}`, `,"settings":${JSON.stringify(S.settings)}`);
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify([...S.places.values()])}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`);
   if (withTl) {
     parts.push(`,"trips":${JSON.stringify(S.trips)}`, `,"summary":${JSON.stringify(S.summary)}`, `,"timelineInfo":${JSON.stringify(await dbGet('meta', 'timelineInfo') || null)}`);
     parts.push(`,"days":${JSON.stringify(await dbAll('days'))}`);
@@ -1038,7 +1237,7 @@ async function importBackup(file, onProg) {
   if (d.format !== 'lifelog-backup') throw new Error('Not a Lifelog backup file');
   if (d.days) { onProg('Restoring timeline…'); await dbClear('days'); await dbClear('trips'); await dbPutMany('days', d.days); await dbPutMany('trips', d.trips || []); await dbPut('meta', d.summary || {}, 'summary'); if (d.timelineInfo) await dbPut('meta', d.timelineInfo, 'timelineInfo'); }
   if (d.places) { // merge: keep names from either side
-    const merged = d.places.map(p => { const o = S.places.get(p.id); return o ? {...p, name: p.name || o.name, g: p.g || o.g} : p; });
+    const merged = d.places.map(p => { const o = S.places.get(p.id); return o ? {...p, name: p.name || o.name, cat: p.cat || o.cat, g: p.g || o.g} : p; });
     await dbPutMany('places', merged);
   }
   if (d.blobs) {
@@ -1047,6 +1246,7 @@ async function importBackup(file, onProg) {
   }
   if (d.items) await dbPutMany('items', d.items);
   if (d.settings) await dbPut('meta', d.settings, 'settings');
+  if (d.modeFix) await dbPut('meta', {...S.modeFix, ...d.modeFix}, 'modeFix');
   await loadState();
   onProg(`Restored ${d.items?.length || 0} items${d.days ? ' and ' + d.days.length + ' timeline days' : ''}.`);
 }
@@ -1058,6 +1258,7 @@ async function loadState() {
   S.places = new Map((await dbAll('places')).map(p => [p.id, p]));
   S.items = new Map((await dbAll('items')).map(i => [i.id, i]));
   S.trips = await dbAll('trips');
+  S.modeFix = (await dbGet('meta', 'modeFix')) || {};
   indexItems();
 }
 async function boot() {
