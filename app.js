@@ -404,6 +404,11 @@ function computeEff() {
     const r = S.places.get(rootOf(p.id)) || p;
     r.en += p.n || 0; for (const d of p.days || []) r.edays.add(d);
   }
+  for (const [k, t] of Object.entries(S.visitFix || {})) {
+    const [vs, , vpid] = k.split('|'), to = S.places.get(rootOf(t)), from = S.places.get(rootOf(vpid));
+    if (!to || to === from) continue;
+    to.en++; to.edays.add(dayOf(vs)); if (from) from.en = Math.max(0, from.en - 1);
+  }
   for (const p of S.places.values()) p.edays = [...p.edays].sort();
 }
 const mergedInto = pid => [...S.places.values()].filter(q => q.alias && q.id !== pid && rootOf(q.id) === pid);
@@ -1377,6 +1382,18 @@ async function openPlace(pid, ctx) {
     ${movedHere.length && !ctx?.from ? `<div class="warnbox"><small>This stay includes ${movedHere.length} visit${movedHere.length > 1 ? 's' : ''} that Google placed at ${[...new Set(movedHere.map(x => esc(placeName(x.pid) === placeName(pid) ? 'a nearby spot' : placeName(x.pid))))].join(', ')}.</small>
       ${movedHere.some(x => S.visitFix[visitKey(x)]) ? '<button id="plUndoVisit">Undo for this visit</button>' : ''}</div>` : ''}
     ${kids.length ? `<h3 style="margin-top:1em">Merged into this place</h3><ol class="mergelist">${kids.map(q => `<li>${esc(placeName(q.id) === placeName(pid) ? 'Spot at ' + q.ll[0].toFixed(4) + ', ' + q.ll[1].toFixed(4) : placeName(q.id))} <span class="mute"><small>· ${q.n} visits · ${fmtKm(hav(q.ll, p.ll))} away</small></span> <button data-unmerge="${esc(q.id)}">Undo</button></li>`).join('')}</ol>` : ''}
+    ${ctx ? (() => {
+      const splits = [...S.places.values()].filter(q => q.split === pid && !q.alias);
+      const st = minOfDay(ctx.raws[0].s, dayOf(ctx.raws[0].s)), a = Math.max(0, st - 60), z = Math.min(1439, st + 60);
+      const mh = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+      return `<details class="wasnt" id="svBox" ${splits.length ? 'open' : ''}><summary>Name only this visit</summary>
+      <p class="mute"><small>Google sometimes uses one place for several spots close together, like a restaurant and an office in the same building. Give this visit its own name: the other visits keep “${esc(placeName(pid))}”.</small></p>
+      ${splits.length ? `<p><small>Already named spots here:</small> ${splits.map(q => `<button data-split="${esc(q.id)}">${placeIcon(q.id)} ${esc(placeName(q.id))}</button>`).join(' ')}</p>` : ''}
+      <div class="form"><label>Name</label><input id="svName" placeholder="Where you actually were"><label>Category</label><input id="svCat" list="catList" placeholder="Optional"></div>
+      <div class="scope"><label><input type="radio" name="svScope" value="visit" checked> Only this visit (${fmtDay(dayOf(ctx.s), {day: 'numeric', month: 'short', year: 'numeric'})})</label>
+        <label><input type="radio" name="svScope" value="time" data-a="${a}" data-z="${z}"> Every visit here starting ${mh(a)}–${mh(z)} <span id="svCount" class="mute"></span></label></div>
+      <div class="btns"><button class="primary" id="svSave">Save</button></div></details>`;
+    })() : ''}
     <details class="wasnt" ${S.openWasnt ? 'open' : ''}><summary>I wasn't here</summary>
       <p class="mute"><small>Pick where you actually were. The visit then counts as that place: it stays in your timeline, but not at this spot on the map.</small></p>
       ${ctx ? `<div class="scope"><label><input type="radio" name="scope" value="visit" checked> Only this visit (${fmtDay(dayOf(ctx.s), {day: 'numeric', month: 'short', year: 'numeric'})})</label>
@@ -1407,6 +1424,42 @@ async function openPlace(pid, ctx) {
     if ($('#plNoLunch', b)) $('#plNoLunch', b).onclick = async () => { S.noLunch[dayOf(inf.s)] = 1; await dbPut('meta', S.noLunch, 'noLunch'); closeModal(); route(); };
     const uv = $('#plUndoVisit', b);
     if (uv) uv.onclick = async () => { await reassignVisits(ctx.raws, null); closeModal(); route(); };
+    if (ctx && $('#svBox', b)) {
+      let timeRaws = null;
+      const radio = $('input[name=svScope][value=time]', b);
+      const scopeRaws = async () => {
+        if (!radio.checked) return ctx.raws;
+        if (!timeRaws) {
+          const a = +radio.dataset.a, z = +radio.dataset.z; timeRaws = [];
+          for (const rec of await dbAll('days')) for (const v of rec.v) {
+            if (dayOf(v.s) !== rec.date || resolvePid(v) !== pid) continue;
+            const m = minOfDay(v.s, rec.date); if (m >= a && m <= z) timeRaws.push(v);
+          }
+        }
+        return timeRaws;
+      };
+      radio.onchange = async () => { $('#svCount', b).textContent = '(counting…)'; $('#svCount', b).textContent = `(${(await scopeRaws()).length} visits)`; };
+      const apply = async target => {
+        const raws = await scopeRaws();
+        await reassignVisits(raws, target);
+        closeModal(); toast(`${raws.length} visit${raws.length > 1 ? 's' : ''} now at ${placeName(target)}`); route();
+      };
+      $$('[data-split]', b).forEach(btn => btn.onclick = () => apply(btn.dataset.split));
+      $('#svSave', b).onclick = async () => {
+        const name = $('#svName', b).value.trim(); if (!name) { $('#svName', b).focus(); return toast('Type a name first'); }
+        // place it where your phone was during this visit, if that is clearly known
+        let ll = p.ll; const rec = S.dayRec, d0 = dayOf(ctx.s);
+        if (rec?.date === d0) {
+          const m0 = minOfDay(ctx.s, d0), m1 = minOfDay(ctx.e, d0), pts = rec.p.filter(x => x[2] >= m0 && x[2] <= m1);
+          if (pts.length >= 3) { const c = [median(pts.map(x => x[0])), median(pts.map(x => x[1]))]; if (hav(c, p.ll) < 400) ll = c; }
+        }
+        const cv = $('#svCat', b).value.trim();
+        const q = {id: 'own-' + Date.now().toString(36), name, ll, split: pid, n: 0, days: [], type: 'UNKNOWN',
+          cat: cv ? (Object.keys(CATS).find(k => CATS[k].l.toLowerCase() === cv.toLowerCase() || k === cv.toLowerCase()) || cv) : undefined, g: p.g};
+        S.places.set(q.id, q); await dbPut('places', {...q, en: undefined, edays: undefined});
+        await apply(q.id);
+      };
+    }
   });
 }
 function nearbyPlaces(p, radius) {
