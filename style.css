@@ -158,3 +158,10 @@ pre.mail{white-space:pre-wrap;font:inherit;background:var(--bg);padding:.8em;bor
 .feed li.rev{cursor:default;border-bottom:1px solid var(--line);border-radius:0}
 .feed li.rev .btns button{padding:.25em .7em;font-size:.9em}
 .feed li.act:hover .bd{color:var(--ink)}
+.drift .cal i.l1{background:#f6d6a8}.drift .cal i.l2{background:#f2b36b}.drift .cal i.l3{background:#e8853a}.drift .cal i.l4{background:#d4552a}.drift .cal i.l5{background:#a8281c}
+@media (prefers-color-scheme:dark){.drift .cal i.l1{background:#4a3018}.drift .cal i.l2{background:#7a4419}.drift .cal i.l3{background:#b0581c}.drift .cal i.l4{background:#e0702a}.drift .cal i.l5{background:#ffa35c}}
+.stats .driftchip{border-color:#d6336c;color:#d6336c}
+.stats .rawtoggle{font-size:.85em;color:var(--mute);display:inline-flex;align-items:center;gap:.25em}
+.legend .cal i{width:11px;height:11px;cursor:default;outline:none}
+.legend.drift .cal i.l1{background:#f6d6a8}.legend.drift .cal i.l2{background:#f2b36b}.legend.drift .cal i.l3{background:#e8853a}.legend.drift .cal i.l4{background:#d4552a}.legend.drift .cal i.l5{background:#a8281c}
+@media (prefers-color-scheme:dark){.legend.drift .cal i.l1{background:#4a3018}.legend.drift .cal i.l2{background:#7a4419}.legend.drift .cal i.l3{background:#b0581c}.legend.drift .cal i.l4{background:#e0702a}.legend.drift .cal i.l5{background:#ffa35c}}

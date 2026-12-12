@@ -340,7 +340,7 @@ async function importTimelineText(text, onProg = () => {}) {
   await dbPutMany('trips', trips);
   await dbPut('meta', summary, 'summary');
   await dbPut('meta', {at: Date.now(), visits: n.visits.length, acts: n.acts.length, pts: n.pts.length}, 'timelineInfo');
-  S.summary = summary; S.places = places; S.trips = trips;
+  S.summary = summary; S.places = places; S.trips = trips; S.drift = null;
   onProg(`Done: ${days.size.toLocaleString()} days, ${places.size.toLocaleString()} places.`);
   return days.size;
 }
@@ -568,9 +568,17 @@ function dayValue(d, metric) {
   if (metric === 'km') return s ? s.km : 0;
   if (metric === 'places') return s ? s.v : 0;
   if (metric === 'items') return it ? it.length : 0;
+  if (metric === 'drift') return S.drift?.get(d)?.fake || 0;
   return 0;
 }
-function renderOverview() {
+function driftCard() {
+  const worst = [...S.drift.entries()].sort((a, b) => b[1].fake - a[1].fake).slice(0, 15);
+  const big = [...S.drift.values()].filter(x => x.fake >= 2000).length;
+  return `<div class="card"><h3>GPS drift</h3><p class="mute" style="margin:.2em 0 .6em"><small>Points where the phone's position jumped away: spikes out and back, impossible jumps, or points far from where you were staying. ${S.drift.size.toLocaleString(LANG)} days have some drift; on ${big.toLocaleString(LANG)} it adds 2 km or more of movement that never happened. Darker days = more fake movement. On the day map, drifted points are marked in red and left out of the route.</small></p>
+    <ol>${worst.map(([d, x]) => `<li><a href="#/day/${d}"><b>${fmtDay(d, {day: 'numeric', month: 'short', year: 'numeric'})}</b> <span class="mute"><small>· ${fmtKm(x.fake)} of fake movement · ${x.n} points, up to ${fmtKm(x.maxErr)} off</small></span></a></li>`).join('')}</ol></div>`;
+}
+async function renderOverview() {
+  if (S.metric === 'drift' && !S.drift) await ensureDrift();
   const el = $('#v-overview');
   const dates = new Set([...Object.keys(S.summary), ...S.byDay.keys()]);
   if (!dates.size) {
@@ -594,16 +602,17 @@ function renderOverview() {
   const mNames = [...Array(12)].map((_, i) => new Date(Date.UTC(2020, i, 1)).toLocaleDateString(LANG, {month: 'short', timeZone: 'UTC'}));
   for (let y = y1; y >= y0; y--) {
     const jan1 = new Date(Date.UTC(y, 0, 1)), lead = (jan1.getUTCDay() + 6) % 7;
-    let cells = '<i class="e"></i>'.repeat(lead), ykm = 0, ydays = 0, months = '';
+    let cells = '<i class="e"></i>'.repeat(lead), ykm = 0, ydays = 0, ydrift = 0, months = '';
     for (let d = new Date(jan1), doy = 0; d.getUTCFullYear() === y; d.setUTCDate(d.getUTCDate() + 1), doy++) {
       const ds = d.toISOString().slice(0, 10), s = S.summary[ds], it = S.byDay.get(ds);
       if (d.getUTCDate() === 1) months += `<span style="grid-column:${Math.floor((doy + lead) / 7) + 1}">${mNames[d.getUTCMonth()]}</span>`;
       if (s) { ykm += s.km; ydays++; }
+      const dr = S.drift?.get(ds); if (dr && metric === 'drift') ydrift++;
       const v = dayValue(ds, metric);
-      const tip = `${fmtDay(ds, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'})}${s ? ' · ' + fmtKm(s.km) + ' · ' + s.v + ' places' : ''}${it ? ' · ' + it.length + ' items' : ''}`;
+      const tip = `${fmtDay(ds, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'})}${s ? ' · ' + fmtKm(s.km) + ' · ' + s.v + ' places' : ''}${it ? ' · ' + it.length + ' items' : ''}${metric === 'drift' && dr ? ` · GPS drift: ${fmtKm(dr.fake)} of fake movement (${dr.n} points, up to ${fmtKm(dr.maxErr)} off)` : ''}`;
       cells += `<i data-d="${ds}" class="l${level(v)}${it && metric !== 'items' ? ' it' : ''}${ds === today ? ' today' : ''}" title="${esc(tip)}"></i>`;
     }
-    years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${ydays ? ydays + ' days · ' + fmtKm(ykm) : ''}</small></span></div>
+    years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${metric === 'drift' ? (ydays ? `${ydrift} of ${ydays} days with drift` : '') : ydays ? ydays + ' days · ' + fmtKm(ykm) : ''}</small></span></div>
       <div class="months">${months}</div><div class="cal">${cells}</div></div>`;
   }
 
@@ -632,12 +641,13 @@ function renderOverview() {
       <div><b>${nItems.toLocaleString(LANG)}</b><span class="mute">items</span></div>
       <div><b>${nDiary.toLocaleString(LANG)}</b><span class="mute">diary days</span></div>
     </div>
-    <div class="metric">${[['km', 'Distance'], ['places', 'Places visited'], ['items', 'My items']].map(([k, l]) => `<button data-m="${k}" class="${k === metric ? 'on' : ''}">${l}</button>`).join('')}
+    <div class="metric">${[['km', 'Distance'], ['places', 'Places visited'], ['items', 'My items'], ['drift', 'GPS drift']].map(([k, l]) => `<button data-m="${k}" class="${k === metric ? 'on' : ''}">${l}</button>`).join('')}
       <button id="ovToday">Today →</button></div>
-    <div class="legend">less ${[0, 1, 2, 3, 4, 5].map(i => `<i style="background:var(--h${i})"></i>`).join('')} more ${metric !== 'items' ? '&nbsp; <i style="background:var(--warn);border-radius:50%"></i> has items' : ''}</div>
+    <div class="legend ${metric === 'drift' ? 'drift' : ''}">${metric === 'drift' ? 'no drift' : 'less'} <span class="cal" style="display:inline-flex;gap:3px"><i class="e" style="background:var(--h0)"></i>${[1, 2, 3, 4, 5].map(i => `<i class="l${i}"></i>`).join('')}</span> ${metric === 'drift' ? 'lots of drift' : 'more'} ${metric !== 'items' ? '&nbsp; <i style="background:var(--warn);border-radius:50%"></i> has items' : ''}</div>
     <div class="ovgrid">
-      <div id="ovYears">${years}</div>
+      <div id="ovYears" class="${metric === 'drift' ? 'drift' : ''}">${years}</div>
       <div class="side">
+        ${metric === 'drift' ? driftCard() : ''}
         ${totDays ? `<div class="card"><h3>Transport check</h3><p class="mute" style="margin:.2em 0 .6em"><small>Find trips where Google probably got the transport mode wrong, like a flight inside a city or walking at car speed.</small></p><a href="#/review"><button>Review transport modes →</button></a></div>` : ''}
         ${otd ? `<div class="card"><h3>On this day</h3><ol>${otd}</ol></div>` : ''}
         ${recent ? `<div class="card"><h3>Recently added</h3><ol>${recent}</ol></div>` : ''}
@@ -676,8 +686,12 @@ async function renderDay(date) {
 
   // stats
   const s = S.summary[date];
+  const drift = analyzeDrift(rec);
   $('#dStats').innerHTML = s ? [`<span>${fmtKm(s.km)}</span>`, `<span>${s.v} places</span>`,
     ...Object.entries(s.modes).sort((a, b) => b[1] - a[1]).map(([m, v]) => `<span title="${esc(mode(m).l)}">${mode(m).i} ${fmtKm(v)}</span>`)].join('') : '';
+  if (drift.n) $('#dStats').insertAdjacentHTML('beforeend', `<span class="driftchip" title="${drift.n} GPS points jumped away from your real position, up to ${fmtKm(drift.maxErr)} off">⚡ GPS drift: ${fmtKm(drift.fake)} of fake movement</span>
+    <label class="rawtoggle"><input type="checkbox" id="dRaw" ${S.showRaw ? 'checked' : ''}> raw GPS</label>`);
+  if ($('#dRaw')) $('#dRaw').onchange = e => { S.showRaw = e.target.checked; renderDay(date); };
 
   // feed
   const entries = [];
@@ -704,7 +718,10 @@ async function renderDay(date) {
     }
     if (e.type === 'act') {
       const a = e.a, M = mode(effMode(a)), iss = checkAct(a), fixed = S.modeFix[actKey(a)];
-      return `<li class="act" data-ai="${rec.a.indexOf(a)}" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(effDist(a))} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}${fixed && (fixed.m && fixed.m !== a.mode || fixed.dist != null) ? ' <span title="Corrected by you">✎</span>' : ''}${iss ? ` <span class="warn" title="${esc(iss.msg)}">⚠︎ ${esc(iss.msg)}</span>` : ''}</div></li>`;
+      const m0 = minOfDay(a.s, date), m1 = minOfDay(a.e, date);
+      const inside = rec.p.map((p, i) => i).filter(i => rec.p[i][2] >= m0 && rec.p[i][2] <= m1);
+      const driftShare = inside.length >= 3 ? inside.filter(i => drift.bad.has(i)).length / inside.length : 0;
+      return `<li class="act" data-ai="${rec.a.indexOf(a)}" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(effDist(a))} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}${fixed && (fixed.m && fixed.m !== a.mode || fixed.dist != null) ? ' <span title="Corrected by you">✎</span>' : ''}${iss ? ` <span class="warn" title="${esc(iss.msg)}">⚠︎ ${esc(iss.msg)}</span>` : ''}${driftShare >= 0.3 ? ` <span class="warn" title="Many GPS points during this trip are drift, so the trip may not have happened">⚡ ${Math.round(driftShare * 100)}% GPS drift, maybe not a real trip</span>` : ''}</div></li>`;
     }
     if (e.type === 'photos') {
       return `<li class="item" data-photos="${idx}"><span class="tm">${hm(e.t)}</span><span class="ic">📷</span><div class="bd"><span class="sub">${e.list.length} photo${e.list.length > 1 ? 's' : ''}</span>
@@ -722,10 +739,12 @@ async function renderDay(date) {
   setTimeout(() => dMap.invalidateSize(), 0);
   dLayer.clearLayers();
   const bounds = [];
-  if (rec.p.length > 1) { const ll = rec.p.map(p => [p[0], p[1]]); L.polyline(ll, {color: '#999', weight: 2, opacity: .6}).addTo(dLayer); bounds.push(...ll); }
+  const good = S.showRaw ? rec.p : rec.p.filter((p, i) => !drift.bad.has(i));
+  if (S.showRaw && rec.p.length > 1) L.polyline(rec.p.map(p => [p[0], p[1]]), {color: '#d6336c', weight: 1.5, opacity: .7, dashArray: '3 5'}).addTo(dLayer);
+  if (good.length > 1) { const ll = good.map(p => [p[0], p[1]]); L.polyline(ll, {color: '#999', weight: 2, opacity: .6}).addTo(dLayer); bounds.push(...ll); }
   for (const a of rec.a) {
     const m0 = +a.s.slice(11, 13)*60 + +a.s.slice(14, 16), m1 = dayOf(a.e) > date ? 1440 : +a.e.slice(11, 13)*60 + +a.e.slice(14, 16);
-    const pts = rec.p.filter(p => p[2] >= m0 && p[2] <= m1).map(p => [p[0], p[1]]);
+    const pts = good.filter(p => p[2] >= m0 && p[2] <= m1).map(p => [p[0], p[1]]);
     const line = [a.a, ...pts, a.b].filter(Boolean);
     if (line.length < 2) continue;
     const em = effMode(a), M = mode(em);
@@ -747,6 +766,14 @@ async function renderDay(date) {
     else icon = L.divIcon({className: 'imark', html: kind(it.kind).i, iconSize: [22, 22]});
     L.marker(it.ll, {icon}).on('click', () => openItem(it.id)).addTo(dLayer);
     bounds.push(it.ll);
+  }
+  // drift markers last, so they sit on top of places and routes
+  const why = {spike: 'jumped out and back', jump: 'impossible jump', stay: 'far from where you were'};
+  for (const [i, reason] of drift.bad) {
+    const p = rec.p[i];
+    L.circleMarker([p[0], p[1]], {radius: 6, color: '#fff', weight: 1.5, fillColor: '#d6336c', fillOpacity: 1})
+      .bindTooltip(`⚡ GPS drift at ${pad(Math.floor(p[2] / 60))}:${pad(p[2] % 60)} · ${why[reason]}`).addTo(dLayer);
+    if (S.showRaw) bounds.push([p[0], p[1]]);
   }
   if (bounds.length) dMap.fitBounds(L.latLngBounds(bounds).pad(0.1), {maxZoom: 15, animate: false});
 
@@ -993,6 +1020,7 @@ async function setModes(changes) {
     recs.add(rec);
   }
   for (const rec of recs) S.summary[rec.date] = summarizeDay(rec);
+  S.drift = null;
   await dbPut('meta', S.modeFix, 'modeFix');
   await dbPut('meta', S.summary, 'summary');
 }
@@ -1074,6 +1102,67 @@ async function renderReview() {
     await setModes([act === 'sug' ? {rec: f.rec, a: f.a, m: f.iss.sug} : act === 'dist' ? {rec: f.rec, a: f.a, dist: f.iss.dist} : {rec: f.rec, a: f.a}]);
     li.style.opacity = .35; li.querySelector('.btns').innerHTML = `<small class="mute">Saved: ${mode(effMode(f.a)).i} ${esc(mode(effMode(f.a)).l)} · ${fmtKm(effDist(f.a))}</small>`;
   };
+}
+
+// ---------------------------------------------------------------- GPS drift
+// Finds GPS points that are probably wrong: spikes (out and straight back), impossible
+// jumps when not flying, and points far from the place you were staying at.
+const minOfDay = (s, date) => dayOf(s) < date ? 0 : dayOf(s) > date ? 1440 : +s.slice(11, 13) * 60 + +s.slice(14, 16);
+function analyzeDrift(rec) {
+  const P = rec.p, bad = new Map();             // index -> reason
+  if (P.length < 3) return {n: 0, bad, maxErr: 0, pts: P.length};
+  // windows of real long-distance travel (flights, even when Google labelled them otherwise)
+  const fly = rec.a.filter(a => effMode(a) === 'FLYING' || (a.a && a.b && hav(a.a, a.b) >= 100000)).map(a => [minOfDay(a.s, rec.date) - 10, minOfDay(a.e, rec.date) + 10]);
+  const flying = m => fly.some(([x, y]) => m >= x && m <= y);
+  // 1. spikes: A -> B -> C where B is far from both but A and C are close together
+  for (let i = 1; i < P.length - 1; i++) {
+    const a = P[i - 1], b = P[i], c = P[i + 1];
+    if (c[2] - a[2] > 60 || flying(b[2])) continue;
+    const d1 = hav(a, b), d2 = hav(b, c), d13 = hav(a, c);
+    if (d1 > 300 && d2 > 300 && d13 < 0.35 * Math.min(d1, d2)) bad.set(i, 'spike');
+  }
+  // 2. impossible jumps (> 250 km/h) that the next point does not confirm
+  for (let i = 1; i < P.length; i++) {
+    if (bad.has(i) || bad.has(i - 1) || flying(P[i][2])) continue;
+    const d = hav(P[i - 1], P[i]), dt = Math.max(1, P[i][2] - P[i - 1][2]);
+    if (d > 1000 && d / 1000 / (dt / 60) > 250 && i < P.length - 1 && hav(P[i - 1], P[i + 1]) < d * 0.5) bad.set(i, 'jump');
+  }
+  // 3. while staying at a place: stray points more than 500 m away from it.
+  //    Only when most points agree with the visit; otherwise Google's visit is what's wrong.
+  for (const v of rec.v) {
+    const pl = S.places.get(v.pid); if (!pl) continue;
+    const m0 = minOfDay(v.s, rec.date), m1 = minOfDay(v.e, rec.date);
+    if (m1 - m0 < 20) continue;
+    const idx = []; for (let i = 0; i < P.length; i++) if (P[i][2] > m0 + 3 && P[i][2] < m1 - 3) idx.push(i);
+    if (idx.length < 3) continue;
+    const ds = idx.map(i => hav(P[i], pl.ll)), sorted = [...ds].sort((a, b) => a - b);
+    if (sorted[sorted.length >> 1] > 250) continue;
+    idx.forEach((i, k) => { if (!bad.has(i) && ds[k] > 500) bad.set(i, 'stay'); });
+  }
+  // error size: distance from the nearest good point before it
+  let maxErr = 0;
+  for (const i of bad.keys()) {
+    let j = i - 1; while (j >= 0 && bad.has(j)) j--;
+    let k = i + 1; while (k < P.length && bad.has(k)) k++;
+    const ref = j >= 0 ? P[j] : k < P.length ? P[k] : null;
+    if (ref) maxErr = Math.max(maxErr, hav(ref, P[i]));
+  }
+  // fake movement: how much longer the raw track is than the cleaned one
+  let raw = 0, clean = 0, last = null;
+  for (let i = 0; i < P.length; i++) {
+    if (i) raw += hav(P[i - 1], P[i]);
+    if (!bad.has(i)) { if (last) clean += hav(last, P[i]); last = P[i]; }
+  }
+  return {n: bad.size, bad, maxErr: Math.round(maxErr), pts: P.length, fake: Math.max(0, Math.round(raw - clean))};
+}
+async function ensureDrift() {
+  if (S.drift) return S.drift;
+  toast('Analysing GPS points…', 0);
+  await sleep(20);
+  const m = new Map();
+  for (const rec of await dbAll('days')) { const d = analyzeDrift(rec); if (d.n) m.set(rec.date, {n: d.n, maxErr: d.maxErr, pts: d.pts, fake: d.fake}); }
+  $('#toast').hidden = true;
+  return S.drift = m;
 }
 
 // ---------------------------------------------------------------- places view
@@ -1281,5 +1370,5 @@ async function boot() {
   route();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.LL = {importTimelineURL, S};
+window.LL = {importTimelineURL, S, analyzeDrift};
 boot().catch(e => { console.error(e); document.body.insertAdjacentHTML('afterbegin', `<p style="padding:1em;color:#c0392b">Could not start: ${esc(e.message)}</p>`); });
