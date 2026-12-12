@@ -147,12 +147,28 @@ function linkItem(it, pid, how, visits) {
   const inV = (v) => v.s <= it.t && it.t <= v.e ? 0 : 1;
   const v = visits.filter(x => x.pid === rootOf(pid)).sort((a, b) => inV(a) - inV(b))[0];
   it.pid = pid; it.link = how;
-  const p = S.places.get(pid); if (p?.ll) { it.ll = p.ll; it.llSrc = 'timeline'; }
-  if (v && (it.allDay || it.t < v.s || it.t > v.e)) { it.t = v.s.slice(0, 10) === it.day ? v.s : it.day + 'T00:00'; it.allDay = false; }
+  const p = S.places.get(pid); if (p?.ll && (!it.ll || it.llSrc === 'timeline')) { it.ll = p.ll; it.llSrc = 'timeline'; }
+  if (v && (it.allDay || (it.kind === 'transaction' && (it.t < v.s || it.t > v.e)))) { it.t = v.s.slice(0, 10) === it.day ? v.s : it.day + 'T00:00'; it.allDay = false; }
 }
 function unlinkItem(it) {
-  it.pid = null; it.link = 'none'; it.ll = null; it.llSrc = null;
+  if (it.pid && it.llSrc === 'timeline' && it.kind === 'transaction') { it.ll = null; it.llSrc = null; }
+  it.pid = null; it.link = 'none';
   if (it.kind === 'transaction') { it.t = it.day + 'T00:00'; it.allDay = true; }
+}
+// Which visit an item belongs to: linked items by their place; photos and videos by time
+// (and, when they have their own GPS, only if taken within 500 m of the place)
+const AUTO_ATTACH = new Set(['photo', 'video']);
+function visitFor(it, vis) {
+  if (it.link === 'none' || it.kind === 'diary') return null;
+  if (it.pid) {
+    const cand = vis.filter(v => v.pid === rootOf(it.pid));
+    return cand.find(v => v.s <= it.t && it.t <= v.e) || cand.sort((a, b) => Math.abs(minsBetween(a.s, it.t)) - Math.abs(minsBetween(b.s, it.t)))[0] || null;
+  }
+  if (!AUTO_ATTACH.has(it.kind) || it.allDay) return null;
+  const v = vis.find(v => v.s <= it.t && it.t <= v.e); if (!v) return null;
+  const p = S.places.get(v.pid);
+  if (it.ll && it.llSrc !== 'timeline' && p?.ll && hav(it.ll, p.ll) > 500) return null;
+  return v;
 }
 // link every purchase whose shop has a rule, on days you were at that place
 async function applyShopRules(only) {
@@ -789,9 +805,7 @@ async function renderDay(date) {
   for (const a of rec.a) if (!hidden.has(a)) entries.push({t: a.s, type: 'act', a});
   const attached = new Set();
   for (const it of items) {
-    if (!it.pid) continue;
-    const cand = vis.filter(v => v.pid === rootOf(it.pid));
-    const v = cand.find(v => v.s <= it.t && it.t <= v.e) || cand.sort((a, b) => Math.abs(minsBetween(a.s, it.t)) - Math.abs(minsBetween(b.s, it.t)))[0];
+    const v = visitFor(it, vis);
     if (v) { (v.items ||= []).push(it); attached.add(it); }
   }
   for (const it of items) if (!attached.has(it)) entries.push({t: it.t, type: 'item', it});
@@ -815,7 +829,8 @@ async function renderDay(date) {
       if (moved) notes.push('includes nearby spots you merged');
       return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}"><span class="tm">${st}</span><span class="ic">${placeIcon(v.pid)}</span><div class="bd"><b>${esc(placeName(v.pid))}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
-        ${v.items ? `<div class="attached">${v.items.map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
+        ${v.items?.some(i => AUTO_ATTACH.has(i.kind)) ? `<div class="strip">${v.items.filter(i => AUTO_ATTACH.has(i.kind)).map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy" title="${hm(i.t)}">`).join('')}</div>` : ''}
+        ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
     }
     if (e.type === 'act') {
       const a = e.a, M = mode(effMode(a)), iss = checkAct(a), fixed = S.modeFix[actKey(a)];
@@ -934,8 +949,9 @@ async function openItem(id) {
   const rec = it.kind !== 'diary' ? await dbGet('days', it.day) : null;
   const visits = rec ? dayVisitsOf(rec) : [];
   const sk = it.title ? itemShopKey(it) : '', rule = S.shopFix[sk];
-  const linkHtml = it.pid ? `<div class="linkbox">📍 Part of your visit at <a href="#" id="iPlace">${esc(placeName(rootOf(it.pid)))}</a>
-      <span class="mute">${it.link === 'rule' ? '(linked by your rule for this shop)' : it.link === 'script' ? '(matched by the transaction script)' : ''}</span>
+  const at = visitFor(it, visits);
+  const linkHtml = at ? `<div class="linkbox">📍 Part of your visit at <a href="#" id="iPlace">${esc(placeName(at.pid))}</a> <span class="mute">${hm(at.s < it.day ? it.day + 'T00:00' : at.s)}–${dayOf(at.e) > it.day ? '→' : hm(at.e)}</span>
+      <span class="mute">${it.link === 'rule' ? '(linked by your rule for this shop)' : it.link === 'script' ? '(matched by the transaction script)' : !it.pid ? '(taken during the visit)' : ''}</span>
       <div class="btns"><button id="iUnlink">Not part of this visit</button>${rule ? '<button id="iForget">Stop linking this shop automatically</button>' : ''}</div></div>`
     : visits.length ? `<div class="linkbox"><label for="iVisit">Part of a visit this day?</label>
       <select id="iVisit"><option value="">— choose a visit —</option>${[...new Map(visits.map(v => [v.pid, v])).values()].map(v => `<option value="${esc(v.pid)}">${hm(v.s < it.day ? it.day + 'T00:00' : v.s)} ${esc(placeName(v.pid))}</option>`).join('')}</select>
@@ -960,7 +976,7 @@ async function openItem(id) {
     $('#iEdit', b).onclick = () => editItem(it);
     $('#iDay', b).onclick = () => { closeModal(); go('#/day/' + it.day); };
     $('#iDel', b).onclick = () => confirmDelete(it);
-    if ($('#iPlace', b)) $('#iPlace', b).onclick = e => { e.preventDefault(); openPlace(rootOf(it.pid)); };
+    if ($('#iPlace', b)) $('#iPlace', b).onclick = e => { e.preventDefault(); openPlace(at.pid); };
     if ($('#iUnlink', b)) $('#iUnlink', b).onclick = async () => { unlinkItem(it); await saveItem(it); closeModal(); route(); toast('Unlinked'); };
     if ($('#iForget', b)) $('#iForget', b).onclick = async () => { delete S.shopFix[sk]; await dbPut('meta', S.shopFix, 'shopFix'); toast(`New purchases from “${it.title}” won't be linked automatically`); openItem(it.id); };
     if ($('#iLink', b)) $('#iLink', b).onclick = async () => {
