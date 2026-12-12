@@ -127,6 +127,7 @@ const S = {
   metric: 'km',
   day: null,
   modeFix: {},          // "start|end" -> {m: mode, ok: true}  (your corrections; survive re-import)
+  visitFix: {},         // "start|end|pid" -> pid   (one visit reassigned to another place)
 };
 function indexItems() {
   S.byDay = new Map();
@@ -171,6 +172,24 @@ function placeCat(p) {
   if (!p) return null;
   return p.cat || p.g?.cat || (/HOME/.test(p.type) ? 'home' : /WORK/.test(p.type) ? 'work' : null);
 }
+// Place merging: place.alias = target pid ("I was never here, it was there"), or one visit reassigned.
+const visitKey = v => v.s + '|' + v.e + '|' + v.pid;
+function rootOf(pid) {
+  let id = pid;
+  for (let i = 0; i < 10; i++) { const p = S.places.get(id); if (!p || !p.alias || p.alias === id) return id; id = p.alias; }
+  return id;
+}
+const resolvePid = v => rootOf(S.visitFix[visitKey(v)] || v.pid);
+// effective visit counts and days per place after merging (p.en, p.edays)
+function computeEff() {
+  for (const p of S.places.values()) { p.en = 0; p.edays = new Set(); }
+  for (const p of S.places.values()) {
+    const r = S.places.get(rootOf(p.id)) || p;
+    r.en += p.n || 0; for (const d of p.days || []) r.edays.add(d);
+  }
+  for (const p of S.places.values()) p.edays = [...p.edays].sort();
+}
+const mergedInto = pid => [...S.places.values()].filter(q => q.alias && q.id !== pid && rootOf(q.id) === pid);
 const placeIcon = pid => { const p = S.places.get(pid); const c = cat(placeCat(p)); return c ? c.i : PICON(p?.type); };
 function placeSub(pid) {
   const p = S.places.get(pid); if (!p) return '';
@@ -235,7 +254,7 @@ function normalizeTimeline(d) {
         const tc = s.visit.topCandidate || {};
         const ll = parseLL(tc.placeLocation?.latLng ?? tc.placeLocation);
         if (!ll) continue;
-        out.visits.push({s:S0, e:E0, off, offE, exp:hasOff || Array.isArray(d), pid: tc.placeId || tc.placeID || ('ll:'+ll.join(',')), ll, type: tc.semanticType || 'UNKNOWN'});
+        out.visits.push({s:S0, e:E0, off, offE, exp:hasOff || Array.isArray(d), pid: tc.placeId || tc.placeID || ('ll:'+ll.join(',')), ll, type: tc.semanticType || 'UNKNOWN', lvl: +(s.visit.hierarchyLevel || 0)});
       } else if (s.activity) {
         const a = s.activity, tc = a.topCandidate || {};
         out.acts.push({s:S0, e:E0, off, offE, exp:hasOff || Array.isArray(d), mode: String(tc.type || 'UNKNOWN_ACTIVITY_TYPE').toUpperCase().replace(/ /g, '_'),
@@ -285,6 +304,13 @@ async function importTimelineText(text, onProg = () => {}) {
   await sleep(30);
   const n = normalizeTimeline(JSON.parse(text));
   text = null;
+  // Google adds broader "parent" places (hierarchy level 1+) on top of the precise visit.
+  // Drop a parent visit when a precise visit covers the same time; keep it if it stands alone.
+  { const base = n.visits.filter(v => !v.lvl).sort((a, b) => a.s - b.s), starts = base.map(v => v.s);
+    const covered = v => { let lo = 0, hi = starts.length - 1, i = -1;
+      while (lo <= hi) { const m = (lo + hi) >> 1; if (starts[m] <= v.s) { i = m; lo = m + 1; } else hi = m - 1; }
+      for (let j = i; j >= 0 && j > i - 5; j--) if (base[j].e >= v.e) return true; return false; };
+    const before = n.visits.length; n.visits = n.visits.filter(v => !v.lvl || !covered(v)); n.parentsDropped = before - n.visits.length; }
   onProg(`Building days from ${n.visits.length.toLocaleString()} visits, ${n.acts.length.toLocaleString()} trips, ${n.pts.length.toLocaleString()} GPS points…`);
   await sleep(30);
 
@@ -329,10 +355,11 @@ async function importTimelineText(text, onProg = () => {}) {
     d.a.sort((x, y) => x.s < y.s ? -1 : 1);
     d.p.sort((x, y) => x[2] - y[2]);
     d.p = d.p.filter((q, i, arr) => !i || q[2] !== arr[i-1][2] || q[0] !== arr[i-1][0] || q[1] !== arr[i-1][1]);
-    summary[d.date] = summarizeDay(d);
+    summary[d.date] = null;
   }
   for (const p of places.values()) p.days.sort();
 
+  { const keep = S.places; S.places = places; for (const d of days.values()) summary[d.date] = summarizeDay(d); S.places = keep; }
   onProg('Saving…');
   await dbClear('days'); await dbClear('trips');
   await dbPutMany('days', [...days.values()]);
@@ -341,6 +368,7 @@ async function importTimelineText(text, onProg = () => {}) {
   await dbPut('meta', summary, 'summary');
   await dbPut('meta', {at: Date.now(), visits: n.visits.length, acts: n.acts.length, pts: n.pts.length}, 'timelineInfo');
   S.summary = summary; S.places = places; S.trips = trips; S.drift = null;
+  computeEff();
   onProg(`Done: ${days.size.toLocaleString()} days, ${places.size.toLocaleString()} places.`);
   return days.size;
 }
@@ -351,7 +379,7 @@ async function importTimelineURL(url) { const t = await (await fetch(url)).text(
 async function locationAt(t) {
   const rec = await dbGet('days', dayOf(t)); if (!rec) return null;
   const v = rec.v.find(x => x.s <= t && x.e >= t);
-  if (v) return S.places.get(v.pid)?.ll || null;
+  if (v) return S.places.get(resolvePid(v))?.ll || null;
   const m = +t.slice(11, 13)*60 + +t.slice(14, 16);
   let best = null, bd = 90;
   for (const p of rec.p) { const dd = Math.abs(p[2] - m); if (dd < bd) { bd = dd; best = p; } }
@@ -543,7 +571,7 @@ async function saveCandidates(cands, keepOriginal, onProg) {
 // ---------------------------------------------------------------- routing
 function route() {
   const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  const view = ['overview', 'day', 'places', 'search', 'data', 'review'].includes(v) ? v : 'overview';
+  const view = ['overview', 'day', 'places', 'search', 'data', 'review', 'cleanup'].includes(v) ? v : 'overview';
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
   $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === view));
   if (view === 'overview') renderOverview();
@@ -552,6 +580,8 @@ function route() {
   if (view === 'search') renderSearch();
   if (view === 'data') renderData();
   if (view === 'review') renderReview();
+  if (view === 'cleanup') renderCleanup();
+  $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); });
   window.scrollTo(0, 0);
 }
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
@@ -693,10 +723,27 @@ async function renderDay(date) {
     <label class="rawtoggle"><input type="checkbox" id="dRaw" ${S.showRaw ? 'checked' : ''}> raw GPS</label>`);
   if ($('#dRaw')) $('#dRaw').onchange = e => { S.showRaw = e.target.checked; renderDay(date); };
 
-  // feed
+  // visits resolved to their real place; back-to-back stays at the same place merged,
+  // dropping the short (drift) trips between them
+  const hidden = new Set(), vis = [];
+  for (const v of rec.v) {
+    const pid = resolvePid(v), last = vis[vis.length - 1];
+    if (last && last.pid === pid) {
+      const between = rec.a.filter(a => a.s >= last.e && a.e <= v.s);
+      const gapDist = between.reduce((t, a) => t + effDist(a), 0), gapMin = minsBetween(last.e, v.s);
+      if (gapDist < 2000 && gapMin < 240) {
+        between.forEach(a => hidden.add(a));
+        last.d = (last.d ?? minsBetween(last.s, last.e)) + Math.max(0, gapMin) + (v.d ?? minsBetween(v.s, v.e));
+        if (v.e > last.e) last.e = v.e;
+        last.raws.push(v); continue;
+      }
+    }
+    vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v]});
+  }
+  S.dayVisits = vis;
   const entries = [];
-  for (const v of rec.v) entries.push({t: v.s < date ? date + 'T00:00' : v.s, type: 'visit', v});
-  for (const a of rec.a) entries.push({t: a.s, type: 'act', a});
+  vis.forEach((v, vi) => entries.push({t: v.s < date ? date + 'T00:00' : v.s, type: 'visit', v, vi}));
+  for (const a of rec.a) if (!hidden.has(a)) entries.push({t: a.s, type: 'act', a});
   for (const it of items) entries.push({t: it.t, type: 'item', it});
   entries.sort((x, y) => x.t < y.t ? -1 : x.t > y.t ? 1 : (x.type === 'item') - (y.type === 'item'));
   // group consecutive photos
@@ -711,10 +758,13 @@ async function renderDay(date) {
   if (!grouped.length) feed.innerHTML = `<li class="empty">Nothing recorded on this day.</li>`;
   else feed.innerHTML = grouped.map((e, idx) => {
     if (e.type === 'visit') {
-      const v = e.v, p = S.places.get(v.pid);
+      const v = e.v;
       const st = v.s < date ? '←' : hm(v.s), en = dayOf(v.e) > date ? '→' : hm(v.e);
-      return `<li data-pid="${esc(v.pid)}"><span class="tm">${st}</span><span class="ic">${placeIcon(v.pid)}</span><div class="bd"><b>${esc(placeName(v.pid))}</b>
-        <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) ? ' · ' + esc(placeSub(v.pid)) : ''}</div></div></li>`;
+      const moved = v.raws.some(x => x.pid !== v.pid), notes = [];
+      if (v.raws.length > 1) notes.push(`${v.raws.length} visits merged`);
+      if (moved) notes.push('includes nearby spots you merged');
+      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}"><span class="tm">${st}</span><span class="ic">${placeIcon(v.pid)}</span><div class="bd"><b>${esc(placeName(v.pid))}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
+        <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div></div></li>`;
     }
     if (e.type === 'act') {
       const a = e.a, M = mode(effMode(a)), iss = checkAct(a), fixed = S.modeFix[actKey(a)];
@@ -743,6 +793,7 @@ async function renderDay(date) {
   if (S.showRaw && rec.p.length > 1) L.polyline(rec.p.map(p => [p[0], p[1]]), {color: '#d6336c', weight: 1.5, opacity: .7, dashArray: '3 5'}).addTo(dLayer);
   if (good.length > 1) { const ll = good.map(p => [p[0], p[1]]); L.polyline(ll, {color: '#999', weight: 2, opacity: .6}).addTo(dLayer); bounds.push(...ll); }
   for (const a of rec.a) {
+    if (hidden.has(a)) continue;
     const m0 = +a.s.slice(11, 13)*60 + +a.s.slice(14, 16), m1 = dayOf(a.e) > date ? 1440 : +a.e.slice(11, 13)*60 + +a.e.slice(14, 16);
     const pts = good.filter(p => p[2] >= m0 && p[2] <= m1).map(p => [p[0], p[1]]);
     const line = [a.a, ...pts, a.b].filter(Boolean);
@@ -753,10 +804,10 @@ async function renderDay(date) {
     bounds.push(...line);
   }
   const seen = new Set();
-  rec.v.forEach(v => {
+  vis.forEach(v => {
     const p = S.places.get(v.pid); if (!p || seen.has(v.pid)) return; seen.add(v.pid);
     L.circleMarker(p.ll, {radius: 8, color: '#fff', weight: 2, fillColor: '#0f766e', fillOpacity: 1})
-      .bindTooltip(`${esc(placeName(v.pid))}<br><small>${hm(v.s)}–${hm(v.e)}</small>`).on('click', () => openPlace(v.pid)).addTo(dLayer);
+      .bindTooltip(`${esc(placeName(v.pid))}<br><small>${hm(v.s)}–${hm(v.e)}</small>`).on('click', () => openPlace(v.pid, v)).addTo(dLayer);
     bounds.push(p.ll);
   });
   for (const it of items) {
@@ -808,7 +859,7 @@ function wireDay() {
     const img = e.target.closest('img[data-id]'); if (img) return openItem(img.dataset.id);
     const li = e.target.closest('li'); if (!li) return;
     if (li.dataset.id) openItem(li.dataset.id);
-    else if (li.dataset.pid) openPlace(li.dataset.pid);
+    else if (li.dataset.pid) openPlace(li.dataset.pid, li.dataset.vi != null ? S.dayVisits?.[+li.dataset.vi] : null);
     else if (li.dataset.ai != null && S.dayRec) openAct(S.dayRec, +li.dataset.ai);
   };
   $('#dAddNote').onclick = () => { const now = new Date(); editItem({id: uid(), kind: 'note', t: S.day + 'T' + (S.day === todayStr() ? `${pad(now.getHours())}:${pad(now.getMinutes())}` : '12:00'), title: '', text: '', tags: [], meta: {}, created: Date.now(), isNew: true}); };
@@ -890,11 +941,16 @@ function editItem(it) {
   });
 }
 
-async function openPlace(pid) {
+async function openPlace(pid, ctx) {
+  pid = rootOf(pid);
   const p = S.places.get(pid); if (!p) return;
-  const days = [...(p.days || [])].reverse();
+  const days = [...(p.edays || p.days || [])].reverse();
   const auto = p.g?.cat || null;
-  modal(`<div class="mute"><small>${placeIcon(pid)} ${esc(PTYPE[p.type] || 'Place')} · ${p.n || 0} visits</small></div>
+  const kids = mergedInto(pid);
+  const movedHere = ctx ? ctx.raws.filter(x => x.pid !== pid) : [];
+  const ranked = nearbyPlaces(p, 1500).slice(0, 8), bestId = ranked[0]?.q.id;
+  const near = [...ranked].sort((a, b) => a.d - b.d);
+  modal(`<div class="mute"><small>${placeIcon(pid)} ${esc(PTYPE[p.type] || 'Place')} · ${p.en ?? p.n ?? 0} visits</small></div>
     <h2>${esc(placeName(pid))}</h2>
     ${p.g?.display ? `<p class="mute"><small>${esc(p.g.display)}</small></p>` : ''}
     <div class="form"><label>Your name</label><input id="plName" value="${esc(p.name || '')}" placeholder="${esc(p.g?.name || 'e.g. Grandma\'s house')}">
@@ -903,6 +959,15 @@ async function openPlace(pid) {
     <div class="chips catchips">${Object.entries(CATS).map(([k, c]) => `<button type="button" data-c="${k}" class="${(p.cat || auto) === k ? 'on' : ''}">${c.i} ${esc(c.l)}</button>`).join('')}</div>
     <div class="btns"><button class="primary" id="plSave">Save</button>${!p.g ? '<button id="plGeo">Look up address</button>' : ''}
       <a href="https://www.google.com/maps/search/?api=1&query=${p.ll[0]},${p.ll[1]}${pid.startsWith('Ch') ? '&query_place_id=' + encodeURIComponent(pid) : ''}" target="_blank" rel="noopener"><button>Open in Google Maps</button></a></div>
+    ${movedHere.length ? `<div class="warnbox"><small>This stay includes ${movedHere.length} visit${movedHere.length > 1 ? 's' : ''} that Google placed at ${[...new Set(movedHere.map(x => esc(placeName(x.pid) === placeName(pid) ? 'a nearby spot' : placeName(x.pid))))].join(', ')}.</small>
+      ${movedHere.some(x => S.visitFix[visitKey(x)]) ? '<button id="plUndoVisit">Undo for this visit</button>' : ''}</div>` : ''}
+    ${kids.length ? `<h3 style="margin-top:1em">Merged into this place</h3><ol class="mergelist">${kids.map(q => `<li>${esc(placeName(q.id) === placeName(pid) ? 'Spot at ' + q.ll[0].toFixed(4) + ', ' + q.ll[1].toFixed(4) : placeName(q.id))} <span class="mute"><small>· ${q.n} visits · ${fmtKm(hav(q.ll, p.ll))} away</small></span> <button data-unmerge="${esc(q.id)}">Undo</button></li>`).join('')}</ol>` : ''}
+    <details class="wasnt" ${S.openWasnt ? 'open' : ''}><summary>I wasn't here</summary>
+      <p class="mute"><small>Pick where you actually were. The visit then counts as that place: it stays in your timeline, but not at this spot on the map.</small></p>
+      ${ctx ? `<div class="scope"><label><input type="radio" name="scope" value="visit" checked> Only this visit (${fmtDay(dayOf(ctx.s), {day: 'numeric', month: 'short', year: 'numeric'})})</label>
+        <label><input type="radio" name="scope" value="place"> Every visit here (${p.en ?? p.n} visits)</label></div>` : `<p><small>Applies to all ${p.en ?? p.n} visits at this spot.</small></p>`}
+      ${near.length ? `<ol class="nearlist">${near.map(x => `<li><button data-target="${esc(x.q.id)}" class="${x.q.id === bestId ? 'primary' : ''}">${placeIcon(x.q.id)} ${esc(placeName(x.q.id))}</button> <span class="mute"><small>${fmtKm(x.d)} away · ${x.q.en.toLocaleString(LANG)} visits${x.q.id === bestId ? ' · most likely' : ''}</small></span></li>`).join('')}</ol>` : '<p class="mute"><small>No other places within 1.5 km.</small></p>'}
+    </details>
     <h3 style="margin-top:1em">Visits</h3>
     <div class="chips">${days.slice(0, 300).map(d => `<a href="#/day/${d}"><button>${d}</button></a>`).join('')}${days.length > 300 ? `<span class="mute">+${days.length - 300} more</span>` : ''}</div>`, b => {
     $$('.catchips button', b).forEach(btn => btn.onclick = () => { $('#plCat', b).value = CATS[btn.dataset.c].l; $$('.catchips button', b).forEach(x => x.classList.toggle('on', x === btn)); });
@@ -915,7 +980,45 @@ async function openPlace(pid) {
     const g = $('#plGeo', b);
     if (g) g.onclick = async () => { g.disabled = true; g.textContent = 'Looking up…'; try { await geocodeOne(p); await dbPut('places', p); openPlace(pid); } catch { toast('Lookup failed'); g.disabled = false; } };
     $$('a[href^="#/day"]', b).forEach(a => a.addEventListener('click', closeModal));
+    $$('[data-target]', b).forEach(btn => btn.onclick = async () => {
+      const target = btn.dataset.target, scope = ctx ? $('input[name=scope]:checked', b).value : 'place';
+      if (scope === 'visit') await reassignVisits(ctx.raws, target);
+      else await mergePlace(pid, target);
+      closeModal(); toast(`Now counted as ${placeName(target)}`); route();
+    });
+    $$('[data-unmerge]', b).forEach(btn => btn.onclick = async () => { await mergePlace(btn.dataset.unmerge, null); openPlace(pid, ctx); route(); });
+    const uv = $('#plUndoVisit', b);
+    if (uv) uv.onclick = async () => { await reassignVisits(ctx.raws, null); closeModal(); route(); };
   });
+}
+function nearbyPlaces(p, radius) {
+  const out = [];
+  for (const q of S.places.values()) {
+    if (q.alias || q.id === p.id || !q.en) continue;
+    const d = hav(p.ll, q.ll); if (d <= radius) out.push({q, d});
+  }
+  // most likely first: frequently visited and close
+  return out.sort((a, b) => (b.q.en / (1 + b.d / 150)) - (a.q.en / (1 + a.d / 150)));
+}
+async function recomputeSummaries(dates) {
+  const recs = dates ? (await Promise.all(dates.map(d => dbGet('days', d)))).filter(Boolean) : await dbAll('days');
+  for (const rec of recs) S.summary[rec.date] = summarizeDay(rec);
+  S.drift = null;
+  await dbPut('meta', S.summary, 'summary');
+}
+async function mergePlace(pid, target) {    // target null = undo
+  const p = S.places.get(pid); if (!p) return;
+  if (target && rootOf(target) === pid) return toast('That would merge the place into itself');
+  if (target) { p.alias = target; delete p.keep; } else delete p.alias;
+  await dbPut('places', p);
+  computeEff();
+  await recomputeSummaries(p.days);
+}
+async function reassignVisits(raws, target) {
+  for (const v of raws) { if (target) S.visitFix[visitKey(v)] = target; else delete S.visitFix[visitKey(v)]; }
+  await dbPut('meta', S.visitFix, 'visitFix');
+  computeEff();
+  await recomputeSummaries([...new Set(raws.flatMap(v => [dayOf(v.s), dayOf(v.e)]))]);
 }
 
 // File picking + review
@@ -1008,7 +1111,7 @@ function checkAct(a) {
 function summarizeDay(d) {
   const modes = {}; let km = 0;
   for (const a of d.a) { const m = effMode(a), x = effDist(a); km += x; modes[m] = (modes[m] || 0) + x; }
-  return {km: Math.round(km), v: new Set(d.v.map(x => x.pid)).size, modes};
+  return {km: Math.round(km), v: new Set(d.v.map(resolvePid)).size, modes};
 }
 // changes: [{rec, a, m?, dist?, reset?}] — any saved change also marks the trip as checked
 async function setModes(changes) {
@@ -1130,7 +1233,7 @@ function analyzeDrift(rec) {
   // 3. while staying at a place: stray points more than 500 m away from it.
   //    Only when most points agree with the visit; otherwise Google's visit is what's wrong.
   for (const v of rec.v) {
-    const pl = S.places.get(v.pid); if (!pl) continue;
+    const pl = S.places.get(resolvePid(v)); if (!pl) continue;
     const m0 = minOfDay(v.s, rec.date), m1 = minOfDay(v.e, rec.date);
     if (m1 - m0 < 20) continue;
     const idx = []; for (let i = 0; i < P.length; i++) if (P[i][2] > m0 + 3 && P[i][2] < m1 - 3) idx.push(i);
@@ -1165,17 +1268,66 @@ async function ensureDrift() {
   return S.drift = m;
 }
 
+// ---------------------------------------------------------------- place clean-up
+// Rarely visited places right next to a frequently visited one are probably drift.
+function mergeSuggestions() {
+  const roots = [...S.places.values()].filter(p => !p.alias && p.en > 0);
+  const out = [];
+  for (const p of roots) {
+    if (p.keep || p.name || p.cat || p.en > 3) continue;
+    let best = null;
+    for (const q of roots) {
+      if (q === p || q.en < Math.max(5, 4 * p.en)) continue;
+      const d = hav(p.ll, q.ll); if (d > 250) continue;
+      if (!best || q.en / (1 + d / 100) > best.q.en / (1 + best.d / 100)) best = {q, d};
+    }
+    if (best) out.push({p, ...best});
+  }
+  return out.sort((a, b) => b.q.en - a.q.en || a.d - b.d);
+}
+function renderCleanup() {
+  const el = $('#v-cleanup');
+  const sug = mergeSuggestions(), lim = S.cuLimit || 100;
+  const merged = [...S.places.values()].filter(p => p.alias).length, vfix = Object.keys(S.visitFix).length;
+  el.innerHTML = `<p><a href="#/places">← Places</a></p><h2>Clean up places</h2>
+    <p class="mute">${sug.length ? `${sug.length} rarely visited spots lie within 250 m of a place you visit often. They are probably GPS drift. Merging one moves its visits to the real place: they stay in your timeline, but not at that spot on the map.` : 'No suggestions right now.'}
+    ${merged || vfix ? ` You have merged ${merged} place${merged === 1 ? '' : 's'}${vfix ? ` and reassigned ${vfix} single visit${vfix === 1 ? '' : 's'}` : ''}; open the target place to undo.` : ''}</p>
+    ${sug.length ? `<div class="btns" style="margin-bottom:1em"><button id="cuAll">Merge all ${sug.length}</button></div>` : ''}
+    <ol class="feed">${sug.slice(0, lim).map(x => `<li class="rev" data-p="${esc(x.p.id)}"><span class="ic">${placeIcon(x.p.id)}</span><div class="bd">
+      <b>${esc(placeName(x.p.id))}</b> <span class="mute"><small>· ${x.p.en} visit${x.p.en > 1 ? 's' : ''}, last <a href="#/day/${x.p.edays[x.p.edays.length - 1]}">${x.p.edays[x.p.edays.length - 1]}</a></small></span>
+      <div class="sub">→ probably ${placeIcon(x.q.id)} <b>${esc(placeName(x.q.id))}</b> · ${x.q.en.toLocaleString(LANG)} visits · ${fmtKm(x.d)} away</div>
+      <div class="btns" style="margin-top:.35em"><button class="primary" data-act="merge" data-q="${esc(x.q.id)}">Merge into ${esc(placeName(x.q.id))}</button><button data-act="keep">Keep separate</button><button data-act="open">Details…</button></div></div></li>`).join('')}</ol>
+    ${sug.length > lim ? `<p><button id="cuMore">Show more (${sug.length - lim} left)</button></p>` : ''}`;
+  const all = $('#cuAll', el);
+  if (all) all.onclick = async () => {
+    if (!confirm(`Merge ${sug.length} spots into the nearby place suggested for each? You can undo each one from the target place.`)) return;
+    for (const x of sug) { x.p.alias = x.q.id; await dbPut('places', x.p); }
+    computeEff(); await recomputeSummaries(); toast(`Merged ${sug.length} spots`); renderCleanup();
+  };
+  const more = $('#cuMore', el); if (more) more.onclick = () => { S.cuLimit = lim + 200; renderCleanup(); };
+  $('ol.feed', el).onclick = async e => {
+    const btn = e.target.closest('button[data-act]'); if (!btn) return;
+    const li = btn.closest('li[data-p]'), p = S.places.get(li.dataset.p);
+    if (btn.dataset.act === 'open') return openPlace(p.id);
+    if (btn.dataset.act === 'merge') await mergePlace(p.id, btn.dataset.q);
+    else { p.keep = true; await dbPut('places', p); }
+    li.style.opacity = .35; li.querySelector('.btns').innerHTML = `<small class="mute">${btn.dataset.act === 'merge' ? 'Merged' : 'Kept separate'}</small>`;
+  };
+}
+
 // ---------------------------------------------------------------- places view
 let pMap, pLayer;
 function renderPlaces() {
   if (!pMap) { pMap = L.map('pMap', {preferCanvas: true}); tiles().addTo(pMap); pLayer = L.layerGroup().addTo(pMap); }
   setTimeout(() => pMap.invalidateSize(), 0);
-  const list = [...S.places.values()].filter(p => p.n).sort((a, b) => b.n - a.n);
+  const list = [...S.places.values()].filter(p => !p.alias && p.en).sort((a, b) => b.en - a.en);
+  const sugg = mergeSuggestions().length;
+  $('#pTools').innerHTML = `<a href="#/cleanup"><button>${sugg ? `🧹 Clean up places (${sugg} suggestions)` : '🧹 Clean up places'}</button></a>`;
   pLayer.clearLayers();
-  const max = list[0]?.n || 1, b = [];
+  const max = list[0]?.en || 1, b = [];
   for (const p of list) {
-    L.circleMarker(p.ll, {radius: 3 + 12 * Math.sqrt(p.n / max), weight: 1, color: '#075e55', fillColor: '#14b8a6', fillOpacity: .55})
-      .bindTooltip(`${esc(placeName(p.id))} · ${p.n} visits`).on('click', () => openPlace(p.id)).addTo(pLayer);
+    L.circleMarker(p.ll, {radius: 3 + 12 * Math.sqrt(p.en / max), weight: 1, color: '#075e55', fillColor: '#14b8a6', fillOpacity: .55})
+      .bindTooltip(`${esc(placeName(p.id))} · ${p.en} visits`).on('click', () => openPlace(p.id)).addTo(pLayer);
     b.push(p.ll);
   }
   if (b.length && !pMap._fitted) { pMap.fitBounds(L.latLngBounds(b).pad(0.05)); pMap._fitted = true; }
@@ -1191,7 +1343,7 @@ function renderPlaces() {
     const q = $('#pFilter').value.toLowerCase();
     const shown = list.filter(p => !S.pCat || (S.pCat === '-' ? !placeCat(p) : placeCat(p) === S.pCat));
     $('#pList').innerHTML = shown.filter(p => !q || (placeName(p.id) + ' ' + placeSub(p.id) + ' ' + (p.g?.display || '')).toLowerCase().includes(q)).slice(0, 500)
-      .map(p => `<li data-pid="${esc(p.id)}"><span>${placeIcon(p.id)} ${esc(placeName(p.id))}<br><small class="mute">${esc(placeSub(p.id))}${p.days?.length ? ' · last ' + p.days[p.days.length - 1] : ''}</small></span><span class="mute">${p.n}</span></li>`).join('')
+      .map(p => `<li data-pid="${esc(p.id)}"><span>${placeIcon(p.id)} ${esc(placeName(p.id))}<br><small class="mute">${esc(placeSub(p.id))}${p.edays?.length ? ' · last ' + p.edays[p.edays.length - 1] : ''}</small></span><span class="mute">${p.en}</span></li>`).join('')
       || '<li class="empty">No places yet</li>';
   };
   $('#pFilter').oninput = draw;
@@ -1214,8 +1366,8 @@ function renderSearch() {
     else if (s) res = res.filter(i => [i.title, i.text, i.fname, i.url, ...(i.tags || []), ...Object.values(i.meta || {})].join(' ').toLowerCase().includes(s));
     else if (!S.sKind) res = [];
     res.sort((a, b) => a.t < b.t ? 1 : -1);
-    const places = s && !s.startsWith('#') && !S.sKind ? [...S.places.values()].filter(p => (placeName(p.id) + ' ' + (p.g?.display || '') + ' ' + (cat(placeCat(p))?.l || '')).toLowerCase().includes(s)).sort((a, b) => b.n - a.n).slice(0, 20) : [];
-    let html = places.map(p => `<li data-pid="${esc(p.id)}"><span class="tm"></span><span class="ic">${placeIcon(p.id)}</span><div class="bd"><b>${esc(placeName(p.id))}</b><div class="sub">${p.n} visits · ${esc(placeSub(p.id))}</div></div></li>`).join('');
+    const places = s && !s.startsWith('#') && !S.sKind ? [...S.places.values()].filter(p => !p.alias && (placeName(p.id) + ' ' + (p.g?.display || '') + ' ' + (cat(placeCat(p))?.l || '')).toLowerCase().includes(s)).sort((a, b) => b.en - a.en).slice(0, 20) : [];
+    let html = places.map(p => `<li data-pid="${esc(p.id)}"><span class="tm"></span><span class="ic">${placeIcon(p.id)}</span><div class="bd"><b>${esc(placeName(p.id))}</b><div class="sub">${p.en} visits · ${esc(placeSub(p.id))}</div></div></li>`).join('');
     let lastY = '';
     for (const i of res.slice(0, 400)) {
       const y = i.day.slice(0, 7);
@@ -1297,7 +1449,7 @@ async function exportBackup(withTl, withFiles, onProg) {
   onProg('Collecting…');
   const parts = [`{"format":"lifelog-backup","v":1,"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
-  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify([...S.places.values()])}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`);
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify([...S.places.values()])}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`);
   if (withTl) {
     parts.push(`,"trips":${JSON.stringify(S.trips)}`, `,"summary":${JSON.stringify(S.summary)}`, `,"timelineInfo":${JSON.stringify(await dbGet('meta', 'timelineInfo') || null)}`);
     parts.push(`,"days":${JSON.stringify(await dbAll('days'))}`);
@@ -1326,7 +1478,7 @@ async function importBackup(file, onProg) {
   if (d.format !== 'lifelog-backup') throw new Error('Not a Lifelog backup file');
   if (d.days) { onProg('Restoring timeline…'); await dbClear('days'); await dbClear('trips'); await dbPutMany('days', d.days); await dbPutMany('trips', d.trips || []); await dbPut('meta', d.summary || {}, 'summary'); if (d.timelineInfo) await dbPut('meta', d.timelineInfo, 'timelineInfo'); }
   if (d.places) { // merge: keep names from either side
-    const merged = d.places.map(p => { const o = S.places.get(p.id); return o ? {...p, name: p.name || o.name, cat: p.cat || o.cat, g: p.g || o.g} : p; });
+    const merged = d.places.map(p => { const o = S.places.get(p.id); return o ? {...p, name: p.name || o.name, cat: p.cat || o.cat, alias: p.alias || o.alias, keep: p.keep || o.keep, g: p.g || o.g} : p; });
     await dbPutMany('places', merged);
   }
   if (d.blobs) {
@@ -1336,6 +1488,7 @@ async function importBackup(file, onProg) {
   if (d.items) await dbPutMany('items', d.items);
   if (d.settings) await dbPut('meta', d.settings, 'settings');
   if (d.modeFix) await dbPut('meta', {...S.modeFix, ...d.modeFix}, 'modeFix');
+  if (d.visitFix) await dbPut('meta', {...S.visitFix, ...d.visitFix}, 'visitFix');
   await loadState();
   onProg(`Restored ${d.items?.length || 0} items${d.days ? ' and ' + d.days.length + ' timeline days' : ''}.`);
 }
@@ -1348,6 +1501,8 @@ async function loadState() {
   S.items = new Map((await dbAll('items')).map(i => [i.id, i]));
   S.trips = await dbAll('trips');
   S.modeFix = (await dbGet('meta', 'modeFix')) || {};
+  S.visitFix = (await dbGet('meta', 'visitFix')) || {};
+  computeEff();
   indexItems();
 }
 async function boot() {

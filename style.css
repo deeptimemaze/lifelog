@@ -165,3 +165,10 @@ pre.mail{white-space:pre-wrap;font:inherit;background:var(--bg);padding:.8em;bor
 .legend .cal i{width:11px;height:11px;cursor:default;outline:none}
 .legend.drift .cal i.l1{background:#f6d6a8}.legend.drift .cal i.l2{background:#f2b36b}.legend.drift .cal i.l3{background:#e8853a}.legend.drift .cal i.l4{background:#d4552a}.legend.drift .cal i.l5{background:#a8281c}
 @media (prefers-color-scheme:dark){.legend.drift .cal i.l1{background:#4a3018}.legend.drift .cal i.l2{background:#7a4419}.legend.drift .cal i.l3{background:#b0581c}.legend.drift .cal i.l4{background:#e0702a}.legend.drift .cal i.l5{background:#ffa35c}}
+#pTools{margin-bottom:.5em}
+details.wasnt{margin:1em 0;border:1px solid var(--line);border-radius:8px;padding:.5em .8em}
+details.wasnt summary{cursor:pointer;font-weight:600}
+details.wasnt .scope label{display:block;margin:.2em 0}
+.nearlist,.mergelist{list-style:none;margin:.4em 0;padding:0}
+.nearlist li,.mergelist li{padding:.25em 0}
+.mergelist button{padding:.15em .6em;font-size:.85em}
