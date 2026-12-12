@@ -1000,6 +1000,19 @@ async function renderDay(date) {
   for (const it of items) if (!attached.has(it)) entries.push({t: it.t, type: 'item', it});
   const pstays = photoStays(date, rec);
   for (const c of pstays) if (!c.visit && !c.act) entries.push({t: c.t0.slice(0, 16), type: 'pstay', c});
+  // photo stays in gaps become stops on the day's route: legs to and from the visits and trips around them
+  const pnodes = [], plegs = [];
+  for (const v of vis) { const ll = S.places.get(v.pid)?.ll; if (ll) pnodes.push({m0: minOfDay(v.s, date), m1: minOfDay(v.e, date), a: ll, b: ll}); }
+  for (const a of rec.a) if (!hidden.has(a) && a.a && a.b) pnodes.push({m0: minOfDay(a.s, date), m1: minOfDay(a.e, date), a: a.a, b: a.b});
+  for (const c of pstays) if (!c.visit && !c.act) pnodes.push({m0: c.m0, m1: c.m1, a: c.ll, b: c.ll, c});
+  pnodes.sort((x, y) => x.m0 - y.m0 || x.m1 - y.m1);
+  pnodes.forEach((n, i) => {
+    const next = pnodes[i + 1]; if (!next || !(n.c || next.c)) return;
+    const d = hav(n.b, next.a); if (d < 30) return;
+    plegs.push({from: n.b, to: next.a, m0: n.m1, m1: Math.max(n.m1, next.m0), d});
+  });
+  const mhm = m => `${pad(Math.floor(m / 60))}:${pad(Math.floor(m % 60))}`;
+  for (const l of plegs) if (l.d >= 300) entries.push({t: `${date}T${mhm(l.m0)}`, type: 'pleg', l});
   entries.sort((x, y) => x.t < y.t ? -1 : x.t > y.t ? 1 : (x.type === 'item') - (y.type === 'item'));
   // group consecutive photos
   const grouped = [];
@@ -1035,6 +1048,10 @@ async function renderDay(date) {
       const driftShare = inside.length >= 3 ? inside.filter(i => drift.bad.has(i)).length / inside.length : 0;
       return `<li class="act" data-ai="${rec.a.indexOf(a)}" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(effDist(a))} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}${fixed && (fixed.m && fixed.m !== a.mode || fixed.dist != null) ? ' <span title="Corrected by you">✎</span>' : ''}${iss ? ` <span class="warn" title="${esc(iss.msg)}">⚠︎ ${esc(iss.msg)}</span>` : ''}${driftShare >= 0.3 ? ` <span class="warn" title="Many GPS points during this trip are drift, so the trip may not have happened">⚡ ${Math.round(driftShare * 100)}% GPS drift, maybe not a real trip</span>` : ''}</div></li>`;
     }
+    if (e.type === 'pleg') {
+      const l = e.l, min = l.m1 - l.m0;
+      return `<li class="act pleg" style="--mc:#7c3aed"><span class="tm">${mhm(l.m0)}</span><span class="ic">📷</span><div class="bd">Moved ${fmtKm(l.d)}${min >= 5 ? ` · some time between ${mhm(l.m0)} and ${mhm(l.m1)}` : ''} <span class="mute">· between photos, not in Google Timeline (straight line)</span></div></li>`;
+    }
     if (e.type === 'pstay') {
       const c = e.c, n = c.pts.length, cams = [...new Set(c.pts.map(x => x[5]).filter(Boolean))].join(', ');
       return `<li class="pstay" data-ps="${pstays.indexOf(c)}"><span class="tm">${hm(c.t0)}</span><span class="ic">📷</span><div class="bd"><b>${c.near ? esc(placeName(c.near)) : 'Photos taken here'}</b>
@@ -1062,7 +1079,9 @@ async function renderDay(date) {
   for (const a of rec.a) {
     if (hidden.has(a)) continue;
     const m0 = +a.s.slice(11, 13)*60 + +a.s.slice(14, 16), m1 = dayOf(a.e) > date ? 1440 : +a.e.slice(11, 13)*60 + +a.e.slice(14, 16);
-    const pts = good.filter(p => p[2] >= m0 && p[2] <= m1).map(p => [p[0], p[1]]);
+    const pph = (S.pp?.[date] || []).filter(x => { const m = minOfDay(x[0], date); return m >= m0 && m <= m1; });
+    const pts = [...good.filter(p => p[2] >= m0 && p[2] <= m1).map(p => ({m: p[2], ll: [p[0], p[1]]})),
+      ...pph.map(x => ({m: minOfDay(x[0], date) + 0.5, ll: [x[1], x[2]]}))].sort((x, y) => x.m - y.m).map(x => x.ll);
     const line = [a.a, ...pts, a.b].filter(Boolean);
     if (line.length < 2) continue;
     const em = effMode(a), M = mode(em);
@@ -1090,6 +1109,18 @@ async function renderDay(date) {
     L.circleMarker(c.ll, {radius: gap ? 7 : 4, color: '#fff', weight: 1.5, fillColor: '#7c3aed', fillOpacity: gap ? 1 : .8})
       .bindTooltip(`📷 ${c.pts.length} photo${c.pts.length > 1 ? 's' : ''} · ${hm(c.t0)}${c.t1.slice(0, 16) > c.t0.slice(0, 16) ? '–' + hm(c.t1) : ''}${gap ? ' · not in Google Timeline' : ''}`).addTo(dLayer);
     if (gap || !rec.v.length) bounds.push(c.ll);
+  }
+  for (const l of plegs) {
+    L.polyline([l.from, l.to], {color: '#7c3aed', weight: 3, opacity: .75, dashArray: '2 7', lineCap: 'round'})
+      .bindTooltip(`📷 Route through your photos · ${fmtKm(l.d)} in a straight line · ${mhm(l.m0)}–${mhm(l.m1)}`).addTo(dLayer);
+    bounds.push(l.from, l.to);
+  }
+  {
+    const ps = pnodes.filter(n => n.c);
+    if (!S.summary[date] && ps.length) {
+      const km = ps.slice(1).reduce((t, n, i) => t + hav(ps[i].b, n.a), 0);
+      $('#dStats').insertAdjacentHTML('beforeend', `<span title="No Google Timeline this day: worked out from where your photos were taken">📷 ${ps.length} place${ps.length > 1 ? 's' : ''} from photos${km >= 100 ? ' · at least ' + fmtKm(km) : ''}</span>`);
+    }
   }
   for (const v of vis) { const pc = !v.lunchAtWork && photoCheck(v, date); if (pc?.far) { const p = S.places.get(v.pid);
     L.polyline([p.ll, pc.ll], {color: '#7c3aed', weight: 2, dashArray: '4 6'}).bindTooltip(`📷 Your photos during ${esc(placeName(v.pid))} were taken here`).addTo(dLayer); bounds.push(pc.ll); } }
