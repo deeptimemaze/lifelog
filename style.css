@@ -209,3 +209,10 @@ button.linkish{background:none;border:none;padding:0;color:var(--acc);text-decor
 .aclist:empty{display:none}
 .acrow{display:flex;justify-content:space-between;gap:.8em;padding:.4em .6em;cursor:pointer}
 .acrow:hover,.acrow.on{background:rgba(127,127,127,.15)}
+
+.mlink{cursor:pointer}.months span.mlink:hover{color:var(--acc);text-decoration:underline}
+#dMonth{display:block;font-size:.85em;margin-top:.2em}#dMonth a{color:var(--mute)}
+.mstats{display:flex;flex-wrap:wrap;gap:1.4em;margin:1em 0}.mstats div{display:flex;flex-direction:column}.mstats b{font-size:1.5em}.mstats span{color:var(--mute);font-size:.85em}
+.mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:1em;align-items:start}
+.mlist{margin:.3em 0;padding-left:1.2em}.mlist li{margin:.25em 0}
+.mtable{width:100%;border-collapse:collapse}.mtable td{padding:.25em .3em;border-bottom:1px solid var(--line)}.mtable td:nth-child(n+2){text-align:right;white-space:nowrap}

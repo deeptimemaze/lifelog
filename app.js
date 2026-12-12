@@ -200,6 +200,36 @@ async function applyShopRules(only) {
   indexItems();
   return n;
 }
+// Money helpers: amounts are stored as text like "2 897.00 SEK"
+const amountOf = it => { const n = parseFloat(String(it?.meta?.Amount || '').replace(/[^\d.,-]/g, '').replace(',', '.')); return isFinite(n) ? Math.abs(n) : 0; };
+const fmtMoney = n => Math.round(n).toLocaleString(LANG) + ' kr';
+// Bills and subscriptions: the same payee in many months, about once a month, at a steady amount.
+// They belong to the month, not to the day the money happened to leave.
+const BILL_TAGS = /bostad|internet|tv\/film|telefoni|fack|bredband|bankavgift|lån|försäkring|skatt/i;
+const NOT_BILL_TAGS = /^(lunch|livsmedel|restaurang|restarurang|kläder|hemelektronik|hem\/hushåll)/i;
+function findRecurring() {
+  const by = new Map();
+  for (const it of S.items.values()) {
+    if (it.kind !== 'transaction' || it.pid || (it.tags || []).some(t => NOT_BILL_TAGS.test(t))) continue;
+    const k = shopKey(it.title); if (!k) continue;
+    if (!by.has(k)) by.set(k, []); by.get(k).push(it);
+  }
+  S.recurring = new Set(); S.recurPayee = new Map();
+  for (const [k, list] of by) {
+    const months = new Map(); for (const it of list) { const m = it.day.slice(0, 7); months.set(m, (months.get(m) || 0) + 1); }
+    if (months.size < 3) continue;
+    const bill = list.some(it => (it.tags || []).some(t => BILL_TAGS.test(t)));
+    const perMonth = median([...months.values()]);
+    const med = median(list.map(amountOf)), steady = list.filter(it => Math.abs(amountOf(it) - med) <= Math.max(25, med * 0.25)).length / list.length;
+    const ms = [...months.keys()].sort(), span = (+ms.at(-1).slice(0, 4) - +ms[0].slice(0, 4)) * 12 + (+ms.at(-1).slice(5) - +ms[0].slice(5)) + 1;
+    const regular = months.size / span >= 0.5;
+    if (!(perMonth <= 1.5 && regular && (bill ? months.size >= 3 : months.size >= 8 && steady >= 0.8))) continue;
+    // a one-off purchase from the same company (a new phone from the phone company) is not the bill
+    const keep = list.filter(it => bill || Math.abs(amountOf(it) - med) <= Math.max(50, med * 0.4));
+    for (const it of keep) S.recurring.add(it.id);
+    S.recurPayee.set(k, {title: list[0].title, med, months: months.size});
+  }
+}
 function indexItems() {
   S.byDay = new Map();
   for (const it of S.items.values()) {
@@ -217,8 +247,10 @@ function indexItems() {
   }
   // food bought on a day without a visit at the shop: lunch purchases first, then restaurants,
   // then small grocery purchases (a salad from the supermarket)
+  findRecurring();
   S.lunchByDay = new Map();
   for (const it of S.items.values()) {
+    if (S.recurring.has(it.id)) continue;
     if (it.kind !== 'transaction' || it.pid) continue;
     const tags = (it.tags || []).join(' '), amount = parseFloat(String(it.meta?.Amount || '').replace(/[^\d.-]/g, ''));
     const pri = /\blunch/i.test(tags) ? 1 : /restaurang/i.test(tags) ? 2 : /livsmedel/i.test(tags) && Math.abs(amount) <= 150 ? 3 : 0;
@@ -851,17 +883,18 @@ async function saveCandidates(cands, keepOriginal, onProg) {
 // ---------------------------------------------------------------- routing
 function route() {
   const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  const view = ['overview', 'day', 'places', 'search', 'data', 'review', 'cleanup'].includes(v) ? v : 'overview';
+  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup'].includes(v) ? v : 'overview';
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
   $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === view));
   if (view === 'overview') renderOverview();
   if (view === 'day') renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || lastDataDay()));
+  if (view === 'month') renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || lastDataDay()).slice(0, 7));
   if (view === 'places') renderPlaces();
   if (view === 'search') renderSearch();
   if (view === 'data') renderData();
   if (view === 'review') renderReview();
   if (view === 'cleanup') renderCleanup();
-  $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); });
+  $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); if (view === 'month' && a.dataset.v === 'day') a.classList.add('on'); });
   window.scrollTo(0, 0);
 }
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
@@ -923,7 +956,7 @@ async function renderOverview() {
     let cells = '<i class="e"></i>'.repeat(lead), ykm = 0, ydays = 0, ydrift = 0, yph = 0, months = '';
     for (let d = new Date(jan1), doy = 0; d.getUTCFullYear() === y; d.setUTCDate(d.getUTCDate() + 1), doy++) {
       const ds = d.toISOString().slice(0, 10), s = S.summary[ds], it = S.byDay.get(ds);
-      if (d.getUTCDate() === 1) months += `<span style="grid-column:${Math.floor((doy + lead) / 7) + 1}">${mNames[d.getUTCMonth()]}</span>`;
+      if (d.getUTCDate() === 1) months += `<span style="grid-column:${Math.floor((doy + lead) / 7) + 1}" data-m="${ds.slice(0, 7)}" class="mlink" title="Summary of ${mNames[d.getUTCMonth()]} ${y}">${mNames[d.getUTCMonth()]}</span>`;
       if (s) { ykm += s.km; ydays++; } else if (S.ppSum?.[ds]) yph++;
       const dr = S.drift?.get(ds); if (dr && metric === 'drift') ydrift++;
       const v = dayValue(ds, metric);
@@ -976,7 +1009,7 @@ async function renderOverview() {
         ${trips ? `<div class="card"><h3>Trips</h3><ol>${trips}</ol></div>` : ''}
       </div>
     </div>`;
-  $('#ovYears', el).onclick = e => { const d = e.target.dataset?.d; if (d) go('#/day/' + d); };
+  $('#ovYears', el).onclick = e => { const d = e.target.dataset?.d, m = e.target.dataset?.m; if (d) go('#/day/' + d); else if (m) go('#/month/' + m); };
   $$('.metric button[data-m]', el).forEach(b => b.onclick = () => { S.metric = b.dataset.m; renderOverview(); });
   $('#ovToday', el).onclick = () => go('#/day/' + todayStr());
 }
@@ -993,6 +1026,113 @@ function ensureDayMap() {
 const tiles = () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'});
 
+async function renderMonth(ym) {
+  const el = $('#v-month'), [Y, M] = ym.split('-').map(Number);
+  const first = `${ym}-01`, nDays = new Date(Date.UTC(Y, M, 0)).getUTCDate();
+  const dates = [...Array(nDays)].map((_, i) => `${ym}-${pad(i + 1)}`);
+  const shift = k => { const d = new Date(Date.UTC(Y, M - 1 + k, 1)); return d.toISOString().slice(0, 7); };
+  const title = new Date(first + 'T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'});
+  el.innerHTML = `<div class="dayhead"><a href="#/month/${shift(-1)}"><button class="icon" aria-label="Previous month">‹</button></a><div class="dtitle"><h1>${esc(title)}</h1></div><a href="#/month/${shift(1)}"><button class="icon" aria-label="Next month">›</button></a></div><p class="mute">Working it out…</p>`;
+  const recs = (await Promise.all(dates.map(d => dbGet('days', d)))).filter(Boolean);
+  if (location.hash !== '#/month/' + ym && !(location.hash === '#/month' && ym)) { /* user moved on */ }
+  const byDate = new Map(recs.map(r => [r.date, r]));
+  const items = dates.flatMap(d => S.byDay.get(d) || []);
+  const tx = items.filter(i => i.kind === 'transaction'), bills = tx.filter(i => S.recurring.has(i.id)), other = tx.filter(i => !S.recurring.has(i.id));
+
+  // home: the place you spend most nights at
+  if (!S.homeLL) { let best = null; for (const q of S.places.values()) if (!q.alias && placeCat(q) === 'home' && (!best || (q.en || 0) > (best.en || 0))) best = q; S.homeLL = best?.ll || null; }
+
+  let km = 0, tracked = 0; const placesSeen = new Set(), workDays = [], lunches = [], special = [], awayDays = [];
+  let flights = 0;
+  for (const d of dates) {
+    const s = S.summary[d]; if (s) { km += s.km; tracked++; }
+    const rec = byDate.get(d); if (!rec) continue;
+    const vis = rec.v.map(v => { const r = resolveVisit(v); return {s: v.s, e: v.e, pid: r.pid, purpose: r.purpose, lunchAtWork: r.lunchAtWork}; });
+    vis.forEach(v => placesSeen.add(v.pid));
+    flights += rec.a.filter(a => effMode(a) === 'FLYING').length;
+    const wd = new Date(d + 'T12:00Z').getUTCDay();
+    // a working day: at least three hours at a work place
+    const workMin = vis.filter(v => isWorkPlace(S.places.get(v.pid))).reduce((t, v) => t + Math.max(0, minOfDay(v.e, d) - minOfDay(v.s, d)), 0);
+    if (workMin >= 180) workDays.push(d);
+    // lunch: a recorded lunch visit, else one worked out from a purchase, else a lunch-tagged purchase
+    if (wd >= 1 && wd <= 5) {
+      const dayTx = (S.byDay.get(d) || []).filter(i => i.kind === 'transaction' && !S.recurring.has(i.id));
+      const lv = vis.find(v => v.purpose === 'lunch' && !v.lunchAtWork && (FOOD.has(placeCat(S.places.get(v.pid))) || placeCat(S.places.get(v.pid)) === 'grocery'));
+      let L = null;
+      if (lv) { const paid = dayTx.filter(i => i.pid && rootOf(i.pid) === lv.pid); L = {d, pid: lv.pid, name: placeName(lv.pid), amount: paid.reduce((t, i) => t + amountOf(i), 0), how: 'visit'}; }
+      else {
+        for (const v of vis) { const x = inferLunch(d, v, vis); if (x) { L = {d, pid: x.pid, name: placeName(x.pid), amount: x.paid.amount || 0, how: 'purchase'}; break; } }
+        if (!L) { const t = dayTx.find(i => (i.tags || []).some(g => /^lunch/i.test(g))); if (t) L = {d, name: t.title, amount: amountOf(t), how: 'purchase only'}; }
+      }
+      if (L) lunches.push(L);
+    }
+    // restaurants that are not everyday places: rarely visited, or a dinner out
+    for (const v of vis) {
+      const q = S.places.get(v.pid); if (!q || !FOOD.has(placeCat(q))) continue;
+      if ((q.en || 0) <= 3 || (v.purpose === 'dinner' && (q.en || 0) <= 10)) special.push({d, pid: v.pid, first: q.edays?.[0] === d});
+    }
+    // away from home
+    if (S.homeLL) {
+      let far = null;
+      for (const v of vis) { const q = S.places.get(v.pid); if (!q?.ll) continue; const dist = hav(q.ll, S.homeLL); if (!far || dist > far.dist) far = {dist, q}; }
+      if (far && far.dist > 80000) awayDays.push({d, far});
+    }
+  }
+  // consecutive days away become one trip
+  const trips = [];
+  for (const a of awayDays) {
+    const t = trips.at(-1);
+    if (t && minsBetween(t.e + 'T00:00', a.d + 'T00:00') <= 1440) { t.e = a.d; t.days.push(a); } else trips.push({s: a.d, e: a.d, days: [a]});
+  }
+  for (const t of trips) {
+    const far = t.days.reduce((x, y) => y.far.dist > x.far.dist ? y : x).far;
+    const places = [...new Set(t.days.map(a => a.far.q.g?.city || placeName(a.far.q.id)))];
+    t.label = places.slice(0, 3).join(', ') + (far.q.g?.country && far.q.g.country !== 'Sverige' && far.q.g.country !== 'Sweden' ? ` (${far.q.g.country})` : '');
+    t.dist = far.dist;
+  }
+  // purchases that stand out: well above what you usually spend in that category
+  if (!S.txP) {
+    const byTag = new Map();
+    for (const it of S.items.values()) if (it.kind === 'transaction' && !S.recurring.has(it.id)) { const t = (it.tags || [])[0] || '-'; if (!byTag.has(t)) byTag.set(t, []); byTag.get(t).push(amountOf(it)); }
+    S.txP = new Map([...byTag].map(([t, a]) => { a.sort((x, y) => x - y); return [t, {p90: a[Math.floor(a.length * 0.9)] || 0, med: a[Math.floor(a.length / 2)] || 0}]; }));
+  }
+  const outliers = other.map(i => { const st = S.txP.get((i.tags || [])[0] || '-') || {p90: 0, med: 0}; return {i, a: amountOf(i), st}; })
+    .filter(x => x.a >= 500 && x.a >= Math.max(x.st.p90 * 1.5, x.st.med * 4)).sort((x, y) => y.a - x.a).slice(0, 8);
+  const concerts = items.filter(i => i.kind === 'concert');
+  const photos = items.filter(i => i.kind === 'photo').length + dates.reduce((t, d) => t + (S.ppSum?.[d]?.n || 0), 0);
+  const wx = dates.map(d => S.wxDays?.[d]?.d).filter(Boolean);
+  const spend = other.reduce((t, i) => t + amountOf(i), 0), billSum = bills.reduce((t, i) => t + amountOf(i), 0);
+  const lunchSum = lunches.reduce((t, l) => t + l.amount, 0);
+  const lunchBy = new Map(); for (const l of lunches) { const k = l.pid || l.name; const o = lunchBy.get(k) || {name: l.name, pid: l.pid, n: 0, sum: 0}; o.n++; o.sum += l.amount; lunchBy.set(k, o); }
+  const tagSum = new Map(); for (const i of other) { const t = (i.tags || [])[0] || 'Other'; tagSum.set(t, (tagSum.get(t) || 0) + amountOf(i)); }
+  const fd = d => fmtDay(d, {weekday: 'short', day: 'numeric', month: 'short'});
+  const dl = d => `<a href="#/day/${d}">${esc(fd(d))}</a>`;
+  const card = (h, body) => body ? `<div class="card"><h3>${h}</h3>${body}</div>` : '';
+
+  el.innerHTML = `<div class="dayhead"><a href="#/month/${shift(-1)}"><button class="icon" aria-label="Previous month">‹</button></a><div class="dtitle"><h1>${esc(title)}</h1></div><a href="#/month/${shift(1)}"><button class="icon" aria-label="Next month">›</button></a></div>
+    <div class="totals mstats">
+      <div><b>${workDays.length}</b><span>working days</span></div>
+      <div><b>${lunches.length}</b><span>lunches${lunchSum ? ' · ' + fmtMoney(lunchSum) : ''}</span></div>
+      <div><b>${fmtKm(km)}</b><span>travelled · ${tracked} days tracked</span></div>
+      <div><b>${placesSeen.size}</b><span>places</span></div>
+      <div><b>${fmtMoney(spend)}</b><span>spent${billSum ? ` + ${fmtMoney(billSum)} bills` : ''}</span></div>
+      ${concerts.length ? `<div><b>${concerts.length}</b><span>concert${concerts.length > 1 ? 's' : ''}</span></div>` : ''}
+      ${photos ? `<div><b>${photos.toLocaleString(LANG)}</b><span>photos</span></div>` : ''}
+      ${wx.length ? `<div><b>${Math.round(wx.reduce((t, w) => t + (w[0] + w[1]) / 2, 0) / wx.length)}°</b><span>average · ${wx.filter(w => w[2] >= 1).length} rainy${wx.some(w => w[3] >= 0.5) ? ` · ${wx.filter(w => w[3] >= 0.5).length} snowy` : ''} days</span></div>` : ''}
+    </div>
+    <div class="mgrid">
+    ${card('✈️ Travel', trips.length || flights ? `${trips.length ? `<ol class="mlist">${trips.map(t => `<li><b>${esc(t.label)}</b> <span class="mute">· ${t.s === t.e ? dl(t.s) : `${dl(t.s)} – ${dl(t.e)} · ${t.days.length} days`} · up to ${fmtKm(t.dist)} from home</span></li>`).join('')}</ol>` : '<p class="mute">No trips away from home.</p>'}${flights ? `<p class="mute"><small>${flights} flight${flights > 1 ? 's' : ''}</small></p>` : ''}` : '')}
+    ${card('🎤 Concerts', concerts.length ? `<ol class="mlist">${concerts.map(c => `<li><b>${esc(c.title)}</b> <span class="mute">· ${dl(c.day)}${c.pid ? ' · ' + esc(placeName(c.pid)) : ''}</span></li>`).join('')}</ol>` : '')}
+    ${card('🍽 Lunches', lunches.length ? `<p>${lunches.length} lunches on ${workDays.length} working days${lunchSum ? `, ${fmtMoney(lunchSum)} in all, about ${fmtMoney(lunchSum / Math.max(1, lunches.filter(l => l.amount).length))} each` : ''}.</p>
+      <table class="mtable">${[...lunchBy.values()].sort((a, b) => b.n - a.n).map(o => `<tr><td>${o.pid ? placeIcon(o.pid) : '💳'} ${esc(o.name)}</td><td>${o.n}×</td><td>${o.sum ? fmtMoney(o.sum) : ''}</td></tr>`).join('')}</table>
+      <p class="mute"><small>From lunch-time visits Google recorded, lunches worked out from purchases, and lunch purchases without a visit.</small></p>` : '')}
+    ${card('⭐ Special restaurants', special.length ? `<ol class="mlist">${special.map(x => `<li>${placeIcon(x.pid)} <b>${esc(placeName(x.pid))}</b> <span class="mute">· ${dl(x.d)}${x.first ? ' · first visit' : ''} · ${S.places.get(x.pid).en} visit${S.places.get(x.pid).en > 1 ? 's' : ''} in all</span></li>`).join('')}</ol>` : '')}
+    ${card('💸 Purchases that stand out', outliers.length ? `<ol class="mlist">${outliers.map(x => `<li><b>${esc(x.i.title)}</b> ${fmtMoney(x.a)} <span class="mute">· ${dl(x.i.day)} · ${esc((x.i.tags || [])[0] || '')}${x.st.med ? ` · you usually spend about ${fmtMoney(x.st.med)}` : ''}</span></li>`).join('')}</ol>` : '')}
+    ${card('🧾 Monthly bills', bills.length ? `<table class="mtable">${bills.sort((a, b) => amountOf(b) - amountOf(a)).map(i => `<tr><td>${esc(i.title)} <span class="mute"><small>${esc((i.tags || [])[0] || '')}</small></span></td><td><a href="#/day/${i.day}">${i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}<tr><td><b>Total</b></td><td></td><td><b>${fmtMoney(billSum)}</b></td></tr></table>
+      <p class="mute"><small>Payments that come back every month at about the same amount. They're shown here instead of on the day they were paid.</small></p>` : '')}
+    ${card('🛍 Spending by category', tagSum.size ? `<table class="mtable">${[...tagSum].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([t, v]) => `<tr><td>${esc(t)}</td><td></td><td>${fmtMoney(v)}</td></tr>`).join('')}</table>` : '')}
+    </div>`;
+}
 async function renderDay(date) {
   S.day = date; workNear.clear();
   if (location.hash !== '#/day/' + date) history.replaceState(null, '', '#/day/' + date);
@@ -1001,7 +1141,9 @@ async function renderDay(date) {
   const rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []};
   if (S.day !== date) return;
   S.dayRec = rec;
-  const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary');
+  const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary' && !S.recurring?.has(i.id));
+  const nBills = (S.byDay.get(date) || []).filter(i => S.recurring?.has(i.id)).length;
+  $('#dMonth').innerHTML = `<a href="#/month/${date.slice(0, 7)}">📅 ${esc(new Date(date + 'T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'}))}${nBills ? ` · ${nBills} bill${nBills > 1 ? 's' : ''} paid` : ''}</a>`;
   const diary = S.items.get('diary-' + date);
   const ta = $('#dDiary'); ta.value = diary ? diary.text : ''; ta.dataset.day = date;
   ta.style.height = 'auto'; ta.style.height = Math.max(70, ta.scrollHeight + 2) + 'px';
