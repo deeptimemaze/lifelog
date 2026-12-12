@@ -197,12 +197,25 @@ function indexItems() {
   for (const a of S.byDay.values()) a.sort((x, y) => x.t < y.t ? -1 : 1);
   const shopPid = new Map();
   for (const it of S.items.values()) if (it.kind === 'transaction' && it.pid && it.link !== 'none') shopPid.set(shopKey(it.title), it.pid);
+  // places by name word, so "Ica" can be any ICA near the place you were
+  const byWord = new Map(), GEN = new Set(['restaurang', 'restaurant', 'cafe', 'the', 'bar', 'och', 'pizzeria']);
+  for (const p of S.places.values()) {
+    if (p.alias) continue;
+    for (const t of new Set(shopKey(p.name || p.g?.name).split(' '))) if (t.length >= 3 && !GEN.has(t)) { if (!byWord.has(t)) byWord.set(t, []); byWord.get(t).push(p.id); }
+  }
+  // food bought on a day without a visit at the shop: lunch purchases first, then restaurants,
+  // then small grocery purchases (a salad from the supermarket)
   S.lunchByDay = new Map();
   for (const it of S.items.values()) {
-    if (it.kind !== 'transaction' || it.pid || !(it.tags || []).some(t => /^(lunch|restaurang)/i.test(t))) continue;
-    const pid = shopPid.get(shopKey(it.title)); if (!pid) continue;
+    if (it.kind !== 'transaction' || it.pid) continue;
+    const tags = (it.tags || []).join(' '), amount = parseFloat(String(it.meta?.Amount || '').replace(/[^\d.-]/g, ''));
+    const pri = /\blunch/i.test(tags) ? 1 : /restaurang/i.test(tags) ? 2 : /livsmedel/i.test(tags) && Math.abs(amount) <= 150 ? 3 : 0;
+    if (!pri) continue;
+    const key = shopKey(it.title), word = key.split(' ').find(t => t.length >= 3 && !GEN.has(t));
+    const pids = [...new Set([shopPid.get(key), ...(byWord.get(word) || [])].filter(Boolean))];
+    if (!pids.length) continue;
     if (!S.lunchByDay.has(it.day)) S.lunchByDay.set(it.day, []);
-    S.lunchByDay.get(it.day).push(pid);
+    S.lunchByDay.get(it.day).push({pids, pri, title: it.title, amount: isFinite(amount) ? Math.abs(amount) : null});
   }
 }
 async function saveItem(it) {
@@ -283,11 +296,26 @@ function resolveVisit(v) {
   if (purpose === 'lunch' && isWorkPlace(p)) {
     const raw = S.places.get(v.pid);
     if (raw && raw.id !== base && FOOD.has(placeCat(raw))) return {pid: raw.id, from: base, purpose, note: 'a lunch-time visit, kept apart from work'};
-    const paid = (S.lunchByDay.get(dayOf(v.s)) || []).map(rootOf).find(q => { const pp = S.places.get(q); return pp?.ll && p?.ll && !isWorkPlace(pp) && hav(pp.ll, p.ll) < 1500; });
-    if (paid) return {pid: paid, from: base, purpose, note: `lunch: you paid at ${placeName(paid)} that day`};
+    const paid = lunchPlace(dayOf(v.s), p);
+    if (paid) return {pid: paid.pid, from: base, purpose, note: `lunch: you ${paid.pri === 3 ? 'bought food' : 'paid'} at ${placeName(paid.pid)} that day${paid.amount ? ` (${Math.round(paid.amount)} SEK)` : ''}`};
     return {pid: base, purpose, lunchAtWork: true};
   }
   return {pid: base, purpose};
+}
+// where you most likely had lunch: the nearest matching shop to where Google put you
+function lunchPlace(day, near) {
+  if (!near?.ll) return null;
+  for (const c of [...(S.lunchByDay.get(day) || [])].sort((a, b) => a.pri - b.pri)) {
+    let best = null;
+    for (const id of c.pids) {
+      const q = S.places.get(rootOf(id)); if (!q?.ll || isWorkPlace(q)) continue;
+      if (c.pri === 3 && placeCat(q) !== 'grocery') continue;
+      const d = hav(q.ll, near.ll); if (d > (c.pri === 3 ? 800 : 1500)) continue;
+      if (!best || d < best.d) best = {pid: q.id, d, pri: c.pri, amount: c.amount};
+    }
+    if (best) return best;
+  }
+  return null;
 }
 const resolvePid = v => resolveVisit(v).pid;
 // effective visit counts and days per place after merging (p.en, p.edays)
