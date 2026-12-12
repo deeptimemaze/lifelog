@@ -118,7 +118,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 27, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 28, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -444,12 +444,15 @@ function computeEff() {
     to.en++; to.edays.add(dayOf(vs)); if (from) from.en = Math.max(0, from.en - 1);
   }
   for (const p of S.places.values()) p.edays = [...p.edays].sort();
+  S.nameCount = new Map();
+  for (const p of S.places.values()) if (!p.alias && (p.name || p.g?.name) && (p.en || 0) > 0) { const k = placeName(p.id).toLowerCase(); S.nameCount.set(k, (S.nameCount.get(k) || 0) + 1); }
 }
 const mergedInto = pid => [...S.places.values()].filter(q => q.alias && q.id !== pid && rootOf(q.id) === pid);
 const placeIcon = pid => { const p = S.places.get(pid); const c = cat(placeCat(p)); return c ? c.i : PICON(p?.type); };
 function placeSub(pid) {
   const p = S.places.get(pid); if (!p) return '';
   const bits = [];
+  if (S.nameCount?.get(placeName(pid).toLowerCase()) > 1) { const st = p.g?.street || (p.g?.display || '').split(',').slice(0, 2).join(',').replace(placeName(pid), '').replace(/^[,\s]+/, ''); if (st) bits.push(st); }
   if ((p.name || p.g?.name) && PTYPE[p.type] && p.type !== 'UNKNOWN') bits.push(PTYPE[p.type]);
   const c = placeCat(p);
   if (c && !/^(home|work)$/.test(c)) bits.push(cat(c).l + (p.cat ? '' : ' (auto)'));
@@ -1523,6 +1526,10 @@ async function openPlace(pid, ctx) {
     ${inf ? `<div class="warnbox"><small>🍽 Lunch added from a purchase, ${esc(inf.note)}.</small> <button id="plNoLunch">No lunch here that day</button></div>` : ''}
     ${ctx?.from ? `<div class="warnbox"><small>↻ Shown here because ${esc(ctx.note)}.</small> <button id="plNotAuto">No, I was at ${esc(placeName(ctx.from))}</button></div>`
       : ctx?.lunchAtWork ? `<div class="warnbox"><small>🍽 This short stay at lunch time is shown as a lunch break. If you know where you ate, pick it under “I wasn't here”.</small></div>` : ''}
+    ${(() => { const far = movedHere.filter(x => { const o = S.places.get(rootOf(x.pid)); return o?.ll && hav(o.ll, p.ll) > 500; });
+      if (!far.length) return '';
+      const o = S.places.get(rootOf(far[0].pid));
+      return `<div class="warnbox"><small>📍 This visit was ${far.length > 1 ? `(${far.length} parts) ` : ''}counted as ${esc(placeName(pid))}${placeSub(pid) ? ' (' + esc(placeSub(pid)) + ')' : ''}, but you were ${fmtKm(hav(o.ll, p.ll))} away${o.g?.street ? ', at ' + esc(o.g.street) : ''}. Several shops can share a name.</small> <button id="plBranch">Make it a separate ${esc(placeName(pid))} where I was</button></div>`; })()}
     ${movedHere.length && !ctx?.from ? `<div class="warnbox"><small>This stay includes ${movedHere.length} visit${movedHere.length > 1 ? 's' : ''} that Google placed at ${[...new Set(movedHere.map(x => esc(placeName(x.pid) === placeName(pid) ? 'a nearby spot' : placeName(x.pid))))].join(', ')}.</small>
       ${movedHere.some(x => S.visitFix[visitKey(x)]) ? '<button id="plUndoVisit">Undo for this visit</button>' : ''}</div>` : ''}
     ${kids.length ? `<h3 style="margin-top:1em">Merged into this place</h3><ol class="mergelist">${kids.map(q => `<li>${esc(placeName(q.id) === placeName(pid) ? 'Spot at ' + q.ll[0].toFixed(4) + ', ' + q.ll[1].toFixed(4) : placeName(q.id))} <span class="mute"><small>· ${q.n} visits · ${fmtKm(hav(q.ll, p.ll))} away</small></span> <button data-unmerge="${esc(q.id)}">Undo</button></li>`).join('')}</ol>` : ''}
@@ -1569,6 +1576,14 @@ async function openPlace(pid, ctx) {
     if ($('#plNoLunch', b)) $('#plNoLunch', b).onclick = async () => { S.noLunch[dayOf(inf.s)] = 1; await dbPut('meta', S.noLunch, 'noLunch'); closeModal(); route(); };
     const uv = $('#plUndoVisit', b);
     if (uv) uv.onclick = async () => { await reassignVisits(ctx.raws, null); closeModal(); route(); };
+    if ($('#plBranch', b)) $('#plBranch', b).onclick = async () => {
+      const far = movedHere.filter(x => { const o = S.places.get(rootOf(x.pid)); return o?.ll && hav(o.ll, p.ll) > 500; });
+      const o = S.places.get(rootOf(far[0].pid));
+      const q = {id: 'own-' + Date.now().toString(36), name: placeName(pid), cat: p.cat || placeCat(p) || undefined, ll: o.ll, split: o.id, n: 0, days: [], type: 'UNKNOWN', g: o.g};
+      S.places.set(q.id, q); await dbPut('places', q);
+      await reassignVisits(far, q.id);
+      closeModal(); toast(`Now a separate ${q.name}${o.g?.street ? ' at ' + o.g.street : ''}`); route();
+    };
     if (ctx && $('#svBox', b)) {
       let timeRaws = null;
       const radio = $('input[name=svScope][value=time]', b);
@@ -1602,10 +1617,12 @@ async function openPlace(pid, ctx) {
       }
       for (const it of S.byDay.get(dayOf(ctx.s)) || []) if (it.kind === 'transaction' && !it.pid && it.title) addSug({name: it.title.replace(/\s+/g, ' ').trim(), d: 5e5, src: 'paid'});
       const inp = $('#svName', b), box = $('#svSug', b);
+      const SAME = 300;     // chains share names (Myrorna, ICA…): only a place this close is the same shop
       const pick = x => {
-        inp.value = x.name; pickedId = x.id || null; box.innerHTML = ''; shown = [];
+        const same = x.id && x.d <= SAME;
+        inp.value = x.name; pickedId = same ? x.id : null; box.innerHTML = ''; shown = [];
         if (x.cat && cat(x.cat)) $('#svCat', b).value = cat(x.cat).l;
-        $('#svSave', b).textContent = x.id ? `Count as ${x.name}` : 'Save';
+        $('#svSave', b).textContent = same ? `Count as ${x.name}` : x.id ? `Save as a new ${x.name} here` : 'Save';
       };
       const draw = () => {
         const t = fold(inp.value.trim());
@@ -1615,7 +1632,7 @@ async function openPlace(pid, ctx) {
         const near = x => x.src === 'paid' ? 1 : x.d <= 3000 ? 0 : 2;
         c.sort((x, y) => near(x) - near(y) || (t ? !fold(x.name).split(/\s+/).some(w => w.startsWith(t)) - !fold(y.name).split(/\s+/).some(w => w.startsWith(t)) : 0) || !x.own - !y.own || x.d - y.d);
         shown = c.slice(0, 8); hi = -1;
-        box.innerHTML = shown.map((x, k) => `<div class="acrow" data-k="${k}"><span>${x.cat && cat(x.cat) ? cat(x.cat).i : x.src === 'paid' ? '💳' : x.src === 'osm' ? '🗺' : '📍'} ${esc(x.name)}</span><small class="mute">${x.src === 'paid' ? 'paid here that day' : (x.src === 'osm' ? 'OpenStreetMap · ' : x.id ? '' : '') + (x.d < 1e5 ? fmtKm(x.d) + ' away' : '')}</small></div>`).join('');
+        box.innerHTML = shown.map((x, k) => `<div class="acrow" data-k="${k}"><span>${x.cat && cat(x.cat) ? cat(x.cat).i : x.src === 'paid' ? '💳' : x.src === 'osm' ? '🗺' : '📍'} ${esc(x.name)}</span><small class="mute">${x.src === 'paid' ? 'paid here that day' : (x.src === 'osm' ? 'OpenStreetMap · ' : '') + (x.d < 1e5 ? fmtKm(x.d) + ' away' : '') + (x.id && x.d > SAME ? ' · new branch here' : x.id ? ' · same place' : '')}</small></div>`).join('');
         $$('.acrow', box).forEach(r => r.onmousedown = e => { e.preventDefault(); pick(shown[+r.dataset.k]); });
       };
       inp.oninput = () => { pickedId = null; $('#svSave', b).textContent = 'Save'; draw(); };
