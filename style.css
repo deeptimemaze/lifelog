@@ -338,3 +338,9 @@ input[type=checkbox],input[type=radio]{accent-color:var(--acc)}
 .leaflet-tooltip-top:before{border-top-color:var(--acc)}
 .pmark img{border-color:var(--acc);box-shadow:0 0 8px rgba(34,211,238,.6)}
 .card .mlist li a,.card .mtable a{display:inline;color:var(--acc)}
+
+/* travel pattern legend */
+.legend.pattern{display:flex;flex-wrap:wrap;gap:.3em 1em;align-items:center}
+.legend.pattern span{display:inline-flex;align-items:center;gap:.35em;white-space:nowrap}
+.legend.pattern i{display:inline-block;width:11px;height:11px;border-radius:2px}
+#ovYears.busy{opacity:.4}

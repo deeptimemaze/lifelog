@@ -118,7 +118,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 30, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 31, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -626,7 +626,7 @@ async function importTimelineText(text, onProg = () => {}) {
   await dbPutMany('trips', trips);
   await dbPut('meta', summary, 'summary');
   await dbPut('meta', {at: Date.now(), visits: n.visits.length, acts: n.acts.length, pts: n.pts.length}, 'timelineInfo');
-  S.summary = summary; S.places = places; S.trips = trips; S.drift = null;
+  S.summary = summary; S.places = places; S.trips = trips; S.drift = null; S.pat = null;
   computeEff();
   onProg(`Done: ${days.size.toLocaleString()} days, ${places.size.toLocaleString()} places.`);
   return days.size;
@@ -911,6 +911,68 @@ function lastDataDay() {
 }
 
 // ---------------------------------------------------------------- overview
+// ---------------------------------------------------------------- travel patterns: similar days, similar colours
+// Each day gets a type (decides the hue family) and small variations (shift the hue and lightness a little).
+const PAT_TYPES = {
+  work:   {l: 'Workday',            h: 200, c: 'at a work place 3 hours or more'},
+  home:   {l: 'Home day',           h: 215, c: 'barely left home', grey: true},
+  local:  {l: 'Out locally',        h: 140, c: 'within 30 km of home'},
+  region: {l: 'Regional trip',      h: 45,  c: '30–150 km from home'},
+  long:   {l: 'Long trip',          h: 18,  c: '150–1,000 km from home'},
+  far:    {l: 'Far away / flight',  h: 300, c: 'over 1,000 km, or a flight'},
+};
+const MODE_GROUP = m => /PASSENGER|IN_VEHICLE|TAXI|MOTOR|DRIVING/.test(m) ? 'car' : /BUS|SUBWAY|TRAIN|TRAM|FERRY|BOAT|CABLE/.test(m) ? 'transit' : /WALK|FOOT|RUN|HIK|CYCL/.test(m) ? 'active' : m === 'FLYING' ? 'fly' : 'other';
+function homePlaces() {
+  return [...S.places.values()].filter(q => !q.alias && q.ll && placeCat(q) === 'home');
+}
+function dayPattern(rec, homes) {
+  const d = rec.date, vis = rec.v.map(v => ({pid: resolvePid(v), m: Math.max(0, minOfDay(v.e, d) - minOfDay(v.s, d))}));
+  let work = 0, home = 0, workPid = null, workBest = 0, far = 0;
+  for (const v of vis) {
+    const q = S.places.get(v.pid); if (!q) continue;
+    if (placeCat(q) === 'home') home += v.m;
+    if (isWorkPlace(q)) { work += v.m; if (v.m > workBest) { workBest = v.m; workPid = v.pid; } }
+    if (q.ll && homes.length) far = Math.max(far, Math.min(...homes.map(h => hav(h.ll, q.ll))) / 1000);
+  }
+  const P = rec.p || []; for (let i = 0; i < P.length; i += 5) { const pt = P[i]; if (homes.length) far = Math.max(far, Math.min(...homes.map(h => hav(h.ll, [pt[0], pt[1]]))) / 1000); }
+  const modes = {}; let km = 0, fly = false;
+  for (const a of rec.a) { const g = MODE_GROUP(effMode(a)), x = effDist(a) / 1000; modes[g] = (modes[g] || 0) + x; km += x; if (g === 'fly') fly = true; }
+  const mainMode = Object.entries(modes).filter(([g]) => g !== 'fly' && g !== 'other').sort((a, b) => b[1] - a[1])[0]?.[0] || 'none';
+  const places = new Set(vis.map(v => v.pid)).size;
+  const t = fly || far > 1000 ? 'far' : far > 150 ? 'long' : far > 30 ? 'region' : work >= 180 ? 'work' : km < 3 && places <= 2 ? 'home' : 'local';
+  return {t, km: Math.round(km), far: Math.round(far), work, home, places, mode: mainMode, workPid};
+}
+async function ensurePatterns() {
+  if (S.pat) return S.pat;
+  const homes = homePlaces(), out = {}, recs = await dbAll('days');
+  for (const rec of recs) out[rec.date] = dayPattern(rec, homes);
+  // what's typical for each type: the usual work place, and the usual km
+  const typ = {};
+  for (const x of Object.values(out)) (typ[x.t] ||= []).push(x);
+  const med = a => { const b = [...a].sort((x, y) => x - y); return b[Math.floor(b.length / 2)] || 0; };
+  const usual = {};
+  for (const [t, a] of Object.entries(typ)) {
+    const wp = {}, md = {}; a.forEach(x => { if (x.workPid) wp[x.workPid] = (wp[x.workPid] || 0) + 1; md[x.mode] = (md[x.mode] || 0) + 1; });
+    usual[t] = {km: med(a.map(x => x.km)), places: med(a.map(x => x.places)), mode: Object.entries(md).sort((a, b) => b[1] - a[1])[0]?.[0],
+      works: Object.entries(wp).sort((a, b) => b[1] - a[1]).map(([k]) => k)};
+  }
+  for (const x of Object.values(out)) {
+    const u = usual[x.t], P = PAT_TYPES[x.t];
+    let dh = 0, dl = 0, notes = [];
+    // a different work place: a clearly shifted shade of blue
+    if (x.t === 'work' && x.workPid && x.workPid !== u.works[0]) { const r = u.works.indexOf(x.workPid); dh += r > 0 && r < 4 ? [-22, 22, -38][r - 1] : 30; notes.push('another work place'); }
+    if (x.mode !== u.mode && x.mode !== 'none') { dh += x.mode === 'car' ? 10 : x.mode === 'transit' ? -10 : 6; notes.push(x.mode === 'car' ? 'by car' : x.mode === 'transit' ? 'by public transport' : 'on foot / bike'); }
+    // more movement or more stops than usual: a bit lighter; less: a bit darker
+    const r = (x.km + 1) / (u.km + 1); dl += Math.max(-10, Math.min(14, Math.log2(r) * 6));
+    if (x.places > u.places + 2) { dl += 5; notes.push('more stops than usual'); }
+    if (Math.abs(Math.log2(r)) > 1) notes.push(r > 1 ? 'more travel than usual' : 'less travel than usual');
+    const L = (P.grey ? 34 : 50) + dl, Sat = P.grey ? 10 : x.t === 'work' ? 70 : 75;
+    x.col = `hsl(${P.h + dh} ${Sat}% ${Math.max(22, Math.min(74, L))}%)`;
+    x.notes = notes;
+  }
+  S.pat = out; return out;
+}
+
 function dayValue(d, metric) {
   const s = S.summary[d], it = S.byDay.get(d);
   if (metric === 'km') return s ? s.km : 0;
@@ -935,6 +997,8 @@ function driftCard() {
 }
 async function renderOverview() {
   if (S.metric === 'drift' && !S.drift) await ensureDrift();
+  if (S.metric === 'pattern' && !S.pat) { $('#v-overview').querySelector('#ovYears')?.classList.add('busy'); await ensurePatterns(); }
+  const pat = S.metric === 'pattern' ? S.pat : null;
   const el = $('#v-overview');
   const dates = new Set([...Object.keys(S.summary), ...S.byDay.keys(), ...Object.keys(S.pp || {})]);
   if (!dates.size) {
@@ -969,7 +1033,8 @@ async function renderOverview() {
       const own = it && it.some(x => x.kind !== 'transaction');
       const wd = S.wxDays?.[ds]?.d, tcls = metric === 'temp' ? (wd ? 't' + [-10, -5, 0, 5, 10, 15, 20, 25].filter(x => (wd[0] + wd[1]) / 2 > x).length : '') : null;
       const wtip = wd ? ` · ${wxIcon(wd[5])} ${Math.round(wd[0])}°/${Math.round(wd[1])}°${wd[2] >= 0.1 ? ` · ${wd[2].toFixed(1)} mm` : ''}${wd[3] >= 0.1 ? ` · ${wd[3].toFixed(1)} cm snow` : ''}` : '';
-      cells += `<i data-d="${ds}" title="${esc(tip + wtip)}" class="${tcls ?? 'l' + level(v)}${own && !['items', 'temp', 'rain', 'snow'].includes(metric) ? ' it' : ''}${!s && S.ppSum?.[ds] && (metric === 'km' || metric === 'places') ? ' ph' : ''}${ds === today ? ' today' : ''}"></i>`;
+      const pt = pat?.[ds], ptip = pt ? ` · ${PAT_TYPES[pt.t].l}${pt.t !== 'work' && pt.t !== 'home' ? ` (${fmtKm(pt.far * 1000)} from home)` : ''}${pt.notes.length ? ' · ' + pt.notes.join(', ') : ''}` : '';
+      cells += `<i data-d="${ds}" title="${esc(tip + ptip + wtip)}"${pt ? ` style="background:${pt.col}"` : ''} class="${tcls ?? 'l' + level(v)}${own && !['items', 'temp', 'rain', 'snow', 'pattern'].includes(metric) ? ' it' : ''}${!s && S.ppSum?.[ds] && (metric === 'km' || metric === 'places') ? ' ph' : ''}${ds === today ? ' today' : ''}"></i>`;
     }
     years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${metric === 'rain' || metric === 'snow' ? wxYear(y, metric) : metric === 'drift' ? (ydays ? `${ydrift} of ${ydays} days with drift` : '') : (ydays ? ydays + ' days · ' + fmtKm(ykm) : '') + (yph ? `${ydays ? ' · ' : ''}📷 ${yph} more from photos` : '')}</small></span></div>
       <div class="months">${months}</div><div class="cal">${cells}</div></div>`;
@@ -1000,9 +1065,10 @@ async function renderOverview() {
       <div><b>${nItems.toLocaleString(LANG)}</b><span class="mute">items</span></div>
       <div><b>${nDiary.toLocaleString(LANG)}</b><span class="mute">diary days</span></div>
     </div>
-    <div class="metric">${[['km', 'Distance'], ['places', 'Places visited'], ['items', 'My items'], ['drift', 'GPS drift'], ...(Object.keys(S.wxDays || {}).length ? [['temp', 'Temperature'], ['rain', 'Rain'], ['snow', 'Snow']] : [])].map(([k, l]) => `<button data-m="${k}" class="${k === metric ? 'on' : ''}">${l}</button>`).join('')}
+    <div class="metric">${[['km', 'Distance'], ['places', 'Places visited'], ['pattern', 'Travel pattern'], ['items', 'My items'], ['drift', 'GPS drift'], ...(Object.keys(S.wxDays || {}).length ? [['temp', 'Temperature'], ['rain', 'Rain'], ['snow', 'Snow']] : [])].map(([k, l]) => `<button data-m="${k}" class="${k === metric ? 'on' : ''}">${l}</button>`).join('')}
       <button id="ovToday">Today →</button></div>
-    ${metric === 'temp' ? `<div class="legend temp">−10° <span class="cal" style="display:inline-flex;gap:3px">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => `<i class="t${i}"></i>`).join('')}</span> 25°+ <small>&nbsp;average of the day's high and low</small></div>` : `
+    ${metric === 'pattern' ? `<div class="legend pattern">${Object.entries(PAT_TYPES).map(([k, P]) => `<span title="${esc(P.c)}"><i style="background:hsl(${P.h} ${P.grey ? 10 : 72}% ${P.grey ? 34 : 50}%)"></i> ${P.l}</span>`).join(' ')} <small class="mute">&nbsp;lighter = more travel than usual for that kind of day, shifted shade = another work place or way of travelling</small></div>` :
+    metric === 'temp' ? `<div class="legend temp">−10° <span class="cal" style="display:inline-flex;gap:3px">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => `<i class="t${i}"></i>`).join('')}</span> 25°+ <small>&nbsp;average of the day's high and low</small></div>` : `
     <div class="legend ${['drift', 'rain', 'snow'].includes(metric) ? metric : ''}">${metric === 'drift' ? 'no drift' : metric === 'rain' ? 'dry' : metric === 'snow' ? 'no snow' : 'less'} <span class="cal" style="display:inline-flex;gap:3px"><i class="e" style="background:var(--h0)"></i>${[1, 2, 3, 4, 5].map(i => `<i class="l${i}"></i>`).join('')}</span> ${metric === 'drift' ? 'lots of drift' : 'more'} ${!['items', 'temp', 'rain', 'snow'].includes(metric) ? '&nbsp; <i style="background:var(--warn);border-radius:50%"></i> has items' : ''}</div>`}
     <div class="ovgrid">
       <div id="ovYears" class="${['drift', 'temp', 'rain', 'snow'].includes(metric) ? metric : ''}">${years}</div>
@@ -1707,7 +1773,7 @@ function nearbyPlaces(p, radius) {
 async function recomputeSummaries(dates) {
   const recs = dates ? (await Promise.all(dates.map(d => dbGet('days', d)))).filter(Boolean) : await dbAll('days');
   for (const rec of recs) S.summary[rec.date] = summarizeDay(rec);
-  S.drift = null;
+  S.drift = null; S.pat = null;
   await dbPut('meta', S.summary, 'summary');
 }
 async function mergePlace(pid, target) {    // target null = undo
@@ -1719,6 +1785,7 @@ async function mergePlace(pid, target) {    // target null = undo
   await recomputeSummaries(p.days);
 }
 async function reassignVisits(raws, target) {
+  S.pat = null;
   for (const v of raws) { if (target) S.visitFix[visitKey(v)] = target; else delete S.visitFix[visitKey(v)]; }
   await dbPut('meta', S.visitFix, 'visitFix');
   computeEff();
@@ -1827,7 +1894,7 @@ async function setModes(changes) {
     recs.add(rec);
   }
   for (const rec of recs) S.summary[rec.date] = summarizeDay(rec);
-  S.drift = null;
+  S.drift = null; S.pat = null;
   await dbPut('meta', S.modeFix, 'modeFix');
   await dbPut('meta', S.summary, 'summary');
 }
@@ -2626,5 +2693,5 @@ async function boot() {
     });
   }
 }
-window.LL = {importTimelineURL, S, analyzeDrift, resolveVisit, importPhotoPoints, photoStays, photoCheck, resolvePid, learnLunch, inferLunch, visitPurpose, snapTrip, snapKey};
+window.LL = {importTimelineURL, S, analyzeDrift, resolveVisit, importPhotoPoints, photoStays, photoCheck, resolvePid, learnLunch, inferLunch, visitPurpose, snapTrip, snapKey, ensurePatterns};
 boot().catch(e => { console.error(e); document.body.insertAdjacentHTML('afterbegin', `<p style="padding:1em;color:#c0392b">Could not start: ${esc(e.message)}</p>`); });
