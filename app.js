@@ -1389,8 +1389,7 @@ async function openPlace(pid, ctx) {
       return `<details class="wasnt" id="svBox" ${splits.length ? 'open' : ''}><summary>Name only this visit</summary>
       <p class="mute"><small>Google sometimes uses one place for several spots close together, like a restaurant and an office in the same building. Give this visit its own name: the other visits keep “${esc(placeName(pid))}”.</small></p>
       ${splits.length ? `<p><small>Already named spots here:</small> ${splits.map(q => `<button data-split="${esc(q.id)}">${placeIcon(q.id)} ${esc(placeName(q.id))}</button>`).join(' ')}</p>` : ''}
-      <div class="form"><label>Name</label><input id="svName" placeholder="Where you actually were" autocomplete="off"><label>Category</label><input id="svCat" list="catList" placeholder="Optional"></div>
-      <div id="svSug" class="sugg"></div>
+      <div class="form"><label>Name</label><div class="acwrap"><input id="svName" placeholder="Start typing: places you've named appear here" autocomplete="off"><div id="svSug" class="aclist"></div></div><label>Category</label><input id="svCat" list="catList" placeholder="Optional"></div>
       <p><button type="button" id="svOsm" class="linkish">Find names nearby on OpenStreetMap</button> <small class="mute">sends this spot's coordinates to overpass-api.de</small></p>
       <div class="scope"><label><input type="radio" name="svScope" value="visit" checked> Only this visit (${fmtDay(dayOf(ctx.s), {day: 'numeric', month: 'short', year: 'numeric'})})</label>
         <label><input type="radio" name="svScope" value="time" data-a="${a}" data-z="${z}"> Every visit here starting ${mh(a)}–${mh(z)} <span id="svCount" class="mute"></span></label></div>
@@ -1447,27 +1446,44 @@ async function openPlace(pid, ctx) {
         closeModal(); toast(`${raws.length} visit${raws.length > 1 ? 's' : ''} now at ${placeName(target)}`); route();
       };
       $$('[data-split]', b).forEach(btn => btn.onclick = () => apply(btn.dataset.split));
-      // name suggestions: places you know nearby, shops you paid at that day, and (on request) OpenStreetMap
-      let pickedId = null;
-      const sug = new Map();     // name -> {name, cat, id, d, src}
-      const addSug = x => { const k = x.name.toLowerCase(); const o = sug.get(k); if (!o || (x.id && !o.id) || x.d < o.d) sug.set(k, {...o, ...x}); };
-      const drawSug = () => {
-        const list = [...sug.values()].sort((x, y) => (x.src === 'paid') - (y.src === 'paid') || !x.cat - !y.cat || x.d - y.d).slice(0, 18);   // named businesses before bare addresses
-        $('#svSug', b).innerHTML = list.length ? `<small class="mute">Suggestions:</small> ${list.map((x, i) => `<button type="button" data-sg="${i}" title="${esc(x.src === 'paid' ? 'you paid here that day' : x.src === 'osm' ? `OpenStreetMap · ${fmtKm(x.d)} away` : `a place you know · ${fmtKm(x.d)} away`)}">${x.cat ? cat(x.cat)?.i || '' : x.src === 'paid' ? '💳' : x.src === 'osm' ? '🗺' : '📍'} ${esc(x.name)}${x.src === 'paid' ? '' : ` <small class="mute">${fmtKm(x.d)}</small>`}</button>`).join('')}` : '';
-        $$('[data-sg]', b).forEach(btn => btn.onclick = () => {
-          const x = list[+btn.dataset.sg]; $('#svName', b).value = x.name; pickedId = x.id || null;
-          if (x.cat && cat(x.cat)) $('#svCat', b).value = cat(x.cat).l;
-          $('#svSave', b).textContent = x.id ? `Count as ${x.name}` : 'Save';
-        });
-      };
+      // type-ahead: places you have already named, nearest first; also shops paid that day and OpenStreetMap names (on request)
+      let pickedId = null, shown = [], hi = -1;
+      const fold = t => (t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const pool = new Map();    // folded name -> {name, cat, id, d, src}
+      const addSug = x => { const k = fold(x.name); const o = pool.get(k); if (!o || (x.id && !o.id) || (x.id && o.id && x.d < o.d)) pool.set(k, {...x}); };
       for (const q of S.places.values()) {
-        if (q.alias || q.id === pid || !q.ll || Math.abs(q.ll[0] - p.ll[0]) > 0.01) continue;
+        if (q.alias || q.id === pid || !q.ll) continue;
         const nm = q.name || q.g?.name; if (!nm) continue;
-        const d = hav(q.ll, p.ll); if (d <= 400) addSug({name: nm, cat: placeCat(q), id: q.id, d});
+        addSug({name: nm, cat: placeCat(q), id: q.id, d: hav(q.ll, p.ll), own: !!q.name});
       }
-      for (const it of S.byDay.get(dayOf(ctx.s)) || []) if (it.kind === 'transaction' && !it.pid && it.title) addSug({name: it.title.replace(/\s+/g, ' ').trim(), d: 1e6, src: 'paid'});
-      drawSug();
-      $('#svName', b).oninput = () => { pickedId = null; $('#svSave', b).textContent = 'Save'; };
+      for (const it of S.byDay.get(dayOf(ctx.s)) || []) if (it.kind === 'transaction' && !it.pid && it.title) addSug({name: it.title.replace(/\s+/g, ' ').trim(), d: 5e5, src: 'paid'});
+      const inp = $('#svName', b), box = $('#svSug', b);
+      const pick = x => {
+        inp.value = x.name; pickedId = x.id || null; box.innerHTML = ''; shown = [];
+        if (x.cat && cat(x.cat)) $('#svCat', b).value = cat(x.cat).l;
+        $('#svSave', b).textContent = x.id ? `Count as ${x.name}` : 'Save';
+      };
+      const draw = () => {
+        const t = fold(inp.value.trim());
+        let c = [...pool.values()];
+        if (t) c = c.filter(x => fold(x.name).includes(t));
+        else c = c.filter(x => x.src === 'paid' || x.src === 'osm' || (x.d <= 300 && x.own));    // empty field: what's right here
+        const near = x => x.src === 'paid' ? 1 : x.d <= 3000 ? 0 : 2;
+        c.sort((x, y) => near(x) - near(y) || (t ? !fold(x.name).split(/\s+/).some(w => w.startsWith(t)) - !fold(y.name).split(/\s+/).some(w => w.startsWith(t)) : 0) || !x.own - !y.own || x.d - y.d);
+        shown = c.slice(0, 8); hi = -1;
+        box.innerHTML = shown.map((x, k) => `<div class="acrow" data-k="${k}"><span>${x.cat && cat(x.cat) ? cat(x.cat).i : x.src === 'paid' ? '💳' : x.src === 'osm' ? '🗺' : '📍'} ${esc(x.name)}</span><small class="mute">${x.src === 'paid' ? 'paid here that day' : (x.src === 'osm' ? 'OpenStreetMap · ' : x.id ? '' : '') + (x.d < 1e5 ? fmtKm(x.d) + ' away' : '')}</small></div>`).join('');
+        $$('.acrow', box).forEach(r => r.onmousedown = e => { e.preventDefault(); pick(shown[+r.dataset.k]); });
+      };
+      inp.oninput = () => { pickedId = null; $('#svSave', b).textContent = 'Save'; draw(); };
+      inp.onfocus = draw;
+      inp.onblur = () => setTimeout(() => { box.innerHTML = ''; }, 150);
+      inp.onkeydown = e => {
+        if (!shown.length) return;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); hi = (hi + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length; $$('.acrow', box).forEach((r, k) => r.classList.toggle('on', k === hi)); }
+        else if (e.key === 'Enter' && hi >= 0) { e.preventDefault(); pick(shown[hi]); }
+        else if (e.key === 'Escape') { e.stopPropagation(); box.innerHTML = ''; shown = []; }
+      };
+      const drawSug = () => { if (document.activeElement === inp) draw(); };
       $('#svOsm', b).onclick = async () => {
         const btn = $('#svOsm', b); btn.disabled = true; btn.textContent = 'Looking…';
         const [la, lo] = p.ll.map(x => x.toFixed(5));
@@ -1482,7 +1498,7 @@ async function openPlace(pid, ctx) {
             if (!t.name || !ll[0]) continue;
             addSug({name: t.name, cat: kk ? osmCat(kk, t[kk]) : null, d: hav(ll, p.ll), src: 'osm'}); n++;
           }
-          btn.textContent = n ? `Found ${n} on OpenStreetMap` : 'Nothing named nearby on OpenStreetMap'; drawSug();
+          btn.textContent = n ? `Added ${n} names from OpenStreetMap to the list` : 'Nothing named nearby on OpenStreetMap'; inp.focus(); draw();
         } catch (e) { btn.textContent = 'OpenStreetMap lookup failed, try again'; btn.disabled = false; }
       };
       $('#svSave', b).onclick = async () => {

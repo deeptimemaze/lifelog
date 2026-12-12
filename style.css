@@ -203,3 +203,9 @@ label.btn{display:inline-block;cursor:pointer;padding:.45em .9em;border:1px soli
 
 .sugg{display:flex;flex-wrap:wrap;gap:.3em;align-items:center;margin:.4em 0}.sugg button{font-size:.9em;padding:.25em .55em}
 button.linkish{background:none;border:none;padding:0;color:var(--acc);text-decoration:underline;cursor:pointer}
+
+.acwrap{position:relative}.acwrap input{width:100%}
+.aclist{position:absolute;left:0;right:0;top:100%;z-index:20;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.18);max-height:300px;overflow:auto}
+.aclist:empty{display:none}
+.acrow{display:flex;justify-content:space-between;gap:.8em;padding:.4em .6em;cursor:pointer}
+.acrow:hover,.acrow.on{background:rgba(127,127,127,.15)}
