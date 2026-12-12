@@ -200,3 +200,6 @@ label.btn{display:inline-block;cursor:pointer;padding:.45em .9em;border:1px soli
 
 #dFeed li.inferred .bd>b{font-style:italic}
 #dFeed li.inferred{border-left:2px dashed var(--mute);padding-left:4px}
+
+.sugg{display:flex;flex-wrap:wrap;gap:.3em;align-items:center;margin:.4em 0}.sugg button{font-size:.9em;padding:.25em .55em}
+button.linkish{background:none;border:none;padding:0;color:var(--acc);text-decoration:underline;cursor:pointer}
