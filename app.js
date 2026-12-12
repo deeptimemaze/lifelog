@@ -1,0 +1,1076 @@
+/* Lifelog — a personal, local-first timeline browser.
+   All data lives in this browser's IndexedDB. Nothing is uploaded anywhere,
+   except optional place-name lookups (OpenStreetMap Nominatim) if you turn them on. */
+'use strict';
+
+// ---------------------------------------------------------------- constants
+const MODES = {
+  WALKING:{i:'🚶',l:'Walking',c:'#2e9d5b'}, RUNNING:{i:'🏃',l:'Running',c:'#2e9d5b'},
+  CYCLING:{i:'🚲',l:'Cycling',c:'#7cb518'}, IN_PASSENGER_VEHICLE:{i:'🚗',l:'Car',c:'#e07a1f'},
+  IN_VEHICLE:{i:'🚗',l:'Vehicle',c:'#e0a01f'}, IN_TAXI:{i:'🚕',l:'Taxi',c:'#e0b91f'},
+  MOTORCYCLING:{i:'🏍',l:'Motorcycle',c:'#e07a1f'}, IN_BUS:{i:'🚌',l:'Bus',c:'#c0392b'},
+  IN_SUBWAY:{i:'🚇',l:'Subway',c:'#2c6fd1'}, IN_TRAIN:{i:'🚆',l:'Train',c:'#6a4cc9'},
+  IN_TRAM:{i:'🚊',l:'Tram',c:'#1aa3a3'}, FLYING:{i:'✈️',l:'Flight',c:'#d6336c'},
+  BOATING:{i:'⛴',l:'Boat',c:'#0b7ea3'}, IN_FERRY:{i:'⛴',l:'Ferry',c:'#0b7ea3'},
+  SKIING:{i:'⛷',l:'Skiing',c:'#5aa9e6'}, UNKNOWN_ACTIVITY_TYPE:{i:'↝',l:'Moving',c:'#888'},
+};
+const mode = m => MODES[m] || {i:'↝', l:(m||'Moving').toLowerCase().replace(/_/g,' '), c:'#888'};
+const KINDS = {
+  note:{i:'📝',l:'Note'}, photo:{i:'📷',l:'Photo'}, video:{i:'🎬',l:'Video'},
+  receipt:{i:'🧾',l:'Receipt'}, ticket:{i:'🎫',l:'Ticket'}, email:{i:'✉️',l:'Email'},
+  event:{i:'📅',l:'Event'}, document:{i:'📄',l:'Document'}, link:{i:'🔗',l:'Link'},
+  data:{i:'◆',l:'Data'}, diary:{i:'📔',l:'Diary'},
+};
+const kind = k => KINDS[k] || {i:'◆', l:k||'Item'};
+const PTYPE = {HOME:'Home',INFERRED_HOME:'Home',WORK:'Work',INFERRED_WORK:'Work',
+  SEARCHED_ADDRESS:'Searched address',ALIASED_LOCATION:'Saved place',UNKNOWN:'Place'};
+const PICON = t => /HOME/.test(t)?'🏠':/WORK/.test(t)?'💼':'📍';
+
+// ---------------------------------------------------------------- helpers
+const $ = (s, r=document) => r.querySelector(s);
+const $$ = (s, r=document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const pad = n => String(n).padStart(2, '0');
+const LANG = navigator.language || 'en';
+const fmtKm = m => m >= 100000 ? Math.round(m/1000).toLocaleString(LANG)+' km' : m >= 1000 ? (m/1000).toFixed(1)+' km' : Math.round(m)+' m';
+const hm = s => s ? s.slice(11, 16) : '';
+const dayOf = s => s.slice(0, 10);
+const toDate = d => new Date(d + 'T12:00:00Z');
+const addDays = (d, n) => { const x = toDate(d); x.setUTCDate(x.getUTCDate()+n); return x.toISOString().slice(0,10); };
+const fmtDay = (d, opt={weekday:'long', day:'numeric', month:'long', year:'numeric'}) => toDate(d).toLocaleDateString(LANG, {...opt, timeZone:'UTC'});
+const minsBetween = (a, b) => (Date.parse(b+'Z') - Date.parse(a+'Z'))/60000;
+const fmtDur = m => m < 60 ? Math.round(m)+' min' : m < 1440 ? Math.floor(m/60)+' h '+(Math.round(m%60) ? Math.round(m%60)+' min' : '') : (m/1440).toFixed(1)+' days';
+const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
+const wallFromDate = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+function parseLL(s) {
+  if (s == null) return null;
+  if (typeof s === 'object') { if (s.latitudeE7 != null) return [s.latitudeE7/1e7, s.longitudeE7/1e7]; if (s.latLng) return parseLL(s.latLng); return null; }
+  const m = String(s).replace('geo:', '').replace(/°/g, '').split(',');
+  const a = parseFloat(m[0]), b = parseFloat(m[1]);
+  return isFinite(a) && isFinite(b) ? [Math.round(a*1e6)/1e6, Math.round(b*1e6)/1e6] : null;
+}
+function offOf(iso) { // minutes east of UTC from an ISO string
+  const m = String(iso).match(/([+-])(\d\d):?(\d\d)$/);
+  return m ? (m[1] === '-' ? -1 : 1) * (+m[2]*60 + +m[3]) : 0;
+}
+const localStr = (ms, off) => new Date(ms + off*60000).toISOString().slice(0, 16);
+function toast(msg, ms=3500) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.h); if (ms) toast.h = setTimeout(() => t.hidden = true, ms); }
+
+// ---------------------------------------------------------------- IndexedDB
+let db;
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('lifelog', 1);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      d.createObjectStore('days', {keyPath:'date'});
+      d.createObjectStore('places', {keyPath:'id'});
+      d.createObjectStore('trips', {keyPath:'id'});
+      d.createObjectStore('items', {keyPath:'id'}).createIndex('day', 'day');
+      d.createObjectStore('blobs');
+      d.createObjectStore('meta');
+    };
+    r.onsuccess = () => res(db = r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+const rq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
+const dbGet = (s, k) => rq(os(s).get(k));
+const dbAll = s => rq(os(s).getAll());
+const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
+const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
+const dbClear = s => rq(os(s, 'readwrite').clear());
+function dbPutMany(s, arr, keyFn) {
+  return new Promise((res, rej) => {
+    const t = db.transaction(s, 'readwrite'), o = t.objectStore(s);
+    for (const v of arr) keyFn ? o.put(v, keyFn(v)) : o.put(v);
+    t.oncomplete = res; t.onerror = () => rej(t.error);
+  });
+}
+
+// ---------------------------------------------------------------- state
+const S = {
+  summary: {},          // date -> {km (meters), v (#places), modes:{mode:meters}}
+  places: new Map(),
+  items: new Map(),     // id -> item (metadata only)
+  byDay: new Map(),     // date -> [item]
+  trips: [],
+  settings: {geoAuto:false},
+  metric: 'km',
+  day: null,
+};
+function indexItems() {
+  S.byDay = new Map();
+  for (const it of S.items.values()) {
+    if (!S.byDay.has(it.day)) S.byDay.set(it.day, []);
+    S.byDay.get(it.day).push(it);
+  }
+  for (const a of S.byDay.values()) a.sort((x, y) => x.t < y.t ? -1 : 1);
+}
+async function saveItem(it) {
+  it.day = dayOf(it.t);
+  it.updated = Date.now();
+  S.items.set(it.id, it);
+  await dbPut('items', it);
+  indexItems();
+}
+async function deleteItem(it) {
+  for (const k of ['blob', 'thumb', 'view']) if (it[k]) await dbDel('blobs', it[k]);
+  S.items.delete(it.id);
+  await dbDel('items', it.id);
+  indexItems();
+}
+const urlCache = new Map();
+async function blobURL(id) {
+  if (!id) return null;
+  if (urlCache.has(id)) return urlCache.get(id);
+  const b = await dbGet('blobs', id);
+  if (!b) return null;
+  const u = URL.createObjectURL(b); urlCache.set(id, u); return u;
+}
+
+// ---------------------------------------------------------------- places
+function placeName(pid) {
+  const p = S.places.get(pid);
+  if (!p) return 'Unknown place';
+  if (p.name) return p.name;
+  if (p.g && p.g.name) return p.g.name;
+  if (p.type && p.type !== 'UNKNOWN' && PTYPE[p.type]) return PTYPE[p.type];
+  return p.ll ? 'Unnamed place · '+p.ll[0].toFixed(3)+', '+p.ll[1].toFixed(3) : 'Place';
+}
+function placeSub(pid) {
+  const p = S.places.get(pid); if (!p) return '';
+  const bits = [];
+  if ((p.name || p.g?.name) && PTYPE[p.type] && p.type !== 'UNKNOWN') bits.push(PTYPE[p.type]);
+  if (p.g) bits.push([p.g.city, p.g.country].filter(Boolean).join(', '));
+  return bits.filter(Boolean).join(' · ');
+}
+
+// Reverse geocoding (opt-in) via OpenStreetMap Nominatim, max 1 request/second.
+const geo = {q: [], busy: false, stop: false, done: 0, onEach: null};
+function queueGeo(pids) {
+  for (const id of pids) { const p = S.places.get(id); if (p && !p.g && !p.gFail && !geo.q.includes(id)) geo.q.push(id); }
+  runGeo();
+}
+async function geocodeOne(p) {
+  const u = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${p.ll[0]}&lon=${p.ll[1]}&accept-language=${encodeURIComponent(LANG)}`;
+  const r = await fetch(u, {headers: {'Accept': 'application/json'}});
+  if (r.status === 429 || r.status === 403) throw new Error('rate');
+  if (!r.ok) throw new Error('http ' + r.status);
+  const j = await r.json(), a = j.address || {};
+  const street = [a.road, a.house_number].filter(Boolean).join(' ');
+  p.g = {
+    name: j.name || street || a.neighbourhood || a.suburb || (j.display_name || '').split(',')[0],
+    street, city: a.city || a.town || a.village || a.municipality || a.county || '',
+    country: a.country || '', cc: (a.country_code || '').toUpperCase(), display: j.display_name || '',
+  };
+}
+async function runGeo() {
+  if (geo.busy) return;
+  geo.busy = true; geo.stop = false;
+  while (geo.q.length && !geo.stop) {
+    const p = S.places.get(geo.q.shift());
+    if (!p || p.g) continue;
+    try { await geocodeOne(p); }
+    catch (e) { if (e.message === 'rate') { toast('Place lookup paused: the map service asked us to slow down. Try later.'); geo.q = []; break; } p.gFail = true; }
+    await dbPut('places', p);
+    geo.done++;
+    geo.onEach && geo.onEach(p);
+    await sleep(1100);
+  }
+  geo.busy = false;
+  geo.onEach && geo.onEach(null);
+}
+
+// ---------------------------------------------------------------- timeline import
+// Normalises the three Google formats: on-device Android export (semanticSegments),
+// iOS export (array), and old Takeout (timelineObjects / Records.json locations).
+function normalizeTimeline(d) {
+  const out = {visits: [], acts: [], pts: [], trips: []};
+  const segs = Array.isArray(d) ? d : d.semanticSegments;
+  if (segs) {
+    for (const s of segs) {
+      const S0 = Date.parse(s.startTime), E0 = Date.parse(s.endTime);
+      const hasOff = s.startTimeTimezoneUtcOffsetMinutes != null;
+      const off = hasOff ? s.startTimeTimezoneUtcOffsetMinutes : offOf(s.startTime);
+      const offE = s.endTimeTimezoneUtcOffsetMinutes ?? (hasOff ? off : offOf(s.endTime));
+      if (s.visit) {
+        const tc = s.visit.topCandidate || {};
+        const ll = parseLL(tc.placeLocation?.latLng ?? tc.placeLocation);
+        if (!ll) continue;
+        out.visits.push({s:S0, e:E0, off, offE, exp:hasOff || Array.isArray(d), pid: tc.placeId || tc.placeID || ('ll:'+ll.join(',')), ll, type: tc.semanticType || 'UNKNOWN'});
+      } else if (s.activity) {
+        const a = s.activity, tc = a.topCandidate || {};
+        out.acts.push({s:S0, e:E0, off, offE, exp:hasOff || Array.isArray(d), mode: String(tc.type || 'UNKNOWN_ACTIVITY_TYPE').toUpperCase().replace(/ /g, '_'),
+          m: +(a.distanceMeters || 0), a: parseLL(a.start?.latLng ?? a.start), b: parseLL(a.end?.latLng ?? a.end)});
+      } else if (s.timelinePath) {
+        for (const p of s.timelinePath) {
+          const ll = parseLL(p.point); if (!ll) continue;
+          const t = p.time ? Date.parse(p.time) : S0 + (+p.durationMinutesOffsetFromStartTime || 0)*60000;
+          out.pts.push({t, ll, fb: p.time ? offOf(p.time) : off});
+        }
+      } else if (s.timelineMemory?.trip) {
+        const tr = s.timelineMemory.trip;
+        out.trips.push({s:S0, e:E0, off, offE, km: tr.distanceFromOriginKms, dest: (tr.destinations || []).map(x => x.identifier?.placeId).filter(Boolean)});
+      }
+    }
+  } else if (d.timelineObjects) {
+    const tzOff = ms => -new Date(ms).getTimezoneOffset();
+    const ts = o => Date.parse(o.startTimestamp || o.startTimestampMs && +o.startTimestampMs);
+    const te = o => Date.parse(o.endTimestamp || o.endTimestampMs && +o.endTimestampMs);
+    for (const o of d.timelineObjects) {
+      if (o.placeVisit) {
+        const v = o.placeVisit, L = v.location || {}, s = ts(v.duration), e = te(v.duration);
+        const ll = parseLL(L); if (!ll) continue;
+        out.visits.push({s, e, off: tzOff(s), offE: tzOff(e), exp: true, pid: L.placeId || 'll:'+ll.join(','), ll,
+          type: L.semanticType ? L.semanticType.replace('TYPE_', '') : 'UNKNOWN', name: L.name, addr: L.address});
+      } else if (o.activitySegment) {
+        const a = o.activitySegment, s = ts(a.duration), e = te(a.duration);
+        out.acts.push({s, e, off: tzOff(s), offE: tzOff(e), exp: true, mode: a.activityType || 'UNKNOWN_ACTIVITY_TYPE', m: +(a.distance || 0),
+          a: parseLL(a.startLocation), b: parseLL(a.endLocation)});
+        for (const p of (a.simplifiedRawPath?.points || [])) out.pts.push({t: Date.parse(p.timestamp || +p.timestampMs), ll: parseLL(p), fb: tzOff(s)});
+      }
+    }
+  } else if (d.locations) {
+    let last = null;
+    for (const p of d.locations) {
+      const t = p.timestamp ? Date.parse(p.timestamp) : +p.timestampMs, ll = parseLL(p);
+      if (!ll || !t) continue;
+      if (last && t - last.t < 120000 && Math.abs(ll[0]-last.ll[0]) + Math.abs(ll[1]-last.ll[1]) < 0.002) continue;
+      out.pts.push(last = {t, ll, fb: -new Date(t).getTimezoneOffset()});
+    }
+  } else throw new Error('This does not look like a Google Timeline export.');
+  return out;
+}
+
+async function importTimelineText(text, onProg = () => {}) {
+  onProg('Reading file…');
+  await sleep(30);
+  const n = normalizeTimeline(JSON.parse(text));
+  text = null;
+  onProg(`Building days from ${n.visits.length.toLocaleString()} visits, ${n.acts.length.toLocaleString()} trips, ${n.pts.length.toLocaleString()} GPS points…`);
+  await sleep(30);
+
+  // Offset lookup for path points (their own timestamps use the exporting phone's zone)
+  const offIdx = [...n.visits, ...n.acts].filter(x => x.exp).map(x => [x.s, x.off]).sort((a, b) => a[0] - b[0]);
+  const offAt = (t, fb) => {
+    let lo = 0, hi = offIdx.length - 1, best = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (offIdx[mid][0] <= t) { best = mid; lo = mid + 1; } else hi = mid - 1; }
+    return best >= 0 && t - offIdx[best][0] < 3*86400000 ? offIdx[best][1] : fb;
+  };
+
+  const days = new Map();
+  const D = k => { let x = days.get(k); if (!x) days.set(k, x = {date: k, v: [], a: [], p: []}); return x; };
+  const places = new Map();
+  for (const [id, p] of S.places) places.set(id, {...p, n: 0, days: []}); // keep names & lookups
+
+  for (const v of n.visits) {
+    const ls = localStr(v.s, v.off), le = localStr(v.e, v.offE);
+    let p = places.get(v.pid);
+    if (!p) places.set(v.pid, p = {id: v.pid, ll: v.ll, type: v.type, n: 0, days: []});
+    if (v.type !== 'UNKNOWN') p.type = v.type;
+    if (v.name && !p.name) p.name = v.name;
+    if (v.addr && !p.g) p.g = {name: v.name || '', display: v.addr, city: '', country: ''};
+    p.n++;
+    const d0 = dayOf(ls), d1 = dayOf(le);
+    for (let d = d0, i = 0; d <= d1 && i < 21; d = addDays(d, 1), i++) D(d).v.push({s: ls, e: le, d: Math.round((v.e - v.s) / 60000), pid: v.pid});
+    if (p.days[p.days.length - 1] !== d0) p.days.push(d0);
+  }
+  for (const a of n.acts) {
+    const ls = localStr(a.s, a.off), le = localStr(a.e, a.offE);
+    D(dayOf(ls)).a.push({s: ls, e: le, d: Math.round((a.e - a.s) / 60000), mode: a.mode, m: Math.round(a.m), a: a.a, b: a.b});
+  }
+  for (const p of n.pts) {
+    const l = localStr(p.t, offAt(p.t, p.fb));
+    D(dayOf(l)).p.push([p.ll[0], p.ll[1], +l.slice(11, 13)*60 + +l.slice(14, 16)]);
+  }
+  const trips = n.trips.map((t, i) => ({id: 'trip' + i, s: localStr(t.s, t.off), e: localStr(t.e, t.offE), d: Math.round((t.e - t.s) / 60000), km: t.km, dest: t.dest}));
+
+  const summary = {};
+  for (const d of days.values()) {
+    d.v.sort((x, y) => x.s < y.s ? -1 : 1);
+    d.a.sort((x, y) => x.s < y.s ? -1 : 1);
+    d.p.sort((x, y) => x[2] - y[2]);
+    d.p = d.p.filter((q, i, arr) => !i || q[2] !== arr[i-1][2] || q[0] !== arr[i-1][0] || q[1] !== arr[i-1][1]);
+    const modes = {}; let km = 0;
+    for (const a of d.a) { km += a.m; modes[a.mode] = (modes[a.mode] || 0) + a.m; }
+    summary[d.date] = {km: Math.round(km), v: new Set(d.v.map(x => x.pid)).size, modes};
+  }
+  for (const p of places.values()) p.days.sort();
+
+  onProg('Saving…');
+  await dbClear('days'); await dbClear('trips');
+  await dbPutMany('days', [...days.values()]);
+  await dbPutMany('places', [...places.values()]);
+  await dbPutMany('trips', trips);
+  await dbPut('meta', summary, 'summary');
+  await dbPut('meta', {at: Date.now(), visits: n.visits.length, acts: n.acts.length, pts: n.pts.length}, 'timelineInfo');
+  S.summary = summary; S.places = places; S.trips = trips;
+  onProg(`Done: ${days.size.toLocaleString()} days, ${places.size.toLocaleString()} places.`);
+  return days.size;
+}
+// Handy for testing from the console: LL.importTimelineURL('../Tidslinje.json')
+async function importTimelineURL(url) { const t = await (await fetch(url)).text(); const n = await importTimelineText(t, m => toast(m, 0)); toast('Imported ' + n + ' days'); route(); }
+
+// Where was I at local time t? -> [lat,lng] or null
+async function locationAt(t) {
+  const rec = await dbGet('days', dayOf(t)); if (!rec) return null;
+  const v = rec.v.find(x => x.s <= t && x.e >= t);
+  if (v) return S.places.get(v.pid)?.ll || null;
+  const m = +t.slice(11, 13)*60 + +t.slice(14, 16);
+  let best = null, bd = 90;
+  for (const p of rec.p) { const dd = Math.abs(p[2] - m); if (dd < bd) { bd = dd; best = p; } }
+  return best ? [best[0], best[1]] : null;
+}
+
+// ---------------------------------------------------------------- file import
+const DATE_IN_NAME = /(19\d\d|20\d\d)[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?:[ T_\-]*(?:at )?([01]\d|2[0-3])[.:\-h]?([0-5]\d)(?:[.:\-m]?([0-5]\d))?)?/i;
+function timeFromName(name) {
+  const m = name.match(DATE_IN_NAME); if (!m) return null;
+  return `${m[1]}-${m[2]}-${m[3]}T${m[4] || '12'}:${m[5] || '00'}`;
+}
+function guessKind(name, mime) {
+  const n = name.toLowerCase();
+  if (/^image\//.test(mime) || /\.(jpe?g|png|heic|heif|webp|gif|avif)$/.test(n)) return 'photo';
+  if (/^video\//.test(mime) || /\.(mov|mp4|m4v|avi|webm)$/.test(n)) return 'video';
+  if (/\.eml$/.test(n)) return 'email';
+  if (/\.ics$/.test(n)) return 'ics';
+  if (/\.(csv|json)$/.test(n)) return 'table';
+  if (/kvitto|receipt|faktura|invoice|order|bekr[äa]ftelse/.test(n)) return 'receipt';
+  if (/biljett|ticket|boarding|resa|flight|booking/.test(n)) return 'ticket';
+  return 'document';
+}
+function decodeWords(s) {
+  return String(s || '').replace(/=\?([^?]+)\?([BQ])\?([^?]*)\?=/gi, (_, cs, enc, txt) => {
+    try {
+      const bytes = enc.toUpperCase() === 'B' ? Uint8Array.from(atob(txt), c => c.charCodeAt(0))
+        : Uint8Array.from(txt.replace(/_/g, ' ').replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))), c => c.charCodeAt(0));
+      return new TextDecoder(cs).decode(bytes);
+    } catch { return txt; }
+  });
+}
+function parseEml(raw) {
+  const i = raw.search(/\r?\n\r?\n/);
+  const head = raw.slice(0, i).replace(/\r?\n[ \t]+/g, ' ');
+  const h = {};
+  for (const line of head.split(/\r?\n/)) { const m = line.match(/^([\w-]+):\s*(.*)$/); if (m) h[m[1].toLowerCase()] = m[2]; }
+  let body = raw.slice(i).trim();
+  const bnd = (h['content-type'] || '').match(/boundary="?([^";]+)"?/i);
+  const decodePart = (headers, txt) => {
+    const cte = (headers.match(/content-transfer-encoding:\s*(\S+)/i) || [])[1] || '';
+    const cs = (headers.match(/charset="?([\w-]+)/i) || [])[1] || 'utf-8';
+    let bytes;
+    if (/base64/i.test(cte)) { try { bytes = Uint8Array.from(atob(txt.replace(/\s+/g, '')), c => c.charCodeAt(0)); } catch { return txt; } }
+    else if (/quoted/i.test(cte)) bytes = Uint8Array.from(txt.replace(/=\r?\n/g, '').replace(/=([0-9A-F]{2})/gi, (_, x) => String.fromCharCode(parseInt(x, 16))), c => c.charCodeAt(0));
+    else return txt;
+    try { return new TextDecoder(cs).decode(bytes); } catch { return txt; }
+  };
+  const strip = s => s.replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\n{3,}/g, '\n\n');
+  if (bnd) {
+    const parts = body.split('--' + bnd[1]);
+    let html = null, plain = null;
+    const walk = parts2 => { for (const p of parts2) {
+      const j = p.search(/\r?\n\r?\n/); if (j < 0) continue;
+      const ph = p.slice(0, j), pb = p.slice(j).trim();
+      const inner = ph.match(/boundary="?([^";\s]+)"?/i);
+      if (inner) walk(pb.split('--' + inner[1]));
+      else if (/text\/plain/i.test(ph) && plain == null) plain = decodePart(ph, pb);
+      else if (/text\/html/i.test(ph) && html == null) html = strip(decodePart(ph, pb));
+    } };
+    walk(parts);
+    body = plain ?? html ?? '';
+  } else {
+    body = decodePart(head, body);
+    if (/text\/html/i.test(h['content-type'] || '')) body = strip(body);
+  }
+  const dt = h.date ? new Date(h.date) : null;
+  return {subject: decodeWords(h.subject) || '(no subject)', from: decodeWords(h.from), to: decodeWords(h.to),
+    t: dt && !isNaN(dt) ? wallFromDate(dt) : null, body: body.trim().slice(0, 20000)};
+}
+function icsTime(v) {
+  if (!v) return null;
+  const m = v.match(/(\d{4})(\d\d)(\d\d)(?:T(\d\d)(\d\d)(\d\d)?(Z)?)?/); if (!m) return null;
+  if (m[7]) return wallFromDate(new Date(Date.UTC(+m[1], m[2]-1, +m[3], +m[4], +m[5])));
+  return `${m[1]}-${m[2]}-${m[3]}T${m[4] || '00'}:${m[5] || '00'}`;
+}
+function parseIcs(txt) {
+  const lines = txt.replace(/\r?\n[ \t]/g, '').split(/\r?\n/), evs = [];
+  let cur = null;
+  const un = s => (s || '').replace(/\\n/gi, '\n').replace(/\\([,;\\])/g, '$1');
+  for (const l of lines) {
+    if (l === 'BEGIN:VEVENT') cur = {};
+    else if (l === 'END:VEVENT' && cur) { evs.push(cur); cur = null; }
+    else if (cur) { const i = l.indexOf(':'); if (i > 0) { const k = l.slice(0, i).split(';')[0].toUpperCase(); cur[k] = l.slice(i + 1); } }
+  }
+  return evs.map(e => ({t: icsTime(e.DTSTART), t2: icsTime(e.DTEND), title: un(e.SUMMARY) || 'Event', text: un(e.DESCRIPTION), place: un(e.LOCATION)})).filter(e => e.t);
+}
+function parseCsv(txt) {
+  const rows = []; let row = [], f = '', q = false;
+  const sep = (txt.split('\n')[0].match(/;/g) || []).length > (txt.split('\n')[0].match(/,/g) || []).length ? ';' : ',';
+  for (let i = 0; i < txt.length; i++) {
+    const c = txt[i];
+    if (q) { if (c === '"') { if (txt[i+1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true;
+    else if (c === sep) { row.push(f); f = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && txt[i+1] === '\n') i++; row.push(f); rows.push(row); row = []; f = ''; }
+    else f += c;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  const hdr = rows.shift() || [];
+  return rows.filter(r => r.some(Boolean)).map(r => Object.fromEntries(hdr.map((h, i) => [h.trim(), r[i]])));
+}
+function rowToItem(o) {
+  const keys = Object.keys(o), find = re => keys.find(k => re.test(k));
+  const kt = find(/^(time|timestamp|date|datetime|start|created|when|datum|tid)/i);
+  const kTitle = find(/^(title|name|summary|subject|rubrik|namn|description)$/i);
+  const kText = find(/^(text|note|notes|body|description|content|beskrivning)$/i);
+  const kLat = find(/^(lat|latitude)$/i), kLng = find(/^(lng|lon|long|longitude)$/i);
+  const kKind = find(/^(kind|type|category|kategori|typ)$/i);
+  let t = null;
+  if (kt) { const v = String(o[kt]).trim(); if (/^\d{10,13}$/.test(v)) t = wallFromDate(new Date(+v * (v.length === 10 ? 1000 : 1))); else if (/^\d{4}-\d\d-\d\d$/.test(v)) t = v + 'T12:00'; else { const d = new Date(v); if (!isNaN(d)) t = /[zZ]|[+-]\d\d:?\d\d$/.test(v) ? wallFromDate(d) : v.replace(' ', 'T').slice(0, 16); } }
+  const meta = {}; for (const k of keys) if (![kt, kTitle, kText, kLat, kLng, kKind].includes(k) && o[k] !== '' && o[k] != null) meta[k] = typeof o[k] === 'object' ? JSON.stringify(o[k]) : String(o[k]);
+  const lat = parseFloat(o[kLat]), lng = parseFloat(o[kLng]);
+  return {t, title: kTitle ? String(o[kTitle]) : '', text: kText && kText !== kTitle ? String(o[kText]) : '', ll: isFinite(lat) && isFinite(lng) ? [lat, lng] : null,
+    kind: kKind ? String(o[kKind]).toLowerCase() : 'data', meta};
+}
+
+async function resizeImage(file, max, q=0.82) {
+  let bmp;
+  try { bmp = await createImageBitmap(file, {imageOrientation: 'from-image'}); }
+  catch {
+    bmp = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(file); });
+  }
+  const w = bmp.width, h = bmp.height, k = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement('canvas'); c.width = Math.round(w*k); c.height = Math.round(h*k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return await new Promise(r => c.toBlob(r, 'image/jpeg', q));
+}
+
+// Turn picked files into reviewable candidates
+async function analyzeFiles(files, ctxDay) {
+  const out = [];
+  const fallback = f => ctxDay ? ctxDay + 'T12:00' : wallFromDate(new Date(f.lastModified));
+  for (const f of files) {
+    const k = guessKind(f.name, f.type);
+    try {
+      if (k === 'photo') {
+        let ex = null; try { ex = await exifr.parse(f, {tiff: true, exif: true, gps: true}); } catch {}
+        const dt = ex && (ex.DateTimeOriginal || ex.CreateDate || ex.ModifyDate);
+        const t = dt instanceof Date && !isNaN(dt) ? wallFromDate(dt) : timeFromName(f.name);
+        out.push({file: f, kind: 'photo', t: t || fallback(f), sure: !!t, title: '', ll: ex && isFinite(ex.latitude) ? [ex.latitude, ex.longitude] : null,
+          meta: ex ? Object.fromEntries([['Camera', [ex.Make, ex.Model].filter(Boolean).join(' ')]].filter(x => x[1])) : {}});
+      } else if (k === 'email') {
+        const e = parseEml(await f.text());
+        out.push({file: f, kind: 'email', t: e.t || fallback(f), sure: !!e.t, title: e.subject, text: e.body, meta: {From: e.from, To: e.to}});
+      } else if (k === 'ics') {
+        for (const e of parseIcs(await f.text())) out.push({kind: 'event', t: e.t, t2: e.t2, sure: true, title: e.title, text: e.text, meta: e.place ? {Location: e.place} : {}});
+      } else if (k === 'table') {
+        const txt = await f.text();
+        let rows = /\.json$/i.test(f.name) ? JSON.parse(txt) : parseCsv(txt);
+        if (!Array.isArray(rows)) rows = rows.items || rows.data || rows.records || Object.values(rows).find(Array.isArray) || [];
+        for (const r of rows) { const it = rowToItem(r); out.push({...it, sure: !!it.t, t: it.t || fallback(f), title: it.title || f.name}); }
+      } else {
+        const t = timeFromName(f.name);
+        out.push({file: f, kind: k, t: t || fallback(f), sure: !!t, title: f.name.replace(/\.[^.]+$/, '')});
+      }
+    } catch (e) { console.error(e); toast('Could not read ' + f.name); }
+  }
+  return out;
+}
+
+async function saveCandidates(cands, keepOriginal, onProg) {
+  let i = 0;
+  for (const c of cands) {
+    onProg && onProg(++i, cands.length);
+    const it = {id: uid(), kind: c.kind, t: c.t, t2: c.t2 || null, title: c.title || '', text: c.text || '', tags: [], url: c.url || '',
+      ll: c.ll || null, llSrc: c.ll ? 'file' : null, meta: c.meta || {}, created: Date.now(), src: 'import'};
+    const f = c.file;
+    if (f) {
+      it.fname = f.name; it.mime = f.type || ''; it.size = f.size;
+      if (c.kind === 'photo') {
+        try {
+          const th = await resizeImage(f, 360, 0.75), vw = await resizeImage(f, 1600, 0.85);
+          it.thumb = uid(); it.view = uid();
+          await dbPut('blobs', th, it.thumb); await dbPut('blobs', vw, it.view);
+        } catch { keepOriginal = true; }
+      }
+      if (c.kind !== 'photo' || keepOriginal) {
+        if (!(c.kind === 'video' && f.size > 200e6)) { it.blob = uid(); await dbPut('blobs', f, it.blob); }
+      }
+    }
+    if (!it.ll) { const ll = await locationAt(it.t); if (ll) { it.ll = ll; it.llSrc = 'timeline'; } }
+    it.day = dayOf(it.t); S.items.set(it.id, it);
+    await dbPut('items', it);
+  }
+  indexItems();
+}
+
+// ---------------------------------------------------------------- routing
+function route() {
+  const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
+  const view = ['overview', 'day', 'places', 'search', 'data'].includes(v) ? v : 'overview';
+  $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
+  $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === view));
+  if (view === 'overview') renderOverview();
+  if (view === 'day') renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || lastDataDay()));
+  if (view === 'places') renderPlaces();
+  if (view === 'search') renderSearch();
+  if (view === 'data') renderData();
+  window.scrollTo(0, 0);
+}
+const go = h => { if (location.hash === h) route(); else location.hash = h; };
+function lastDataDay() {
+  const t = todayStr();
+  if (S.summary[t] || S.byDay.has(t)) return t;
+  const all = [...Object.keys(S.summary), ...S.byDay.keys()].sort();
+  return all[all.length - 1] || t;
+}
+
+// ---------------------------------------------------------------- overview
+function dayValue(d, metric) {
+  const s = S.summary[d], it = S.byDay.get(d);
+  if (metric === 'km') return s ? s.km : 0;
+  if (metric === 'places') return s ? s.v : 0;
+  if (metric === 'items') return it ? it.length : 0;
+  return 0;
+}
+function renderOverview() {
+  const el = $('#v-overview');
+  const dates = new Set([...Object.keys(S.summary), ...S.byDay.keys()]);
+  if (!dates.size) {
+    el.innerHTML = `<div class="card" style="max-width:640px;margin:2em auto"><h2>Welcome to Lifelog</h2>
+      <p>Your personal timeline: Google Timeline data, photos, receipts, tickets, emails and notes, all on one time axis.</p>
+      <p>Everything stays in this browser on this device.</p>
+      <p><a href="#/data"><button class="primary">Import your Google Timeline</button></a></p></div>`;
+    return;
+  }
+  const sorted = [...dates].sort(), y0 = +sorted[0].slice(0, 4), y1 = Math.max(+sorted[sorted.length-1].slice(0, 4), new Date().getFullYear());
+  const metric = S.metric;
+  const vals = sorted.map(d => dayValue(d, metric)).filter(v => v > 0).sort((a, b) => a - b);
+  const qt = [0.2, 0.4, 0.6, 0.8].map(p => vals[Math.floor(p * (vals.length - 1))] || 0);
+  const level = v => v <= 0 ? 0 : v <= qt[0] ? 1 : v <= qt[1] ? 2 : v <= qt[2] ? 3 : v <= qt[3] ? 4 : 5;
+  const today = todayStr();
+  let totKm = 0, totDays = 0;
+  for (const s of Object.values(S.summary)) { totKm += s.km; totDays++; }
+  const nItems = [...S.items.values()].filter(i => i.kind !== 'diary').length, nDiary = [...S.items.values()].filter(i => i.kind === 'diary').length;
+
+  let years = '';
+  const mNames = [...Array(12)].map((_, i) => new Date(Date.UTC(2020, i, 1)).toLocaleDateString(LANG, {month: 'short', timeZone: 'UTC'}));
+  for (let y = y1; y >= y0; y--) {
+    const jan1 = new Date(Date.UTC(y, 0, 1)), lead = (jan1.getUTCDay() + 6) % 7;
+    let cells = '<i class="e"></i>'.repeat(lead), ykm = 0, ydays = 0, months = '';
+    for (let d = new Date(jan1), doy = 0; d.getUTCFullYear() === y; d.setUTCDate(d.getUTCDate() + 1), doy++) {
+      const ds = d.toISOString().slice(0, 10), s = S.summary[ds], it = S.byDay.get(ds);
+      if (d.getUTCDate() === 1) months += `<span style="grid-column:${Math.floor((doy + lead) / 7) + 1}">${mNames[d.getUTCMonth()]}</span>`;
+      if (s) { ykm += s.km; ydays++; }
+      const v = dayValue(ds, metric);
+      const tip = `${fmtDay(ds, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'})}${s ? ' · ' + fmtKm(s.km) + ' · ' + s.v + ' places' : ''}${it ? ' · ' + it.length + ' items' : ''}`;
+      cells += `<i data-d="${ds}" class="l${level(v)}${it && metric !== 'items' ? ' it' : ''}${ds === today ? ' today' : ''}" title="${esc(tip)}"></i>`;
+    }
+    years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${ydays ? ydays + ' days · ' + fmtKm(ykm) : ''}</small></span></div>
+      <div class="months">${months}</div><div class="cal">${cells}</div></div>`;
+  }
+
+  // On this day
+  const md = today.slice(5);
+  let otd = '';
+  for (let y = new Date().getFullYear() - 1; y >= y0; y--) {
+    const d = `${y}-${md}`, s = S.summary[d], it = S.byDay.get(d);
+    if (!s && !it) continue;
+    const diary = S.items.get('diary-' + d);
+    otd += `<li><a href="#/day/${d}"><b>${y}</b> <span class="mute"><small>${s ? fmtKm(s.km) + ' · ' + s.v + ' places' : ''}${it ? ' · ' + it.length + ' items' : ''}</small></span>${diary ? `<div><small>${esc(diary.text.slice(0, 120))}</small></div>` : ''}</a></li>`;
+  }
+  const trips = [...S.trips].sort((a, b) => a.s < b.s ? 1 : -1).map(t => {
+    const names = t.dest.map(id => S.places.has(id) ? placeName(id) : null).filter(Boolean);
+    return `<li><a href="#/day/${dayOf(t.s)}"><b>${fmtDay(dayOf(t.s), {day: 'numeric', month: 'short', year: 'numeric'})}</b> <span class="mute"><small>· ${fmtDur(t.d ?? minsBetween(t.s, t.e))} · ${t.km.toLocaleString(LANG)} km away</small></span>${names.length ? `<div><small>${esc(names.join(', '))}</small></div>` : ''}</a></li>`;
+  }).join('');
+  const recent = [...S.items.values()].filter(i => i.kind !== 'diary').sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 8)
+    .map(i => `<li><a href="#/day/${i.day}">${kind(i.kind).i} <b>${esc(i.title || i.fname || kind(i.kind).l)}</b> <span class="mute"><small>${fmtDay(i.day, {day: 'numeric', month: 'short', year: 'numeric'})}</small></span></a></li>`).join('');
+
+  el.innerHTML = `
+    <div class="totals">
+      <div><b>${(y1 - y0 + 1)}</b><span class="mute">years</span></div>
+      <div><b>${totDays.toLocaleString(LANG)}</b><span class="mute">days tracked</span></div>
+      <div><b>${fmtKm(totKm)}</b><span class="mute">travelled</span></div>
+      <div><b>${S.places.size.toLocaleString(LANG)}</b><span class="mute">places</span></div>
+      <div><b>${nItems.toLocaleString(LANG)}</b><span class="mute">items</span></div>
+      <div><b>${nDiary.toLocaleString(LANG)}</b><span class="mute">diary days</span></div>
+    </div>
+    <div class="metric">${[['km', 'Distance'], ['places', 'Places visited'], ['items', 'My items']].map(([k, l]) => `<button data-m="${k}" class="${k === metric ? 'on' : ''}">${l}</button>`).join('')}
+      <button id="ovToday">Today →</button></div>
+    <div class="legend">less ${[0, 1, 2, 3, 4, 5].map(i => `<i style="background:var(--h${i})"></i>`).join('')} more ${metric !== 'items' ? '&nbsp; <i style="background:var(--warn);border-radius:50%"></i> has items' : ''}</div>
+    <div class="ovgrid">
+      <div id="ovYears">${years}</div>
+      <div class="side">
+        ${otd ? `<div class="card"><h3>On this day</h3><ol>${otd}</ol></div>` : ''}
+        ${recent ? `<div class="card"><h3>Recently added</h3><ol>${recent}</ol></div>` : ''}
+        ${trips ? `<div class="card"><h3>Trips</h3><ol>${trips}</ol></div>` : ''}
+      </div>
+    </div>`;
+  $('#ovYears', el).onclick = e => { const d = e.target.dataset?.d; if (d) go('#/day/' + d); };
+  $$('.metric button[data-m]', el).forEach(b => b.onclick = () => { S.metric = b.dataset.m; renderOverview(); });
+  $('#ovToday', el).onclick = () => go('#/day/' + todayStr());
+}
+
+// ---------------------------------------------------------------- day view
+let dMap, dLayer;
+function ensureDayMap() {
+  if (dMap) return;
+  dMap = L.map('dMap', {preferCanvas: true, zoomControl: true});
+  tiles().addTo(dMap);
+  dLayer = L.layerGroup().addTo(dMap);
+  dMap.setView([30, 0], 2);
+}
+const tiles = () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'});
+
+async function renderDay(date) {
+  S.day = date;
+  if (location.hash !== '#/day/' + date) history.replaceState(null, '', '#/day/' + date);
+  $('#dTitle').textContent = fmtDay(date);
+  $('#dPick').value = date;
+  const rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []};
+  if (S.day !== date) return;
+  const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary');
+  const diary = S.items.get('diary-' + date);
+  const ta = $('#dDiary'); ta.value = diary ? diary.text : ''; ta.dataset.day = date;
+  ta.style.height = 'auto'; ta.style.height = Math.max(70, ta.scrollHeight + 2) + 'px';
+
+  // stats
+  const s = S.summary[date];
+  $('#dStats').innerHTML = s ? [`<span>${fmtKm(s.km)}</span>`, `<span>${s.v} places</span>`,
+    ...Object.entries(s.modes).sort((a, b) => b[1] - a[1]).map(([m, v]) => `<span title="${esc(mode(m).l)}">${mode(m).i} ${fmtKm(v)}</span>`)].join('') : '';
+
+  // feed
+  const entries = [];
+  for (const v of rec.v) entries.push({t: v.s < date ? date + 'T00:00' : v.s, type: 'visit', v});
+  for (const a of rec.a) entries.push({t: a.s, type: 'act', a});
+  for (const it of items) entries.push({t: it.t, type: 'item', it});
+  entries.sort((x, y) => x.t < y.t ? -1 : x.t > y.t ? 1 : (x.type === 'item') - (y.type === 'item'));
+  // group consecutive photos
+  const grouped = [];
+  for (const e of entries) {
+    const last = grouped[grouped.length - 1];
+    if (e.type === 'item' && e.it.kind === 'photo' && last && last.type === 'photos') last.list.push(e.it);
+    else if (e.type === 'item' && e.it.kind === 'photo') grouped.push({t: e.t, type: 'photos', list: [e.it]});
+    else grouped.push(e);
+  }
+  const feed = $('#dFeed');
+  if (!grouped.length) feed.innerHTML = `<li class="empty">Nothing recorded on this day.</li>`;
+  else feed.innerHTML = grouped.map((e, idx) => {
+    if (e.type === 'visit') {
+      const v = e.v, p = S.places.get(v.pid);
+      const st = v.s < date ? '←' : hm(v.s), en = dayOf(v.e) > date ? '→' : hm(v.e);
+      return `<li data-pid="${esc(v.pid)}"><span class="tm">${st}</span><span class="ic">${PICON(p?.type)}</span><div class="bd"><b>${esc(placeName(v.pid))}</b>
+        <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) ? ' · ' + esc(placeSub(v.pid)) : ''}</div></div></li>`;
+    }
+    if (e.type === 'act') {
+      const a = e.a, M = mode(a.mode);
+      return `<li class="act" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(a.m)} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}</div></li>`;
+    }
+    if (e.type === 'photos') {
+      return `<li class="item" data-photos="${idx}"><span class="tm">${hm(e.t)}</span><span class="ic">📷</span><div class="bd"><span class="sub">${e.list.length} photo${e.list.length > 1 ? 's' : ''}</span>
+        <div class="strip">${e.list.map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy">`).join('')}</div></div></li>`;
+    }
+    const it = e.it, K = kind(it.kind);
+    return `<li class="item" data-id="${it.id}"><span class="tm">${it.allDay ? '' : hm(it.t)}</span><span class="ic">${K.i}</span><div class="bd"><b>${esc(it.title || it.fname || K.l)}</b>
+      <div class="sub">${esc(K.l)}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
+      ${it.text ? `<p>${esc(it.text.length > 280 ? it.text.slice(0, 280) + '…' : it.text)}</p>` : ''}</div></li>`;
+  }).join('');
+  for (const img of $$('img[data-thumb]', feed)) blobURL(img.dataset.thumb).then(u => { if (u) img.src = u; });
+
+  // map
+  ensureDayMap();
+  setTimeout(() => dMap.invalidateSize(), 0);
+  dLayer.clearLayers();
+  const bounds = [];
+  if (rec.p.length > 1) { const ll = rec.p.map(p => [p[0], p[1]]); L.polyline(ll, {color: '#999', weight: 2, opacity: .6}).addTo(dLayer); bounds.push(...ll); }
+  for (const a of rec.a) {
+    const m0 = +a.s.slice(11, 13)*60 + +a.s.slice(14, 16), m1 = dayOf(a.e) > date ? 1440 : +a.e.slice(11, 13)*60 + +a.e.slice(14, 16);
+    const pts = rec.p.filter(p => p[2] >= m0 && p[2] <= m1).map(p => [p[0], p[1]]);
+    const line = [a.a, ...pts, a.b].filter(Boolean);
+    if (line.length < 2) continue;
+    const M = mode(a.mode);
+    L.polyline(line, {color: M.c, weight: 4, opacity: .85, dashArray: a.mode === 'FLYING' || !pts.length ? '6 8' : null})
+      .bindTooltip(`${M.i} ${M.l} · ${fmtKm(a.m)} · ${hm(a.s)}`).addTo(dLayer);
+    bounds.push(...line);
+  }
+  const seen = new Set();
+  rec.v.forEach(v => {
+    const p = S.places.get(v.pid); if (!p || seen.has(v.pid)) return; seen.add(v.pid);
+    L.circleMarker(p.ll, {radius: 8, color: '#fff', weight: 2, fillColor: '#0f766e', fillOpacity: 1})
+      .bindTooltip(`${esc(placeName(v.pid))}<br><small>${hm(v.s)}–${hm(v.e)}</small>`).on('click', () => openPlace(v.pid)).addTo(dLayer);
+    bounds.push(p.ll);
+  });
+  for (const it of items) {
+    if (!it.ll) continue;
+    let icon;
+    if (it.kind === 'photo' && it.thumb) { const u = await blobURL(it.thumb); icon = L.divIcon({className: 'pmark', html: `<img src="${u}">`, iconSize: [38, 38]}); }
+    else icon = L.divIcon({className: 'imark', html: kind(it.kind).i, iconSize: [22, 22]});
+    L.marker(it.ll, {icon}).on('click', () => openItem(it.id)).addTo(dLayer);
+    bounds.push(it.ll);
+  }
+  if (bounds.length) dMap.fitBounds(L.latLngBounds(bounds).pad(0.1), {maxZoom: 15, animate: false});
+
+  if (S.settings.geoAuto) {
+    geo.onEach = p => { if (p && S.day === date && seen.has(p.id)) { /* refresh names */ $$('#dFeed li[data-pid]').forEach(li => { if (li.dataset.pid === p.id) { $('b', li).textContent = placeName(p.id); } }); } };
+    queueGeo([...seen]);
+  }
+}
+function wireDay() {
+  $('#dPrev').onclick = () => go('#/day/' + addDays(S.day, -1));
+  $('#dNext').onclick = () => go('#/day/' + addDays(S.day, 1));
+  $('#dPick').onchange = e => e.target.value && go('#/day/' + e.target.value);
+  document.addEventListener('keydown', e => {
+    if (!$('#v-day').classList.contains('on') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || !$('#modal').hidden) return;
+    if (e.key === 'ArrowLeft') $('#dPrev').click();
+    if (e.key === 'ArrowRight') $('#dNext').click();
+  });
+  let tm;
+  const ta = $('#dDiary');
+  ta.addEventListener('input', () => {
+    ta.style.height = 'auto'; ta.style.height = Math.max(70, ta.scrollHeight + 2) + 'px';
+    clearTimeout(tm);
+    const day = ta.dataset.day, text = ta.value;
+    tm = setTimeout(async () => {
+      const id = 'diary-' + day;
+      if (!text.trim()) { if (S.items.has(id)) await deleteItem(S.items.get(id)); return; }
+      const it = S.items.get(id) || {id, kind: 'diary', t: day + 'T00:00', allDay: true, title: 'Diary', tags: [], meta: {}, created: Date.now()};
+      it.text = text; await saveItem(it);
+    }, 600);
+  });
+  $('#dFeed').onclick = e => {
+    const img = e.target.closest('img[data-id]'); if (img) return openItem(img.dataset.id);
+    const li = e.target.closest('li'); if (!li) return;
+    if (li.dataset.id) openItem(li.dataset.id);
+    else if (li.dataset.pid) openPlace(li.dataset.pid);
+  };
+  $('#dAddNote').onclick = () => { const now = new Date(); editItem({id: uid(), kind: 'note', t: S.day + 'T' + (S.day === todayStr() ? `${pad(now.getHours())}:${pad(now.getMinutes())}` : '12:00'), title: '', text: '', tags: [], meta: {}, created: Date.now(), isNew: true}); };
+  $('#dAddLink').onclick = () => editItem({id: uid(), kind: 'link', t: S.day + 'T12:00', title: '', text: '', url: '', tags: [], meta: {}, created: Date.now(), isNew: true});
+  $('#dAddFiles').onclick = () => pickFiles(S.day);
+}
+
+// ---------------------------------------------------------------- modals
+function modal(html, onOpen) {
+  $('#mBody').innerHTML = html; $('#modal').hidden = false;
+  onOpen && onOpen($('#mBody'));
+}
+function closeModal() { $('#modal').hidden = true; $('#mBody').innerHTML = ''; }
+
+async function openItem(id) {
+  const it = S.items.get(id); if (!it) return;
+  const K = kind(it.kind);
+  const view = it.view ? await blobURL(it.view) : (it.kind === 'photo' && it.blob ? await blobURL(it.blob) : null);
+  const file = it.blob ? await blobURL(it.blob) : null;
+  const metaRows = Object.entries(it.meta || {}).filter(([, v]) => v).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+  modal(`
+    ${view ? `<img class="big" src="${view}" alt="">` : ''}
+    <div class="mute"><small>${K.i} ${esc(K.l)} · ${fmtDay(it.day)} ${it.allDay ? '' : hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}</small></div>
+    <h2>${esc(it.title || it.fname || K.l)}</h2>
+    ${it.url ? `<p><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a></p>` : ''}
+    ${it.text ? (it.kind === 'email' ? `<pre class="mail">${esc(it.text)}</pre>` : `<p style="white-space:pre-wrap">${esc(it.text)}</p>`) : ''}
+    ${it.tags?.length ? `<p>${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}</p>` : ''}
+    <dl class="meta">${metaRows}${it.fname ? `<dt>File</dt><dd>${esc(it.fname)}${it.size ? ' · ' + (it.size / 1e6).toFixed(1) + ' MB' : ''}${!it.blob && it.kind !== 'photo' ? ' (not stored)' : ''}</dd>` : ''}
+      ${it.ll ? `<dt>Location</dt><dd>${it.ll[0].toFixed(5)}, ${it.ll[1].toFixed(5)} <span class="mute">(${it.llSrc === 'timeline' ? 'from your timeline' : it.llSrc === 'manual' ? 'set by you' : 'from file'})</span></dd>` : ''}</dl>
+    <div class="btns">
+      <button class="primary" id="iEdit">Edit</button>
+      ${file ? `<a href="${file}" target="_blank" rel="noopener"><button>Open file</button></a><a href="${file}" download="${esc(it.fname || 'file')}"><button>Download</button></a>` : ''}
+      <button id="iDay">Go to day</button>
+    </div>`, b => {
+    $('#iEdit', b).onclick = () => editItem(it);
+    $('#iDay', b).onclick = () => { closeModal(); go('#/day/' + it.day); };
+    $$('[data-tag]', b).forEach(a => a.onclick = () => { closeModal(); S.searchQ = '#' + a.dataset.tag; });
+  });
+}
+
+function editItem(it) {
+  const kinds = Object.keys(KINDS).filter(k => k !== 'diary');
+  modal(`<h2>${it.isNew ? 'New ' + kind(it.kind).l.toLowerCase() : 'Edit'}</h2>
+    <div class="form">
+      <label>Type</label><input id="eKind" list="kindList" value="${esc(it.kind)}"><datalist id="kindList">${kinds.map(k => `<option value="${k}">`).join('')}</datalist>
+      <label>Time</label><input id="eT" type="datetime-local" value="${esc(it.t)}">
+      <label>Until</label><input id="eT2" type="datetime-local" value="${esc(it.t2 || '')}">
+      <label>Title</label><input id="eTitle" value="${esc(it.title || '')}">
+      <label>Text</label><textarea id="eText" rows="6">${esc(it.text || '')}</textarea>
+      <label>Link</label><input id="eUrl" type="url" value="${esc(it.url || '')}" placeholder="https://… (e.g. a Google Photos album)">
+      <label>Tags</label><input id="eTags" value="${esc((it.tags || []).join(', '))}" placeholder="comma, separated">
+      <label>Location</label><div><input id="eLL" value="${it.ll ? it.ll.join(', ') : ''}" placeholder="lat, lng" style="width:auto"> <button id="eLLt" type="button">From timeline</button></div>
+    </div>
+    <div class="btns"><button class="primary" id="eSave">Save</button><button id="eCancel">Cancel</button>${it.isNew ? '' : '<button class="danger" id="eDel">Delete</button>'}</div>`, b => {
+    $('#eTitle', b).focus();
+    $('#eLLt', b).onclick = async () => { const ll = await locationAt($('#eT', b).value); $('#eLL', b).value = ll ? ll.join(', ') : ''; if (!ll) toast('No timeline location at that time'); };
+    $('#eCancel', b).onclick = () => it.isNew ? closeModal() : openItem(it.id);
+    if (!it.isNew) $('#eDel', b).onclick = async () => { if (confirm('Delete this item? This cannot be undone.')) { await deleteItem(it); closeModal(); route(); } };
+    $('#eSave', b).onclick = async () => {
+      const t = $('#eT', b).value; if (!t) return toast('Time is required');
+      const ll = parseLL($('#eLL', b).value);
+      const llChanged = JSON.stringify(ll) !== JSON.stringify(it.ll || null);
+      Object.assign(it, {kind: $('#eKind', b).value.trim().toLowerCase() || 'note', t: t.slice(0, 16), t2: $('#eT2', b).value || null,
+        title: $('#eTitle', b).value.trim(), text: $('#eText', b).value, url: $('#eUrl', b).value.trim(),
+        tags: $('#eTags', b).value.split(',').map(s => s.trim().replace(/^#/, '')).filter(Boolean), ll});
+      if (llChanged) it.llSrc = ll ? 'manual' : null;
+      if (!it.ll) { const l2 = await locationAt(it.t); if (l2) { it.ll = l2; it.llSrc = 'timeline'; } }
+      delete it.isNew;
+      await saveItem(it); closeModal(); route();
+    };
+  });
+}
+
+async function openPlace(pid) {
+  const p = S.places.get(pid); if (!p) return;
+  const days = [...(p.days || [])].reverse();
+  modal(`<div class="mute"><small>${PICON(p.type)} ${esc(PTYPE[p.type] || 'Place')} · ${p.n || 0} visits</small></div>
+    <h2>${esc(placeName(pid))}</h2>
+    ${p.g?.display ? `<p class="mute"><small>${esc(p.g.display)}</small></p>` : ''}
+    <div class="form"><label>Your name</label><input id="plName" value="${esc(p.name || '')}" placeholder="${esc(p.g?.name || 'e.g. Grandma\'s house')}"></div>
+    <div class="btns"><button class="primary" id="plSave">Save name</button>${!p.g ? '<button id="plGeo">Look up address</button>' : ''}
+      <a href="https://www.google.com/maps/search/?api=1&query=${p.ll[0]},${p.ll[1]}${pid.startsWith('Ch') ? '&query_place_id=' + encodeURIComponent(pid) : ''}" target="_blank" rel="noopener"><button>Open in Google Maps</button></a></div>
+    <h3 style="margin-top:1em">Visits</h3>
+    <div class="chips">${days.slice(0, 300).map(d => `<a href="#/day/${d}"><button>${d}</button></a>`).join('')}${days.length > 300 ? `<span class="mute">+${days.length - 300} more</span>` : ''}</div>`, b => {
+    $('#plSave', b).onclick = async () => { p.name = $('#plName', b).value.trim() || undefined; await dbPut('places', p); closeModal(); route(); };
+    const g = $('#plGeo', b);
+    if (g) g.onclick = async () => { g.disabled = true; g.textContent = 'Looking up…'; try { await geocodeOne(p); await dbPut('places', p); openPlace(pid); } catch { toast('Lookup failed'); g.disabled = false; } };
+    $$('a[href^="#/day"]', b).forEach(a => a.addEventListener('click', closeModal));
+  });
+}
+
+// File picking + review
+function pickFiles(ctxDay) {
+  const inp = $('#fileIn'); inp.value = '';
+  inp.onchange = async () => {
+    const files = [...inp.files]; if (!files.length) return;
+    toast(`Reading ${files.length} file(s)…`, 0);
+    const cands = await analyzeFiles(files, ctxDay);
+    $('#toast').hidden = true;
+    if (cands.length) reviewImport(cands);
+  };
+  inp.click();
+}
+function reviewImport(cands) {
+  const kinds = Object.keys(KINDS).filter(k => k !== 'diary');
+  const show = cands.slice(0, 200);
+  const unsure = cands.filter(c => !c.sure).length;
+  modal(`<h2>Add ${cands.length} item${cands.length > 1 ? 's' : ''}</h2>
+    <p class="mute"><small>Check the times. ${unsure ? `<b>${unsure}</b> had no timestamp inside the file and got a guessed one (marked ⚠︎).` : 'All times were read from the files.'} Items without GPS get a location from your timeline at that time.</small></p>
+    <div class="rev-wrap"><table class="review"><thead><tr><th></th><th>Type</th><th>Time</th><th>Title</th></tr></thead><tbody>
+    ${show.map((c, i) => `<tr data-i="${i}"><td>${c.sure ? '' : '⚠︎'}</td>
+      <td><select data-f="kind">${[...new Set([...kinds, c.kind])].map(k => `<option ${k === c.kind ? 'selected' : ''} value="${esc(k)}">${esc(kind(k).l)}</option>`).join('')}</select></td>
+      <td><input type="datetime-local" data-f="t" value="${esc(c.t)}"></td>
+      <td><input data-f="title" value="${esc(c.title || '')}" placeholder="${esc(c.file?.name || '')}"></td></tr>`).join('')}
+    </tbody></table>${cands.length > show.length ? `<p class="mute">…and ${cands.length - show.length} more rows (imported as read).</p>` : ''}</div>
+    ${cands.some(c => c.kind === 'photo') ? `<label><input type="checkbox" id="rKeep"> Also store original photo files (uses much more space; otherwise a 1600px copy is kept)</label>` : ''}
+    <div class="btns"><button class="primary" id="rSave">Add to timeline</button><button id="rCancel">Cancel</button></div>
+    <progress id="rProg" value="0" max="1" hidden></progress>`, b => {
+    $('#rCancel', b).onclick = closeModal;
+    $('#rSave', b).onclick = async () => {
+      $$('tr[data-i]', b).forEach(tr => { const c = cands[+tr.dataset.i]; $$('[data-f]', tr).forEach(inp => { if (inp.value || inp.dataset.f === 'title') c[inp.dataset.f] = inp.value; }); });
+      $('#rSave', b).disabled = true; const pr = $('#rProg', b); pr.hidden = false;
+      await saveCandidates(cands, $('#rKeep', b)?.checked, (i, n) => { pr.value = i; pr.max = n; });
+      closeModal();
+      const days = [...new Set(cands.map(c => dayOf(c.t)))];
+      toast(`Added ${cands.length} item(s) across ${days.length} day(s)`);
+      if (days.length === 1) go('#/day/' + days[0]); else route();
+    };
+  });
+}
+
+// ---------------------------------------------------------------- places view
+let pMap, pLayer;
+function renderPlaces() {
+  if (!pMap) { pMap = L.map('pMap', {preferCanvas: true}); tiles().addTo(pMap); pLayer = L.layerGroup().addTo(pMap); }
+  setTimeout(() => pMap.invalidateSize(), 0);
+  const list = [...S.places.values()].filter(p => p.n).sort((a, b) => b.n - a.n);
+  pLayer.clearLayers();
+  const max = list[0]?.n || 1, b = [];
+  for (const p of list) {
+    L.circleMarker(p.ll, {radius: 3 + 12 * Math.sqrt(p.n / max), weight: 1, color: '#075e55', fillColor: '#14b8a6', fillOpacity: .55})
+      .bindTooltip(`${esc(placeName(p.id))} · ${p.n} visits`).on('click', () => openPlace(p.id)).addTo(pLayer);
+    b.push(p.ll);
+  }
+  if (b.length && !pMap._fitted) { pMap.fitBounds(L.latLngBounds(b).pad(0.05)); pMap._fitted = true; }
+  if (!b.length) pMap.setView([30, 0], 2);
+  const draw = () => {
+    const q = $('#pFilter').value.toLowerCase();
+    $('#pList').innerHTML = list.filter(p => !q || (placeName(p.id) + ' ' + placeSub(p.id) + ' ' + (p.g?.display || '')).toLowerCase().includes(q)).slice(0, 500)
+      .map(p => `<li data-pid="${esc(p.id)}"><span>${PICON(p.type)} ${esc(placeName(p.id))}<br><small class="mute">${esc(placeSub(p.id))}${p.days?.length ? ' · last ' + p.days[p.days.length - 1] : ''}</small></span><span class="mute">${p.n}</span></li>`).join('')
+      || '<li class="empty">No places yet</li>';
+  };
+  $('#pFilter').oninput = draw;
+  $('#pList').onclick = e => { const li = e.target.closest('li[data-pid]'); if (!li) return; const p = S.places.get(li.dataset.pid); pMap.setView(p.ll, 15); openPlace(p.id); };
+  draw();
+}
+
+// ---------------------------------------------------------------- search
+function renderSearch() {
+  const q = $('#sQ');
+  if (S.searchQ) { q.value = S.searchQ; S.searchQ = null; }
+  const kinds = [...new Set([...S.items.values()].map(i => i.kind))].sort();
+  S.sKind = S.sKind && kinds.includes(S.sKind) ? S.sKind : '';
+  $('#sKinds').innerHTML = `<button data-k="" class="${!S.sKind ? 'on' : ''}">All</button>` + kinds.map(k => `<button data-k="${esc(k)}" class="${S.sKind === k ? 'on' : ''}">${kind(k).i} ${esc(kind(k).l)}</button>`).join('');
+  $$('#sKinds button').forEach(b => b.onclick = () => { S.sKind = b.dataset.k; renderSearch(); });
+  const run = () => {
+    const s = q.value.trim().toLowerCase();
+    let res = [...S.items.values()].filter(i => !S.sKind || i.kind === S.sKind);
+    if (s.startsWith('#')) res = res.filter(i => (i.tags || []).some(t => t.toLowerCase() === s.slice(1)));
+    else if (s) res = res.filter(i => [i.title, i.text, i.fname, i.url, ...(i.tags || []), ...Object.values(i.meta || {})].join(' ').toLowerCase().includes(s));
+    else if (!S.sKind) res = [];
+    res.sort((a, b) => a.t < b.t ? 1 : -1);
+    const places = s && !s.startsWith('#') && !S.sKind ? [...S.places.values()].filter(p => (placeName(p.id) + ' ' + (p.g?.display || '')).toLowerCase().includes(s)).sort((a, b) => b.n - a.n).slice(0, 20) : [];
+    let html = places.map(p => `<li data-pid="${esc(p.id)}"><span class="tm"></span><span class="ic">${PICON(p.type)}</span><div class="bd"><b>${esc(placeName(p.id))}</b><div class="sub">${p.n} visits · ${esc(placeSub(p.id))}</div></div></li>`).join('');
+    let lastY = '';
+    for (const i of res.slice(0, 400)) {
+      const y = i.day.slice(0, 7);
+      if (y !== lastY) { html += `<li class="dayhdr">${toDate(i.day).toLocaleDateString(LANG, {month: 'long', year: 'numeric', timeZone: 'UTC'})}</li>`; lastY = y; }
+      html += `<li class="item" data-id="${i.id}"><span class="tm">${i.day.slice(8)}</span><span class="ic">${kind(i.kind).i}</span><div class="bd"><b>${esc(i.title || i.fname || kind(i.kind).l)}</b>${i.text ? `<div class="sub">${esc(i.text.slice(0, 160))}</div>` : ''}</div></li>`;
+    }
+    $('#sRes').innerHTML = html || (s || S.sKind ? '<li class="empty">No matches</li>' : '<li class="empty">Type to search everything you have added, plus place names. Use #tag for tags.</li>');
+  };
+  q.oninput = run;
+  $('#sRes').onclick = e => { const li = e.target.closest('li'); if (li?.dataset.id) openItem(li.dataset.id); else if (li?.dataset.pid) openPlace(li.dataset.pid); };
+  run();
+  if (matchMedia('(min-width:800px)').matches) q.focus();
+}
+
+// ---------------------------------------------------------------- data view
+async function renderData() {
+  const info = await dbGet('meta', 'timelineInfo');
+  const est = navigator.storage?.estimate ? await navigator.storage.estimate() : null;
+  const persisted = navigator.storage?.persisted ? await navigator.storage.persisted() : false;
+  const named = [...S.places.values()].filter(p => p.g).length;
+  $('#v-data').innerHTML = `<div class="datagrid">
+    <div class="card"><h3>Google Timeline</h3>
+      <p>${info ? `Imported ${new Date(info.at).toLocaleString(LANG)}: ${info.visits.toLocaleString(LANG)} visits, ${info.acts.toLocaleString(LANG)} trips, ${info.pts.toLocaleString(LANG)} GPS points.` : 'Not imported yet.'}</p>
+      <p class="mute"><small>Export on your phone: Settings → Location → Timeline → Export (Android), or Google Maps → Your Timeline → ⋯ → Location & privacy settings → Export (iPhone). Old Google Takeout files (Semantic Location History, Records.json) also work. Re-importing replaces the timeline but keeps your place names and items.</small></p>
+      <input type="file" id="tlIn" accept=".json,application/json" hidden>
+      <button class="primary" id="tlBtn">${info ? 'Re-import' : 'Import'} Timeline JSON</button>
+      <p id="tlProg" class="mute"></p></div>
+
+    <div class="card"><h3>Add photos, receipts, tickets, emails…</h3>
+      <p>Pick any files. Times are read from photo EXIF, email headers, calendar files, or dates in file names; you can check them before saving.</p>
+      <p class="mute"><small>Photos · videos · PDFs and documents (receipts, tickets) · .eml emails · .ics calendars · .csv/.json tables (needs a time/date column; title, text, lat, lng, type columns are used if present).</small></p>
+      <button class="primary" id="addBtn">Choose files…</button></div>
+
+    <div class="card"><h3>Place names</h3>
+      <p>Google's export has no place names. You can name places yourself (tap any visit), or look up addresses from OpenStreetMap.</p>
+      <p class="mute"><small>Looking up sends the coordinates of each place (not times) to nominatim.openstreetmap.org, one per second. ${named.toLocaleString(LANG)} of ${S.places.size.toLocaleString(LANG)} looked up.</small></p>
+      <label><input type="checkbox" id="geoAuto" ${S.settings.geoAuto ? 'checked' : ''}> Look up places automatically on days I open</label>
+      <div class="btns"><button id="geoAll">Look up all places (≈${Math.ceil((S.places.size - named) * 1.1 / 60)} min)</button><button id="geoStop" ${geo.busy ? '' : 'hidden'}>Stop</button></div>
+      <p id="geoProg" class="mute"></p></div>
+
+    <div class="card"><h3>Backup & move to another device</h3>
+      <p>Data lives only in this browser. Export a backup file to keep it safe, or to move it to your phone/computer and restore it there.</p>
+      <label><input type="checkbox" id="bkTl" checked> Include timeline data</label>
+      <label><input type="checkbox" id="bkFiles" checked> Include photos and files</label>
+      <div class="btns"><button class="primary" id="bkOut">Export backup</button><button id="bkInBtn">Restore backup…</button></div>
+      <input type="file" id="bkIn" accept=".json,.lifelog" hidden><p id="bkProg" class="mute"></p></div>
+
+    <div class="card"><h3>Storage</h3>
+      <p>${est ? `Using ${(est.usage / 1e6).toFixed(0)} MB of ${(est.quota / 1e9).toFixed(1)} GB available.` : ''} ${persisted ? '✓ Protected from automatic cleanup.' : ''}</p>
+      ${persisted ? '' : '<p class="mute"><small>Browsers may clear site data that is not used for a while. Ask for protection, and on iPhone add Lifelog to your Home Screen.</small></p><button id="persist">Protect my data</button>'}
+      <div class="btns"><button class="danger" id="wipe">Delete everything…</button></div></div>
+  </div>`;
+  const tlIn = $('#tlIn');
+  $('#tlBtn').onclick = () => tlIn.click();
+  tlIn.onchange = async () => {
+    const f = tlIn.files[0]; if (!f) return;
+    const pr = $('#tlProg'); $('#tlBtn').disabled = true;
+    try { await importTimelineText(await f.text(), m => pr.textContent = m); toast('Timeline imported'); setTimeout(() => go('#/overview'), 800); }
+    catch (e) { console.error(e); pr.textContent = 'Import failed: ' + e.message; $('#tlBtn').disabled = false; }
+  };
+  $('#addBtn').onclick = () => pickFiles(null);
+  $('#geoAuto').onchange = async e => { S.settings.geoAuto = e.target.checked; await dbPut('meta', S.settings, 'settings'); };
+  const gp = $('#geoProg');
+  geo.onEach = p => { gp.textContent = geo.busy ? `Looked up ${geo.done}… ${geo.q.length} left${p?.g ? ' · ' + p.g.name : ''}` : `Done (${[...S.places.values()].filter(x => x.g).length} named)`; $('#geoStop').hidden = !geo.busy; };
+  $('#geoAll').onclick = () => { geo.done = 0; queueGeo([...S.places.values()].sort((a, b) => b.n - a.n).map(p => p.id)); $('#geoStop').hidden = false; };
+  $('#geoStop').onclick = () => { geo.stop = true; geo.q = []; };
+  $('#bkOut').onclick = () => exportBackup($('#bkTl').checked, $('#bkFiles').checked, m => $('#bkProg').textContent = m);
+  $('#bkInBtn').onclick = () => $('#bkIn').click();
+  $('#bkIn').onchange = async e => { const f = e.target.files[0]; if (f) { try { await importBackup(f, m => $('#bkProg').textContent = m); toast('Backup restored'); } catch (er) { $('#bkProg').textContent = 'Restore failed: ' + er.message; } } };
+  const ps = $('#persist'); if (ps) ps.onclick = async () => { const ok = await navigator.storage.persist(); toast(ok ? 'Data protected' : 'The browser declined. On iPhone, add to Home Screen first.'); renderData(); };
+  $('#wipe').onclick = async () => {
+    if (!confirm('Delete ALL Lifelog data on this device: timeline, places, notes, photos and files? This cannot be undone.')) return;
+    for (const s of ['days', 'places', 'trips', 'items', 'blobs', 'meta']) await dbClear(s);
+    location.reload();
+  };
+}
+
+async function exportBackup(withTl, withFiles, onProg) {
+  onProg('Collecting…');
+  const parts = [`{"format":"lifelog-backup","v":1,"exported":${JSON.stringify(new Date().toISOString())}`];
+  const items = [...S.items.values()];
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify([...S.places.values()])}`, `,"settings":${JSON.stringify(S.settings)}`);
+  if (withTl) {
+    parts.push(`,"trips":${JSON.stringify(S.trips)}`, `,"summary":${JSON.stringify(S.summary)}`, `,"timelineInfo":${JSON.stringify(await dbGet('meta', 'timelineInfo') || null)}`);
+    parts.push(`,"days":${JSON.stringify(await dbAll('days'))}`);
+  }
+  if (withFiles) {
+    parts.push(`,"blobs":{`);
+    const ids = items.flatMap(i => [i.thumb, i.view, i.blob]).filter(Boolean);
+    let n = 0;
+    for (const id of ids) {
+      const b = await dbGet('blobs', id); if (!b) continue;
+      const du = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
+      parts.push(`${n ? ',' : ''}${JSON.stringify(id)}:${JSON.stringify(du)}`);
+      if (++n % 20 === 0) onProg(`Packing files ${n}/${ids.length}…`);
+    }
+    parts.push('}');
+  }
+  parts.push('}');
+  const blob = new Blob(parts, {type: 'application/json'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `lifelog-backup-${todayStr()}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  onProg(`Backup ready (${(blob.size / 1e6).toFixed(1)} MB).`);
+}
+async function importBackup(file, onProg) {
+  onProg('Reading backup…');
+  const d = JSON.parse(await file.text());
+  if (d.format !== 'lifelog-backup') throw new Error('Not a Lifelog backup file');
+  if (d.days) { onProg('Restoring timeline…'); await dbClear('days'); await dbClear('trips'); await dbPutMany('days', d.days); await dbPutMany('trips', d.trips || []); await dbPut('meta', d.summary || {}, 'summary'); if (d.timelineInfo) await dbPut('meta', d.timelineInfo, 'timelineInfo'); }
+  if (d.places) { // merge: keep names from either side
+    const merged = d.places.map(p => { const o = S.places.get(p.id); return o ? {...p, name: p.name || o.name, g: p.g || o.g} : p; });
+    await dbPutMany('places', merged);
+  }
+  if (d.blobs) {
+    const ent = Object.entries(d.blobs); let n = 0;
+    for (const [id, du] of ent) { await dbPut('blobs', await (await fetch(du)).blob(), id); if (++n % 20 === 0) onProg(`Restoring files ${n}/${ent.length}…`); }
+  }
+  if (d.items) await dbPutMany('items', d.items);
+  if (d.settings) await dbPut('meta', d.settings, 'settings');
+  await loadState();
+  onProg(`Restored ${d.items?.length || 0} items${d.days ? ' and ' + d.days.length + ' timeline days' : ''}.`);
+}
+
+// ---------------------------------------------------------------- boot
+async function loadState() {
+  S.summary = (await dbGet('meta', 'summary')) || {};
+  S.settings = {geoAuto: false, ...((await dbGet('meta', 'settings')) || {})};
+  S.places = new Map((await dbAll('places')).map(p => [p.id, p]));
+  S.items = new Map((await dbAll('items')).map(i => [i.id, i]));
+  S.trips = await dbAll('trips');
+  indexItems();
+}
+async function boot() {
+  await openDB();
+  await loadState();
+  wireDay();
+  $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.target.closest('.mclose')) closeModal(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
+  // drag & drop anywhere to add files
+  document.addEventListener('dragover', e => e.preventDefault());
+  document.addEventListener('drop', async e => {
+    e.preventDefault();
+    const files = [...e.dataTransfer.files]; if (!files.length) return;
+    if (files.length === 1 && /\.json$/i.test(files[0].name) && files[0].size > 1e6 && confirm('Import this as Google Timeline data?')) {
+      toast('Importing timeline…', 0); await importTimelineText(await files[0].text(), m => toast(m, 0)); toast('Timeline imported'); return go('#/overview');
+    }
+    const c = await analyzeFiles(files, $('#v-day').classList.contains('on') ? S.day : null); if (c.length) reviewImport(c);
+  });
+  window.addEventListener('hashchange', route);
+  route();
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+window.LL = {importTimelineURL, S};
+boot().catch(e => { console.error(e); document.body.insertAdjacentHTML('afterbegin', `<p style="padding:1em;color:#c0392b">Could not start: ${esc(e.message)}</p>`); });
