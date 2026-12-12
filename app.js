@@ -348,13 +348,54 @@ function lunchPlace(day, near) {
       const q = S.places.get(rootOf(id)); if (!q?.ll || isWorkPlace(q)) continue;
       if (c.pri === 3 && placeCat(q) !== 'grocery') continue;
       const d = hav(q.ll, near.ll); if (d > (c.pri === 3 ? 800 : 1500)) continue;
-      if (!best || d < best.d) best = {pid: q.id, d, pri: c.pri, amount: c.amount};
+      if (!best || d < best.d) best = {pid: q.id, d, pri: c.pri, amount: c.amount, title: c.title};
     }
     if (best) return best;
   }
   return null;
 }
 const resolvePid = v => resolveVisit(v).pid;
+// Your lunch habits, learned from weekday lunches Google did record: when they start, how long they
+// last, and how long after arriving you usually pay. Per place when there are enough of them.
+async function learnLunch() {
+  const all = {s: [], d: [], off: []}, by = {};
+  const paid = new Map();
+  for (const it of S.items.values()) if (it.kind === 'transaction' && !it.allDay && it.pid) { const k = it.day + rootOf(it.pid); if (!paid.has(k)) paid.set(k, it.t); }
+  for (const rec of await dbAll('days')) {
+    const wd = new Date(rec.date + 'T12:00Z').getUTCDay(); if (wd < 1 || wd > 5) continue;
+    for (const v of rec.v) {
+      if (visitPurpose(v) !== 'lunch') continue;
+      const r = resolveVisit(v), q = S.places.get(r.pid);
+      if (r.lunchAtWork || !q || !(FOOD.has(placeCat(q)) || placeCat(q) === 'grocery')) continue;
+      const s0 = minOfDay(v.s, rec.date), d = minOfDay(v.e, rec.date) - s0;
+      const b = by[r.pid] || (by[r.pid] = {s: [], d: []});
+      all.s.push(s0); all.d.push(d); b.s.push(s0); b.d.push(d);
+      const t = paid.get(rec.date + r.pid); if (t) { const o = minOfDay(t, rec.date) - s0; if (o >= -5 && o <= d) all.off.push(o); }
+    }
+  }
+  const med = a => a.length ? median(a) : null;
+  S.lunchHist = {n: all.s.length, s: med(all.s) ?? 690, d: med(all.d) ?? 30, off: med(all.off) ?? 5, by: {}};
+  for (const [pid, b] of Object.entries(by)) if (b.s.length >= 3) S.lunchHist.by[pid] = {s: median(b.s), d: median(b.d), n: b.s.length};
+  return S.lunchHist;
+}
+// A lunch Google missed: a weekday work stay with a lunch purchase near work that day and no lunch
+// visit. Returns the times to cut out of the work stay, from the payment time or your habits.
+function inferLunch(date, v, vis) {
+  if (v.purpose !== 'workday' || v.lunchAtWork || S.noLunch?.[date]) return null;
+  const w = S.places.get(v.pid); if (!isWorkPlace(w)) return null;
+  if (vis.some(x => x.purpose === 'lunch' || x.lunchAtWork || x.inferred)) return null;
+  const c = lunchPlace(date, w); if (!c || vis.some(x => x.pid === c.pid)) return null;
+  const H = S.lunchHist || {s: 690, d: 30, off: 5, by: {}}, h = H.by[c.pid] || H;
+  const dur = Math.round(Math.min(60, Math.max(15, h.d)));
+  const tx = (S.byDay.get(date) || []).find(i => i.kind === 'transaction' && !i.pid && i.title === c.title);
+  let s0 = Math.round(h.s), how = H.by[c.pid] ? `your usual lunch time there (${H.by[c.pid].n} lunches)` : `your usual lunch time${H.n ? ` (${H.n} lunches)` : ''}`;
+  if (tx && !tx.allDay) { const pm = minOfDay(tx.t, date); if (pm >= 600 && pm <= 870) { s0 = pm - Math.round(H.off); how = `you paid at ${hm(tx.t)}`; } }
+  s0 = Math.round(s0 / 5) * 5;
+  const m0 = minOfDay(v.s, date), m1 = minOfDay(v.e, date);
+  if (s0 < m0 + 30 || s0 + dur > m1 - 30) return null;          // has to fit inside the work stay
+  const t = m => `${date}T${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+  return {pid: c.pid, s: t(s0), e: t(s0 + dur), tx, how, paid: c};
+}
 // effective visit counts and days per place after merging (p.en, p.edays)
 function computeEff() {
   workNear.clear();
@@ -988,13 +1029,22 @@ async function renderDay(date) {
     }
     vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v], note: r.note, from: r.from, purpose: r.purpose, lunchAtWork: r.lunchAtWork});
   }
+  const lunchTx = new Map();
+  for (let i = 0; i < vis.length; i++) {
+    const v = vis[i], L1 = inferLunch(date, v, vis); if (!L1) continue;
+    const before = {...v, e: L1.s, d: undefined}, after = {...v, s: L1.e, d: undefined, note: null, from: null};
+    const lunch = {s: L1.s, e: L1.e, pid: L1.pid, raws: [], purpose: 'lunch', inferred: true,
+      note: `not in Google Timeline: you ${L1.paid.pri === 3 ? 'bought food' : 'paid'} at ${L1.paid.title}${L1.paid.amount ? ` (${Math.round(L1.paid.amount)} SEK)` : ''}; time from ${L1.how}`};
+    vis.splice(i, 1, before, lunch, after); i += 2;
+    if (L1.tx) lunchTx.set(L1.tx, lunch);
+  }
   S.dayVisits = vis;
   const entries = [];
   vis.forEach((v, vi) => entries.push({t: v.s < date ? date + 'T00:00' : v.s, type: 'visit', v, vi}));
   for (const a of rec.a) if (!hidden.has(a)) entries.push({t: a.s, type: 'act', a});
   const attached = new Set();
   for (const it of items) {
-    const v = visitFor(it, vis);
+    const v = lunchTx.get(it) || visitFor(it, vis);
     if (v) { (v.items ||= []).push(it); attached.add(it); }
   }
   for (const it of items) if (!attached.has(it)) entries.push({t: it.t, type: 'item', it});
@@ -1036,7 +1086,7 @@ async function renderDay(date) {
       const pc = !v.lunchAtWork && photoCheck(v, date);
       if (pc?.far) notes.push(`📷 your ${pc.n > 1 ? pc.n + ' photos put' : 'photo puts'} you ${fmtKm(pc.off)} away`);
       const title = v.lunchAtWork ? 'Lunch break <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : esc(placeName(v.pid));
-      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}"><span class="tm">${st}</span><span class="ic">${v.lunchAtWork ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
+      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}"${v.inferred ? ' class="inferred"' : ''}><span class="tm">${st}</span><span class="ic">${v.lunchAtWork ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
         ${v.items?.some(i => AUTO_ATTACH.has(i.kind)) ? `<div class="strip">${v.items.filter(i => AUTO_ATTACH.has(i.kind)).map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy" title="${hm(i.t)}">`).join('')}</div>` : ''}
         ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
@@ -1302,6 +1352,7 @@ function editItem(it) {
 
 async function openPlace(pid, ctx) {
   pid = rootOf(pid);
+  const inf = ctx?.inferred ? ctx : null; if (inf) ctx = null;
   const p = S.places.get(pid); if (!p) return;
   const days = [...(p.edays || p.days || [])].reverse();
   const auto = p.g?.cat || nameCat(p.name || p.g?.name) || null, autoSrc = p.g?.cat ? 'from map lookup' : 'guessed from the name';
@@ -1320,6 +1371,7 @@ async function openPlace(pid, ctx) {
       <a href="https://www.google.com/maps/search/?api=1&query=${p.ll[0]},${p.ll[1]}${pid.startsWith('Ch') ? '&query_place_id=' + encodeURIComponent(pid) : ''}" target="_blank" rel="noopener"><button>Open in Google Maps</button></a></div>
     ${p.llGoogle ? `<div class="warnbox"><small>📍 Moved by you from Google's location${p.gGoogle?.name ? ` (${esc(p.gGoogle.name)})` : ''}, ${fmtKm(hav(p.llGoogle, p.ll))} away, to where your phone was.</small> <button id="plUnmove">Undo move</button></div>`
       : S.phantomIds?.has(pid) ? `<div class="warnbox"><small>⚠️ Google's location for this place looks wrong: your phone was somewhere else on almost every visit.</small> <a href="#/cleanup"><button>Fix in Clean up</button></a></div>` : ''}
+    ${inf ? `<div class="warnbox"><small>🍽 Lunch added from a purchase, ${esc(inf.note)}.</small> <button id="plNoLunch">No lunch here that day</button></div>` : ''}
     ${ctx?.from ? `<div class="warnbox"><small>↻ Shown here because ${esc(ctx.note)}.</small> <button id="plNotAuto">No, I was at ${esc(placeName(ctx.from))}</button></div>`
       : ctx?.lunchAtWork ? `<div class="warnbox"><small>🍽 This short stay at lunch time is shown as a lunch break. If you know where you ate, pick it under “I wasn't here”.</small></div>` : ''}
     ${movedHere.length && !ctx?.from ? `<div class="warnbox"><small>This stay includes ${movedHere.length} visit${movedHere.length > 1 ? 's' : ''} that Google placed at ${[...new Set(movedHere.map(x => esc(placeName(x.pid) === placeName(pid) ? 'a nearby spot' : placeName(x.pid))))].join(', ')}.</small>
@@ -1352,6 +1404,7 @@ async function openPlace(pid, ctx) {
     $$('[data-unmerge]', b).forEach(btn => btn.onclick = async () => { await mergePlace(btn.dataset.unmerge, null); openPlace(pid, ctx); route(); });
     if ($('#plUnmove', b)) $('#plUnmove', b).onclick = async () => { await unmovePlace(p); await recomputeSummaries(p.edays); closeModal(); route(); toast('Moved back'); };
     if ($('#plNotAuto', b)) $('#plNotAuto', b).onclick = async () => { await reassignVisits(ctx.raws.filter(x => resolveVisit(x).from === ctx.from), ctx.from); closeModal(); toast(`Counted as ${placeName(ctx.from)}`); route(); };
+    if ($('#plNoLunch', b)) $('#plNoLunch', b).onclick = async () => { S.noLunch[dayOf(inf.s)] = 1; await dbPut('meta', S.noLunch, 'noLunch'); closeModal(); route(); };
     const uv = $('#plUndoVisit', b);
     if (uv) uv.onclick = async () => { await reassignVisits(ctx.raws, null); closeModal(); route(); };
   });
@@ -2168,6 +2221,7 @@ async function loadState() {
   S.shopFix = (await dbGet('meta', 'shopFix')) || {};
   S.wxDays = (await dbGet('meta', 'wxDays')) || {};
   S.pp = (await dbGet('meta', 'photoPts')) || {}; computePpSum();
+  S.noLunch = (await dbGet('meta', 'noLunch')) || {};
   computeEff();
   indexItems();
 }
@@ -2176,6 +2230,7 @@ async function boot() {
   await loadState();
   setTimeout(() => findPhantoms().catch(console.error), 2500);
   setTimeout(() => updateWeatherQuietly(), 6000);
+  setTimeout(() => learnLunch().then(() => { if ($('#v-day').classList.contains('on') && S.day) renderDay(S.day); }).catch(console.error), 3500);
   wireDay();
   $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.target.closest('.mclose')) closeModal(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
@@ -2196,5 +2251,5 @@ async function boot() {
   route();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.LL = {importTimelineURL, S, analyzeDrift, resolveVisit, importPhotoPoints, photoStays, photoCheck, resolvePid};
+window.LL = {importTimelineURL, S, analyzeDrift, resolveVisit, importPhotoPoints, photoStays, photoCheck, resolvePid, learnLunch, inferLunch, visitPurpose};
 boot().catch(e => { console.error(e); document.body.insertAdjacentHTML('afterbegin', `<p style="padding:1em;color:#c0392b">Could not start: ${esc(e.message)}</p>`); });

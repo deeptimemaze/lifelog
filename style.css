@@ -197,3 +197,6 @@ details.wasnt .scope label{display:block;margin:.2em 0}
 #dFeed li.pstay b{color:#7c3aed}
 .cal i.ph{background:#cdbcf0}
 label.btn{display:inline-block;cursor:pointer;padding:.45em .9em;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+
+#dFeed li.inferred .bd>b{font-style:italic}
+#dFeed li.inferred{border-left:2px dashed var(--mute);padding-left:4px}
