@@ -894,7 +894,7 @@ function route() {
   if (view === 'data') renderData();
   if (view === 'review') renderReview();
   if (view === 'cleanup') renderCleanup();
-  $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); if (view === 'month' && a.dataset.v === 'day') a.classList.add('on'); });
+  $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on');  });
   window.scrollTo(0, 0);
 }
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
@@ -2501,7 +2501,16 @@ async function boot() {
   });
   window.addEventListener('hashchange', route);
   route();
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    // an open page keeps running its old code: look for a new version when you come back to it, and say so
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then(reg => document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); })).catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!had) return;
+      const t = $('#toast'); t.innerHTML = 'A new version of Lifelog is ready. <button id="upd">Reload</button>'; t.hidden = false;
+      $('#upd').onclick = () => location.reload();
+    });
+  }
 }
 window.LL = {importTimelineURL, S, analyzeDrift, resolveVisit, importPhotoPoints, photoStays, photoCheck, resolvePid, learnLunch, inferLunch, visitPurpose};
 boot().catch(e => { console.error(e); document.body.insertAdjacentHTML('afterbegin', `<p style="padding:1em;color:#c0392b">Could not start: ${esc(e.message)}</p>`); });
