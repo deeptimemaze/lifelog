@@ -779,11 +779,19 @@ async function openItem(id) {
       <button class="primary" id="iEdit">Edit</button>
       ${file ? `<a href="${file}" target="_blank" rel="noopener"><button>Open file</button></a><a href="${file}" download="${esc(it.fname || 'file')}"><button>Download</button></a>` : ''}
       <button id="iDay">Go to day</button>
+      <button class="danger" id="iDel" style="margin-left:auto">Delete</button>
     </div>`, b => {
     $('#iEdit', b).onclick = () => editItem(it);
     $('#iDay', b).onclick = () => { closeModal(); go('#/day/' + it.day); };
+    $('#iDel', b).onclick = () => confirmDelete(it);
     $$('[data-tag]', b).forEach(a => a.onclick = () => { closeModal(); S.searchQ = '#' + a.dataset.tag; });
   });
+}
+
+async function confirmDelete(it) {
+  const name = it.title || it.fname || kind(it.kind).l;
+  if (!confirm(`Delete "${name}"${it.blob || it.view ? ' and its stored file' : ''} from Lifelog? This cannot be undone.`)) return;
+  await deleteItem(it); closeModal(); toast('Deleted "' + name + '"'); route();
 }
 
 function editItem(it) {
@@ -803,7 +811,7 @@ function editItem(it) {
     $('#eTitle', b).focus();
     $('#eLLt', b).onclick = async () => { const ll = await locationAt($('#eT', b).value); $('#eLL', b).value = ll ? ll.join(', ') : ''; if (!ll) toast('No timeline location at that time'); };
     $('#eCancel', b).onclick = () => it.isNew ? closeModal() : openItem(it.id);
-    if (!it.isNew) $('#eDel', b).onclick = async () => { if (confirm('Delete this item? This cannot be undone.')) { await deleteItem(it); closeModal(); route(); } };
+    if (!it.isNew) $('#eDel', b).onclick = () => confirmDelete(it);
     $('#eSave', b).onclick = async () => {
       const t = $('#eT', b).value; if (!t) return toast('Time is required');
       const ll = parseLL($('#eLL', b).value);
