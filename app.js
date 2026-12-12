@@ -833,7 +833,15 @@ function dayValue(d, metric) {
   if (metric === 'places') return s ? s.v : 0;
   if (metric === 'items') return it ? it.length : 0;
   if (metric === 'drift') return S.drift?.get(d)?.fake || 0;
+  if (metric === 'rain') return S.wxDays?.[d]?.d?.[2] || 0;
+  if (metric === 'snow') return S.wxDays?.[d]?.d?.[3] || 0;
   return 0;
+}
+function wxYear(y, metric) {
+  const ds = Object.entries(S.wxDays || {}).filter(([d]) => d.startsWith(y + '-'));
+  if (!ds.length) return '';
+  if (metric === 'rain') return `${ds.filter(([, w]) => w.d[2] >= 1).length} rainy days · ${Math.round(ds.reduce((t, [, w]) => t + (w.d[2] || 0), 0))} mm where you were`;
+  return `${ds.filter(([, w]) => w.d[3] >= 0.5).length} snowy days · ${Math.round(ds.reduce((t, [, w]) => t + (w.d[3] || 0), 0))} cm`;
 }
 function driftCard() {
   const worst = [...S.drift.entries()].sort((a, b) => b[1].fake - a[1].fake).slice(0, 15);
@@ -875,9 +883,11 @@ async function renderOverview() {
       const v = dayValue(ds, metric);
       const tip = `${fmtDay(ds, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'})}${s ? ' · ' + fmtKm(s.km) + ' · ' + s.v + ' places' : ''}${it ? ' · ' + it.length + ' items' : ''}${metric === 'drift' && dr ? ` · GPS drift: ${fmtKm(dr.fake)} of fake movement (${dr.n} points, up to ${fmtKm(dr.maxErr)} off)` : ''}`;
       const own = it && it.some(x => x.kind !== 'transaction');
-      cells += `<i data-d="${ds}" class="l${level(v)}${own && metric !== 'items' ? ' it' : ''}${ds === today ? ' today' : ''}" title="${esc(tip)}"></i>`;
+      const wd = S.wxDays?.[ds]?.d, tcls = metric === 'temp' ? (wd ? 't' + [-10, -5, 0, 5, 10, 15, 20, 25].filter(x => (wd[0] + wd[1]) / 2 > x).length : '') : null;
+      const wtip = wd ? ` · ${wxIcon(wd[5])} ${Math.round(wd[0])}°/${Math.round(wd[1])}°${wd[2] >= 0.1 ? ` · ${wd[2].toFixed(1)} mm` : ''}${wd[3] >= 0.1 ? ` · ${wd[3].toFixed(1)} cm snow` : ''}` : '';
+      cells += `<i data-d="${ds}" title="${esc(tip + wtip)}" class="${tcls ?? 'l' + level(v)}${own && !['items', 'temp', 'rain', 'snow'].includes(metric) ? ' it' : ''}${ds === today ? ' today' : ''}"></i>`;
     }
-    years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${metric === 'drift' ? (ydays ? `${ydrift} of ${ydays} days with drift` : '') : ydays ? ydays + ' days · ' + fmtKm(ykm) : ''}</small></span></div>
+    years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${metric === 'rain' || metric === 'snow' ? wxYear(y, metric) : metric === 'drift' ? (ydays ? `${ydrift} of ${ydays} days with drift` : '') : ydays ? ydays + ' days · ' + fmtKm(ykm) : ''}</small></span></div>
       <div class="months">${months}</div><div class="cal">${cells}</div></div>`;
   }
 
@@ -906,11 +916,12 @@ async function renderOverview() {
       <div><b>${nItems.toLocaleString(LANG)}</b><span class="mute">items</span></div>
       <div><b>${nDiary.toLocaleString(LANG)}</b><span class="mute">diary days</span></div>
     </div>
-    <div class="metric">${[['km', 'Distance'], ['places', 'Places visited'], ['items', 'My items'], ['drift', 'GPS drift']].map(([k, l]) => `<button data-m="${k}" class="${k === metric ? 'on' : ''}">${l}</button>`).join('')}
+    <div class="metric">${[['km', 'Distance'], ['places', 'Places visited'], ['items', 'My items'], ['drift', 'GPS drift'], ...(Object.keys(S.wxDays || {}).length ? [['temp', 'Temperature'], ['rain', 'Rain'], ['snow', 'Snow']] : [])].map(([k, l]) => `<button data-m="${k}" class="${k === metric ? 'on' : ''}">${l}</button>`).join('')}
       <button id="ovToday">Today →</button></div>
-    <div class="legend ${metric === 'drift' ? 'drift' : ''}">${metric === 'drift' ? 'no drift' : 'less'} <span class="cal" style="display:inline-flex;gap:3px"><i class="e" style="background:var(--h0)"></i>${[1, 2, 3, 4, 5].map(i => `<i class="l${i}"></i>`).join('')}</span> ${metric === 'drift' ? 'lots of drift' : 'more'} ${metric !== 'items' ? '&nbsp; <i style="background:var(--warn);border-radius:50%"></i> has items' : ''}</div>
+    ${metric === 'temp' ? `<div class="legend temp">−10° <span class="cal" style="display:inline-flex;gap:3px">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => `<i class="t${i}"></i>`).join('')}</span> 25°+ <small>&nbsp;average of the day's high and low</small></div>` : `
+    <div class="legend ${['drift', 'rain', 'snow'].includes(metric) ? metric : ''}">${metric === 'drift' ? 'no drift' : metric === 'rain' ? 'dry' : metric === 'snow' ? 'no snow' : 'less'} <span class="cal" style="display:inline-flex;gap:3px"><i class="e" style="background:var(--h0)"></i>${[1, 2, 3, 4, 5].map(i => `<i class="l${i}"></i>`).join('')}</span> ${metric === 'drift' ? 'lots of drift' : 'more'} ${!['items', 'temp', 'rain', 'snow'].includes(metric) ? '&nbsp; <i style="background:var(--warn);border-radius:50%"></i> has items' : ''}</div>`}
     <div class="ovgrid">
-      <div id="ovYears" class="${metric === 'drift' ? 'drift' : ''}">${years}</div>
+      <div id="ovYears" class="${['drift', 'temp', 'rain', 'snow'].includes(metric) ? metric : ''}">${years}</div>
       <div class="side">
         ${metric === 'drift' ? driftCard() : ''}
         ${totDays ? `<div class="card"><h3>Transport check</h3><p class="mute" style="margin:.2em 0 .6em"><small>Find trips where Google probably got the transport mode wrong, like a flight inside a city or walking at car speed.</small></p><a href="#/review"><button>Review transport modes →</button></a></div>` : ''}
@@ -957,6 +968,7 @@ async function renderDay(date) {
   if (drift.n) $('#dStats').insertAdjacentHTML('beforeend', `<span class="driftchip" title="${drift.n} GPS points jumped away from your real position, up to ${fmtKm(drift.maxErr)} off">⚡ GPS drift: ${fmtKm(drift.fake)} of fake movement</span>
     <label class="rawtoggle"><input type="checkbox" id="dRaw" ${S.showRaw ? 'checked' : ''}> raw GPS</label>`);
   if ($('#dRaw')) $('#dRaw').onchange = e => { S.showRaw = e.target.checked; renderDay(date); };
+  renderDayWeather(date, rec);
 
   // visits resolved to their real place; back-to-back stays at the same place merged,
   // dropping the short (drift) trips between them
@@ -1078,6 +1090,36 @@ async function renderDay(date) {
     geo.onEach = p => { if (p && S.day === date && seen.has(p.id)) { /* refresh names */ $$('#dFeed li[data-pid]').forEach(li => { if (li.dataset.pid === p.id) { $('b', li).textContent = placeName(p.id); } }); } };
     queueGeo([...seen]);
   }
+}
+async function renderDayWeather(date, rec) {
+  const el = $('#dWx'); el.innerHTML = '';
+  const w = S.wxDays?.[date], mins = [...dayCellMinutes(rec)].sort((a, b) => b[1] - a[1]);
+  const main = w?.c?.[0] || mins[0]?.[0]; if (!main) return;
+  const area = (() => { const v = [...rec.v].sort((a, b) => (minOfDay(b.e, date) - minOfDay(b.s, date)) - (minOfDay(a.e, date) - minOfDay(a.s, date)))[0]; const p = v && S.places.get(resolvePid(v)); return p?.g?.city || ''; })();
+  let chip = '';
+  if (w?.d) {
+    const [tx, tn, pr, sn, wi, co, su, sr, ss] = w.d;
+    chip = `<span class="wxchip" title="${esc(wxLabel(co))}${area ? ' · weather for the area around ' + esc(area) : ''} · ${Math.round((su || 0) / 360) / 10} h of sunshine">${wxIcon(co)} ${Math.round(tx)}° / ${Math.round(tn)}°${pr >= 0.1 ? ` · 💧 ${pr.toFixed(pr < 10 ? 1 : 0)} mm` : ''}${sn >= 0.1 ? ` · ❄ ${sn.toFixed(1)} cm` : ''} · 💨 ${Math.round(wi)} m/s${sr ? ` · 🌅 ${sr}–${ss}` : ''}</span>`;
+  } else {
+    const st = sunLocal(date, cellLL(main));
+    if (st) chip = `<span class="wxchip" title="Sunrise and sunset, worked out on this device">🌅 ${st[0]}–${st[1]}</span>`;
+  }
+  if (chip) $('#dStats').insertAdjacentHTML('afterbegin', chip);
+  if (!w) return;
+  // hourly strip: each hour uses the square you were in at that time
+  const cellAt = [];
+  for (let h = 0, cur = main; h < 24; h++) {
+    const m = h * 60 + 30, v = rec.v.find(v => minOfDay(v.s, date) <= m && m < minOfDay(v.e, date));
+    const p = v && S.places.get(resolvePid(v)); if (p?.ll) cur = cellOf(p.ll); cellAt[h] = cur;
+  }
+  const docs = {};
+  for (const c of new Set(cellAt)) docs[c] = await dbGet('meta', `wx:${c}:${date.slice(0, 4)}`);
+  if (S.day !== date) return;
+  const hrs = cellAt.map((c, h) => { const a = docs[c]?.h?.[date] || docs[main]?.h?.[date]; return a && a[0][h] != null ? {t: a[0][h], p: a[1][h] || 0, c: a[2][h], moved: h && c !== cellAt[h - 1]} : null; });
+  if (!hrs.some(Boolean)) return;
+  el.innerHTML = `<div class="wxrow">${hrs.map((x, h) => x ? `<div class="wxh${x.moved ? ' moved' : ''}" title="${pad(h)}:00 · ${x.t.toFixed(1)}° · ${x.p.toFixed(1)} mm · ${esc(wxLabel(x.c))}${x.moved ? ' · you moved to another area' : ''}" style="--tc:${tempColor(x.t)}">
+      <span class="wi">${h % 3 === 0 ? wxIcon(x.c) : ''}</span><span class="wt">${h % 3 === 0 ? Math.round(x.t) + '°' : ''}</span>
+      <span class="wb"><i style="height:${Math.min(100, x.p / 3 * 100)}%"></i></span><span class="wl">${h % 6 === 0 ? pad(h) : ''}</span></div>` : '<div class="wxh"></div>').join('')}</div>`;
 }
 function wireDay() {
   $('#dPrev').onclick = () => go('#/day/' + addDays(S.day, -1));
@@ -1545,6 +1587,118 @@ async function ensureDrift() {
 
 // ---------------------------------------------------------------- place clean-up
 // Rarely visited places right next to a frequently visited one are probably drift.
+// ---------------------------------------------------------------- weather (Open-Meteo, opt-in)
+const WX = {0: ['☀️', 'Clear'], 1: ['🌤', 'Mostly clear'], 2: ['⛅', 'Partly cloudy'], 3: ['☁️', 'Overcast'], 45: ['🌫', 'Fog'], 48: ['🌫', 'Freezing fog'],
+  51: ['🌦', 'Light drizzle'], 53: ['🌦', 'Drizzle'], 55: ['🌦', 'Heavy drizzle'], 56: ['🌧', 'Freezing drizzle'], 57: ['🌧', 'Freezing drizzle'],
+  61: ['🌧', 'Light rain'], 63: ['🌧', 'Rain'], 65: ['🌧', 'Heavy rain'], 66: ['🌧', 'Freezing rain'], 67: ['🌧', 'Freezing rain'],
+  71: ['🌨', 'Light snow'], 73: ['🌨', 'Snow'], 75: ['❄️', 'Heavy snow'], 77: ['🌨', 'Snow grains'], 80: ['🌦', 'Showers'], 81: ['🌧', 'Showers'],
+  82: ['⛈', 'Heavy showers'], 85: ['🌨', 'Snow showers'], 86: ['❄️', 'Heavy snow showers'], 95: ['⛈', 'Thunderstorm'], 96: ['⛈', 'Thunderstorm with hail'], 99: ['⛈', 'Thunderstorm with hail']};
+const wxIcon = c => (WX[c] || ['·'])[0], wxLabel = c => (WX[c] || [, ''])[1];
+// locations are rounded to 0.2° squares (about 20 × 10 km here) before anything is sent
+const CELL = 0.2;
+const cellOf = ll => `${(Math.round(ll[0] / CELL) * CELL).toFixed(1)},${(Math.round(ll[1] / CELL) * CELL).toFixed(1)}`;
+const cellLL = c => c.split(',').map(Number);
+function dayCellMinutes(rec) {      // minutes spent in each square that day
+  const m = new Map();
+  for (const v of rec.v) {
+    const p = S.places.get(resolvePid(v)); if (!p?.ll) continue;
+    const min = minOfDay(v.e, rec.date) - minOfDay(v.s, rec.date); if (min <= 0) continue;
+    const c = cellOf(p.ll); m.set(c, (m.get(c) || 0) + min);
+  }
+  return m;
+}
+async function planWeather() {
+  const last = addDays(todayStr(), -6), need = new Map(), dayCells = {};
+  for (const rec of await dbAll('days')) {
+    if (rec.date > last) continue;
+    const arr = [...dayCellMinutes(rec)].sort((a, b) => b[1] - a[1]); if (!arr.length) continue;
+    dayCells[rec.date] = arr.filter(([, min], i) => i === 0 || min >= 60).map(([c]) => c);
+    for (const c of dayCells[rec.date]) { if (!need.has(c)) need.set(c, new Set()); need.get(c).add(rec.date); }
+  }
+  const reqs = [];
+  for (const [cell, set] of need) {
+    const byYear = new Map();
+    for (const d of set) { const y = d.slice(0, 4); if (!byYear.has(y)) byYear.set(y, []); byYear.get(y).push(d); }
+    for (const [y, ds] of byYear) {
+      const doc = await dbGet('meta', `wx:${cell}:${y}`);
+      const miss = ds.filter(d => !doc?.d?.[d]).sort(); if (!miss.length) continue;
+      if (set.size > 60) { reqs.push({cell, s: y + '-01-01', e: (y + '-12-31') < last ? y + '-12-31' : last}); continue; }   // whole year: hides which days
+      let run = null;
+      for (const d of miss) {
+        if (run && minsBetween(run.e + 'T00:00', d + 'T00:00') <= 3 * 1440) run.e = d;
+        else { run = {cell, s: d, e: d}; reqs.push(run); }
+      }
+    }
+  }
+  return {reqs, dayCells, cells: need.size};
+}
+async function fetchWeather(plan, onProg) {
+  const {reqs} = plan;
+  for (let i = 0; i < reqs.length; i++) {
+    const r = reqs[i], [lat, lng] = r.cell.split(',');
+    const u = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lng}&start_date=${r.s}&end_date=${r.e}` +
+      '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,snowfall_sum,wind_speed_10m_max,sunshine_duration,sunrise,sunset' +
+      '&hourly=temperature_2m,precipitation,weather_code&timezone=auto&wind_speed_unit=ms';
+    let res = await fetch(u);
+    for (let tries = 0; res.status === 429 && tries < 8; tries++) { onProg(`Open-Meteo's free service needs a short break (${i} of ${reqs.length} done), continuing in a minute…`); await sleep(65000); res = await fetch(u); }
+    if (!res.ok) throw new Error('Open-Meteo answered ' + res.status);
+    const j = await res.json(), docs = new Map();
+    const doc = async y => { if (!docs.has(y)) docs.set(y, (await dbGet('meta', `wx:${r.cell}:${y}`)) || {d: {}, h: {}}); return docs.get(y); };
+    const Dy = j.daily;
+    for (let k = 0; k < Dy.time.length; k++) {
+      if (Dy.temperature_2m_max[k] == null) continue;
+      (await doc(Dy.time[k].slice(0, 4))).d[Dy.time[k]] = [Dy.temperature_2m_max[k], Dy.temperature_2m_min[k], Dy.precipitation_sum[k], Dy.snowfall_sum[k],
+        Dy.wind_speed_10m_max[k], Dy.weather_code[k], Dy.sunshine_duration[k], (Dy.sunrise[k] || '').slice(11, 16), (Dy.sunset[k] || '').slice(11, 16)];
+    }
+    const H = j.hourly;
+    for (let k = 0; k < H.time.length; k++) {
+      if (H.temperature_2m[k] == null) continue;
+      const date = H.time[k].slice(0, 10), hh = +H.time[k].slice(11, 13), dc = await doc(date.slice(0, 4));
+      const a = dc.h[date] || (dc.h[date] = [[], [], []]);
+      a[0][hh] = H.temperature_2m[k]; a[1][hh] = H.precipitation[k]; a[2][hh] = H.weather_code[k];
+    }
+    for (const [y, dc] of docs) await dbPut('meta', dc, `wx:${r.cell}:${y}`);
+    onProg(`Fetched ${i + 1} of ${reqs.length}…`);
+    // Open-Meteo counts long requests as several calls (about 1.2 per 2 weeks here); stay well under 600 a minute
+    const days = minsBetween(r.s + 'T00:00', r.e + 'T00:00') / 1440 + 1;
+    await sleep(Math.max(350, 1.2 * Math.max(1, days / 14) * 160));
+  }
+  await buildWxDays(plan.dayCells);
+}
+async function buildWxDays(dayCells) {
+  const out = {}, cache = new Map();
+  const get = async (c, y) => { const k = c + ':' + y; if (!cache.has(k)) cache.set(k, await dbGet('meta', 'wx:' + k)); return cache.get(k); };
+  for (const [date, cells] of Object.entries(dayCells)) {
+    const row = (await get(cells[0], date.slice(0, 4)))?.d?.[date];
+    if (row) out[date] = {c: cells, d: row};
+  }
+  S.wxDays = out; await dbPut('meta', out, 'wxDays');
+}
+async function updateWeatherQuietly() {
+  if (!S.settings.wx || S.wxBusy) return;
+  S.wxBusy = true;
+  try { const plan = await planWeather(); if (plan.reqs.length && plan.reqs.length <= 30) await fetchWeather(plan, () => {}); }
+  catch (e) { console.warn('weather update', e); } finally { S.wxBusy = false; }
+}
+// sunrise/sunset on the device (NOAA formula) for days without fetched weather
+function sunTimes(date, lat, lng) {
+  const rad = Math.PI / 180, d = new Date(date + 'T12:00:00Z'), n = Math.floor((d - Date.UTC(2000, 0, 1, 12)) / 864e5);
+  const Js = n - lng / 360, M = (357.5291 + 0.98560028 * Js) % 360, C = 1.9148 * Math.sin(M * rad) + 0.02 * Math.sin(2 * M * rad) + 0.0003 * Math.sin(3 * M * rad);
+  const lam = (M + C + 180 + 102.9372) % 360, Jt = Js + 0.0053 * Math.sin(M * rad) - 0.0069 * Math.sin(2 * lam * rad);
+  const dec = Math.asin(Math.sin(lam * rad) * Math.sin(23.44 * rad));
+  const cosw = (Math.sin(-0.833 * rad) - Math.sin(lat * rad) * Math.sin(dec)) / (Math.cos(lat * rad) * Math.cos(dec));
+  if (cosw < -1 || cosw > 1) return null;      // midnight sun or polar night
+  const w = Math.acos(cosw) / rad / 360, noon = Date.UTC(2000, 0, 1, 12) + Jt * 864e5;
+  return [noon - w * 864e5, noon + w * 864e5];
+}
+function sunLocal(date, ll) {
+  const off = -new Date(date + 'T12:00').getTimezoneOffset();          // this device's time zone that day
+  if (Math.abs(ll[1] - off / 4) > 25) return null;                        // too far away to trust the device's zone
+  const t = sunTimes(date, ll[0], ll[1]); if (!t) return null;
+  return t.map(ms => new Date(ms + off * 6e4).toISOString().slice(11, 16));
+}
+const tempColor = t => t <= -10 ? '#2c4f8f' : t <= -5 ? '#3f74c0' : t <= 0 ? '#7fa9df' : t <= 5 ? '#c5d9ee' : t <= 10 ? '#f3e3b5' : t <= 15 ? '#f2c27b' : t <= 20 ? '#ec9550' : t <= 25 ? '#e0662f' : '#c43c22';
+
 // ---- Places at the wrong spot: Google's coordinates for a place id can be wrong (a business
 // moved, closed, or its id now points elsewhere). Found by comparing with your phone's own GPS.
 const median = a => { const b = [...a].sort((x, y) => x - y); return b[b.length >> 1]; };
@@ -1767,6 +1921,13 @@ async function renderData() {
       <div class="btns"><button id="geoAll">Look up all places (≈${Math.ceil((S.places.size - named) * 1.1 / 60)} min)</button><button id="geoStop" ${geo.busy ? '' : 'hidden'}>Stop</button></div>
       <p id="geoProg" class="mute"></p></div>
 
+    <div class="card"><h3>Weather</h3>
+      <p>Show each day's weather: high and low, rain, snow, wind, sunshine, sunrise and sunset, plus an hourly strip on the day page. Historical data from Open-Meteo.</p>
+      <p class="mute"><small>Fetching sends rounded locations (squares of about 20 × 10 km, never exact places) and date ranges to archive-api.open-meteo.com. Areas where you spend a lot of time are fetched a whole year at a time, so the requests don't show which days you were there; places you visited briefly, such as trips, are fetched for those days. Nothing else is sent. ${Object.keys(S.wxDays || {}).length.toLocaleString(LANG)} days have weather. Weather is not part of backups: fetch it again on each device.</small></p>
+      <label><input type="checkbox" id="wxAuto" ${S.settings.wx ? 'checked' : ''}> Keep weather up to date when I open Lifelog</label>
+      <div class="btns"><button id="wxGo">${Object.keys(S.wxDays || {}).length ? 'Fetch missing weather…' : 'Fetch weather…'}</button></div>
+      <p id="wxProg" class="mute"></p></div>
+
     <div class="card"><h3>Backup & move to another device</h3>
       <p>Data lives only in this browser. Export a backup file to keep it safe, or to move it to your phone/computer and restore it there.</p>
       <label><input type="checkbox" id="bkTl" checked> Include timeline data</label>
@@ -1793,6 +1954,19 @@ async function renderData() {
   geo.onEach = p => { gp.textContent = geo.busy ? `Looked up ${geo.done}… ${geo.q.length} left${p?.g ? ' · ' + p.g.name : ''}` : `Done (${[...S.places.values()].filter(x => x.g).length} named)`; $('#geoStop').hidden = !geo.busy; };
   $('#geoAll').onclick = () => { geo.done = 0; queueGeo([...S.places.values()].sort((a, b) => b.n - a.n).map(p => p.id)); $('#geoStop').hidden = false; };
   $('#geoStop').onclick = () => { geo.stop = true; geo.q = []; };
+  $('#wxAuto').onchange = async e => { S.settings.wx = e.target.checked; await dbPut('meta', S.settings, 'settings'); };
+  $('#wxGo').onclick = async () => {
+    const pr = $('#wxProg'), btn = $('#wxGo'); btn.disabled = true; pr.textContent = 'Working out which areas and dates are needed…';
+    try {
+      const plan = await planWeather();
+      if (!plan.reqs.length) { await buildWxDays(plan.dayCells); pr.textContent = `All ${Object.keys(S.wxDays).length.toLocaleString(LANG)} days have weather.`; btn.disabled = false; return; }
+      if (!confirm(`Fetch weather for ${plan.cells} area${plan.cells > 1 ? 's' : ''} in ${plan.reqs.length} request${plan.reqs.length > 1 ? 's' : ''} to Open-Meteo?`)) { pr.textContent = ''; btn.disabled = false; return; }
+      S.wxBusy = true;
+      await fetchWeather(plan, m => pr.textContent = m);
+      pr.textContent = `Done: ${Object.keys(S.wxDays).length.toLocaleString(LANG)} days have weather.`;
+    } catch (e) { console.error(e); pr.textContent = 'Stopped: ' + e.message + '. Press again to continue where it left off.'; }
+    S.wxBusy = false; btn.disabled = false;
+  };
   $('#bkOut').onclick = () => exportBackup($('#bkTl').checked, $('#bkFiles').checked, m => $('#bkProg').textContent = m);
   $('#bkInBtn').onclick = () => $('#bkIn').click();
   $('#bkIn').onchange = async e => { const f = e.target.files[0]; if (f) { try { await importBackup(f, m => $('#bkProg').textContent = m); toast('Backup restored'); } catch (er) { $('#bkProg').textContent = 'Restore failed: ' + er.message; } } };
@@ -1872,6 +2046,7 @@ async function loadState() {
   S.modeFix = (await dbGet('meta', 'modeFix')) || {};
   S.visitFix = (await dbGet('meta', 'visitFix')) || {};
   S.shopFix = (await dbGet('meta', 'shopFix')) || {};
+  S.wxDays = (await dbGet('meta', 'wxDays')) || {};
   computeEff();
   indexItems();
 }
@@ -1879,6 +2054,7 @@ async function boot() {
   await openDB();
   await loadState();
   setTimeout(() => findPhantoms().catch(console.error), 2500);
+  setTimeout(() => updateWeatherQuietly(), 6000);
   wireDay();
   $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.target.closest('.mclose')) closeModal(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
