@@ -30,7 +30,12 @@ const CATS = {
   gallery:{i:'🖼',l:'Gallery / art'}, records:{i:'💿',l:'Record store'}, books:{i:'📚',l:'Bookshop'}, shop:{i:'🛍',l:'Shop'},
   grocery:{i:'🛒',l:'Grocery'}, music:{i:'🎵',l:'Concert / venue'}, cinema:{i:'🎬',l:'Cinema'}, theatre:{i:'🎭',l:'Theatre'},
   park:{i:'🌳',l:'Park / nature'}, beach:{i:'🏖',l:'Beach'}, sport:{i:'🏋',l:'Sport / gym'}, hotel:{i:'🏨',l:'Hotel'},
-  airport:{i:'🛫',l:'Airport'}, station:{i:'🚉',l:'Station'}, friends:{i:'👥',l:'Friends'}, family:{i:'👪',l:'Family'},
+  airport:{i:'🛫',l:'Airport'}, station:{i:'🚉',l:'Station'},
+  secondhand:{i:'🔄',l:'Second hand / antiques'}, fuel:{i:'⛽',l:'Gas station'}, car:{i:'🔧',l:'Car service / wash'}, parking:{i:'🅿️',l:'Parking'},
+  beauty:{i:'💇',l:'Hair / beauty'}, pharmacy:{i:'💊',l:'Pharmacy'}, dentist:{i:'🦷',l:'Dentist'}, library:{i:'📖',l:'Library'},
+  bank:{i:'🏧',l:'Bank / ATM'}, diy:{i:'🔨',l:'Hardware / DIY'}, electronics:{i:'🖥',l:'Electronics'}, clothes:{i:'👕',l:'Clothing / shoes'},
+  furniture:{i:'🛋',l:'Home / furniture'}, games:{i:'🎲',l:'Games / toys'}, fastfood:{i:'🍔',l:'Fast food'}, sights:{i:'📸',l:'Sights / landmark'},
+  friends:{i:'👥',l:'Friends'}, family:{i:'👪',l:'Family'},
   health:{i:'🏥',l:'Health'}, school:{i:'🎓',l:'School'}, worship:{i:'⛪',l:'Church / worship'}, work:{i:'💼',l:'Work'},
   home:{i:'🏠',l:'Home'}, other:{i:'📍',l:'Other'},
 };
@@ -38,7 +43,14 @@ const cat = c => c ? (CATS[c] || {i:'🏷', l:c}) : null;
 // Map OpenStreetMap categories (from place lookup) to ours
 function osmCat(c, t) {
   const k = c + '/' + t;
-  const M = [[/amenity\/(restaurant|fast_food|food_court)/,'restaurant'],[/amenity\/(cafe|ice_cream)/,'cafe'],[/amenity\/(bar|pub|nightclub|biergarten)/,'bar'],
+  const M = [[/amenity\/fast_food/,'fastfood'],[/shop\/(second_hand|charity|antiques)/,'secondhand'],[/amenity\/fuel/,'fuel'],
+    [/shop\/(car_repair|tyres|car_parts)|amenity\/car_wash/,'car'],[/amenity\/(parking|parking_entrance)/,'parking'],
+    [/shop\/(hairdresser|beauty|cosmetics|perfumery)/,'beauty'],[/amenity\/pharmacy|shop\/chemist/,'pharmacy'],[/amenity\/dentist/,'dentist'],
+    [/amenity\/library/,'library'],[/amenity\/(bank|atm|bureau_de_change)/,'bank'],[/shop\/(doityourself|hardware|trade|paint)/,'diy'],
+    [/shop\/(electronics|computer|mobile_phone|hifi)/,'electronics'],[/shop\/(clothes|shoes|fashion|boutique|sports)/,'clothes'],
+    [/shop\/(furniture|interior_decoration|houseware|frame|kitchen)/,'furniture'],[/shop\/(games|toys|hobby|model|video_games|anime)/,'games'],
+    [/tourism\/(attraction|viewpoint)|historic\//,'sights'],
+    [/amenity\/(restaurant|food_court)/,'restaurant'],[/amenity\/(cafe|ice_cream)/,'cafe'],[/amenity\/(bar|pub|nightclub|biergarten)/,'bar'],
     [/tourism\/museum/,'museum'],[/tourism\/(gallery|artwork)|amenity\/arts_centre/,'gallery'],[/shop\/music/,'records'],[/shop\/books/,'books'],
     [/shop\/(supermarket|convenience|greengrocer|bakery|butcher)/,'grocery'],[/^shop\//,'shop'],[/amenity\/(cinema)/,'cinema'],[/amenity\/(theatre)/,'theatre'],
     [/amenity\/(music_venue|concert_hall)/,'music'],[/leisure\/(park|garden|nature_reserve)|boundary\/national_park|natural\/(wood|peak)/,'park'],[/natural\/beach/,'beach'],
@@ -249,9 +261,34 @@ function placeName(pid) {
   if (p.type && p.type !== 'UNKNOWN' && PTYPE[p.type]) return PTYPE[p.type];
   return p.ll ? 'Unnamed place · '+p.ll[0].toFixed(3)+', '+p.ll[1].toFixed(3) : 'Place';
 }
+// Category guessed from a place's name (chains and common words, Swedish and English)
+const NAME_CATS = [
+  ['secondhand', /myrorna|stadsmission|erikshj[aä]lpen|r[oö]da korset|second ?hand|kupan|l[aä]karmissionen|emmaus|bj[oö]rk[aå]|loppis|antik|vintage|skopan|fyndet|[aå]tervinningen|thrift|goodwill/i],
+  ['fuel', /circle ?k|okq8|preem|\bst1\b|\bingo\b|\bshell\b|\bcng\b|bensin|tankstation|gas station|\bq8\b|statoil|uno-?x|\besso\b/i],
+  ['car', /biltv[aä]tt|bilverkstad|mekonomen|bilia|besiktning|bilprovning|carglass|d[aä]ckia|vianor|car wash|torvalla bil/i],
+  ['parking', /parkering|parking|p-hus|easypark|betala p\b/i],
+  ['beauty', /fris[oö]r|hair|barber|nails?\b|\bkicks\b|sk[oö]nhet|beauty|salong|\bspa\b|cleancut/i],
+  ['pharmacy', /apotek|pharmacy|kronans|lloyds|hj[aä]rtat|\bcvs\b|walgreens/i],
+  ['dentist', /tandl[aä]kar|tandv[aå]rd|dental|dentist/i],
+  ['library', /bibliotek|library|biblioteca/i],
+  ['bank', /handelsbanken|swedbank|\bseb\b|nordea|bankomat|\batm\b|forex|euronet|\bbank\b|valuta/i],
+  ['diy', /bauhaus|\bjula\b|biltema|clas ohlson|byggmax|hornbach|k-rauta|beijer|j[aä]rnhandel|home depot|hardware|panduro/i],
+  ['electronics', /webhallen|elgiganten|media ?markt|netonnet|kjell|\binet\b|apple store|ifon|verizon|best buy|elektronik|teknikmagasinet/i],
+  ['clothes', /h&m|primark|lindex|kappahl|dressmann|nudie|uniqlo|zara|\bmq\b|\bcos\b|weekday|jeans|sally voltaire|stadium|\bxxl\b|skoaff|\bskor\b|shoes?\b|clothing|kl[aä]der|acne|\bgant\b/i],
+  ['furniture', /ikea|\bmio\b|jysk|rusta|hemtex|ellos|granit|svenskt tenn|designtorget|cervera|m[oö]bler|interi[oö]r|frame it/i],
+  ['games', /alphaspel|warhammer|games workshop|nintendo|\bspel( |&|butik|aff[aä]r|$)|science fiction bokhandeln|pok[eé]mon|lekia|toys|br-leksaker|leksak/i],
+  ['fastfood', /mcdonald|burger king|\bmax\b|\bkfc\b|subway|sibylla|pizza hut|taco bell|five guys|shake shack|burger|kebab|falafel|chipotle/i],
+  ['sights', /tornet\b|\bslott\b|\bcastle\b|palats|monument|memorial|viewpoint|utsikt|borgg[aå]rd|\bsquare\b/i]
+];
+const nameCatCache = new Map();
+function nameCat(name) {
+  if (!name) return null;
+  if (!nameCatCache.has(name)) nameCatCache.set(name, NAME_CATS.find(([, re]) => re.test(name))?.[0] || null);
+  return nameCatCache.get(name);
+}
 function placeCat(p) {
   if (!p) return null;
-  return p.cat || p.g?.cat || (/HOME/.test(p.type) ? 'home' : /WORK/.test(p.type) ? 'work' : null);
+  return p.cat || p.g?.cat || (/HOME/.test(p.type) ? 'home' : /WORK/.test(p.type) ? 'work' : null) || nameCat(p.name || p.g?.name);
 }
 // Place merging: place.alias = target pid ("I was never here, it was there"), or one visit reassigned.
 const visitKey = v => v.s + '|' + v.e + '|' + v.pid;
@@ -261,7 +298,7 @@ function rootOf(pid) {
   return id;
 }
 // What a stay was probably for, from its start time, length and weekday
-const FOOD = new Set(['restaurant', 'cafe', 'bar']);
+const FOOD = new Set(['restaurant', 'cafe', 'bar', 'fastfood']);
 const isWorkPlace = p => !!p && (placeCat(p) === 'work' || /WORK/.test(p.type || ''));
 function visitPurpose(v) {
   if (dayOf(v.s) !== dayOf(v.e)) return 'night';
@@ -1177,7 +1214,7 @@ async function openPlace(pid, ctx) {
   pid = rootOf(pid);
   const p = S.places.get(pid); if (!p) return;
   const days = [...(p.edays || p.days || [])].reverse();
-  const auto = p.g?.cat || null;
+  const auto = p.g?.cat || nameCat(p.name || p.g?.name) || null, autoSrc = p.g?.cat ? 'from map lookup' : 'guessed from the name';
   const kids = mergedInto(pid);
   const movedHere = ctx ? ctx.raws.filter(x => x.pid !== pid) : [];
   const ranked = nearbyPlaces(p, 1500).slice(0, 8), bestId = ranked[0]?.q.id;
@@ -1186,7 +1223,7 @@ async function openPlace(pid, ctx) {
     <h2>${esc(placeName(pid))}</h2>
     ${p.g?.display ? `<p class="mute"><small>${esc(p.g.display)}</small></p>` : ''}
     <div class="form"><label>Your name</label><input id="plName" value="${esc(p.name || '')}" placeholder="${esc(p.g?.name || 'e.g. Grandma\'s house')}">
-      <label>Category</label><input id="plCat" list="catList" value="${esc(p.cat ? (CATS[p.cat]?.l || p.cat) : '')}" placeholder="${auto ? esc(cat(auto).l) + ' (from map lookup)' : 'Pick below or type your own'}">
+      <label>Category</label><input id="plCat" list="catList" value="${esc(p.cat ? (CATS[p.cat]?.l || p.cat) : '')}" placeholder="${auto ? esc(cat(auto).l) + ' (' + autoSrc + ')' : 'Pick below or type your own'}">
       <datalist id="catList">${Object.values(CATS).map(c => `<option value="${esc(c.l)}">`).join('')}</datalist></div>
     <div class="chips catchips">${Object.entries(CATS).map(([k, c]) => `<button type="button" data-c="${k}" class="${(p.cat || auto) === k ? 'on' : ''}">${c.i} ${esc(c.l)}</button>`).join('')}</div>
     <div class="btns"><button class="primary" id="plSave">Save</button>${!p.g ? '<button id="plGeo">Look up address</button>' : ''}
