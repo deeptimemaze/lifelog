@@ -852,7 +852,7 @@ function driftCard() {
 async function renderOverview() {
   if (S.metric === 'drift' && !S.drift) await ensureDrift();
   const el = $('#v-overview');
-  const dates = new Set([...Object.keys(S.summary), ...S.byDay.keys()]);
+  const dates = new Set([...Object.keys(S.summary), ...S.byDay.keys(), ...Object.keys(S.pp || {})]);
   if (!dates.size) {
     el.innerHTML = `<div class="card" style="max-width:640px;margin:2em auto"><h2>Welcome to Lifelog</h2>
       <p>Your personal timeline: Google Timeline data, photos, receipts, tickets, emails and notes, all on one time axis.</p>
@@ -874,20 +874,20 @@ async function renderOverview() {
   const mNames = [...Array(12)].map((_, i) => new Date(Date.UTC(2020, i, 1)).toLocaleDateString(LANG, {month: 'short', timeZone: 'UTC'}));
   for (let y = y1; y >= y0; y--) {
     const jan1 = new Date(Date.UTC(y, 0, 1)), lead = (jan1.getUTCDay() + 6) % 7;
-    let cells = '<i class="e"></i>'.repeat(lead), ykm = 0, ydays = 0, ydrift = 0, months = '';
+    let cells = '<i class="e"></i>'.repeat(lead), ykm = 0, ydays = 0, ydrift = 0, yph = 0, months = '';
     for (let d = new Date(jan1), doy = 0; d.getUTCFullYear() === y; d.setUTCDate(d.getUTCDate() + 1), doy++) {
       const ds = d.toISOString().slice(0, 10), s = S.summary[ds], it = S.byDay.get(ds);
       if (d.getUTCDate() === 1) months += `<span style="grid-column:${Math.floor((doy + lead) / 7) + 1}">${mNames[d.getUTCMonth()]}</span>`;
-      if (s) { ykm += s.km; ydays++; }
+      if (s) { ykm += s.km; ydays++; } else if (S.ppSum?.[ds]) yph++;
       const dr = S.drift?.get(ds); if (dr && metric === 'drift') ydrift++;
       const v = dayValue(ds, metric);
-      const tip = `${fmtDay(ds, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'})}${s ? ' · ' + fmtKm(s.km) + ' · ' + s.v + ' places' : ''}${it ? ' · ' + it.length + ' items' : ''}${metric === 'drift' && dr ? ` · GPS drift: ${fmtKm(dr.fake)} of fake movement (${dr.n} points, up to ${fmtKm(dr.maxErr)} off)` : ''}`;
+      const tip = `${fmtDay(ds, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'})}${s ? ' · ' + fmtKm(s.km) + ' · ' + s.v + ' places' : ''}${it ? ' · ' + it.length + ' items' : ''}${S.ppSum?.[ds] ? ` · 📷 ${S.ppSum[ds].n} photo locations${s ? '' : ' (no Google Timeline)'}` : ''}${metric === 'drift' && dr ? ` · GPS drift: ${fmtKm(dr.fake)} of fake movement (${dr.n} points, up to ${fmtKm(dr.maxErr)} off)` : ''}`;
       const own = it && it.some(x => x.kind !== 'transaction');
       const wd = S.wxDays?.[ds]?.d, tcls = metric === 'temp' ? (wd ? 't' + [-10, -5, 0, 5, 10, 15, 20, 25].filter(x => (wd[0] + wd[1]) / 2 > x).length : '') : null;
       const wtip = wd ? ` · ${wxIcon(wd[5])} ${Math.round(wd[0])}°/${Math.round(wd[1])}°${wd[2] >= 0.1 ? ` · ${wd[2].toFixed(1)} mm` : ''}${wd[3] >= 0.1 ? ` · ${wd[3].toFixed(1)} cm snow` : ''}` : '';
-      cells += `<i data-d="${ds}" title="${esc(tip + wtip)}" class="${tcls ?? 'l' + level(v)}${own && !['items', 'temp', 'rain', 'snow'].includes(metric) ? ' it' : ''}${ds === today ? ' today' : ''}"></i>`;
+      cells += `<i data-d="${ds}" title="${esc(tip + wtip)}" class="${tcls ?? 'l' + level(v)}${own && !['items', 'temp', 'rain', 'snow'].includes(metric) ? ' it' : ''}${!s && S.ppSum?.[ds] && (metric === 'km' || metric === 'places') ? ' ph' : ''}${ds === today ? ' today' : ''}"></i>`;
     }
-    years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${metric === 'rain' || metric === 'snow' ? wxYear(y, metric) : metric === 'drift' ? (ydays ? `${ydrift} of ${ydays} days with drift` : '') : ydays ? ydays + ' days · ' + fmtKm(ykm) : ''}</small></span></div>
+    years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${metric === 'rain' || metric === 'snow' ? wxYear(y, metric) : metric === 'drift' ? (ydays ? `${ydrift} of ${ydays} days with drift` : '') : (ydays ? ydays + ' days · ' + fmtKm(ykm) : '') + (yph ? `${ydays ? ' · ' : ''}📷 ${yph} more from photos` : '')}</small></span></div>
       <div class="months">${months}</div><div class="cal">${cells}</div></div>`;
   }
 
@@ -998,6 +998,8 @@ async function renderDay(date) {
     if (v) { (v.items ||= []).push(it); attached.add(it); }
   }
   for (const it of items) if (!attached.has(it)) entries.push({t: it.t, type: 'item', it});
+  const pstays = photoStays(date, rec);
+  for (const c of pstays) if (!c.visit && !c.act) entries.push({t: c.t0.slice(0, 16), type: 'pstay', c});
   entries.sort((x, y) => x.t < y.t ? -1 : x.t > y.t ? 1 : (x.type === 'item') - (y.type === 'item'));
   // group consecutive photos
   const grouped = [];
@@ -1018,6 +1020,8 @@ async function renderDay(date) {
       if (moved && !v.from) notes.push('includes nearby spots you merged');
       if (v.note) notes.push('↻ ' + esc(v.note));
       if (S.phantomIds?.has(v.pid)) notes.push('⚠️ Google\'s location for this place looks wrong');
+      const pc = !v.lunchAtWork && photoCheck(v, date);
+      if (pc?.far) notes.push(`📷 your ${pc.n > 1 ? pc.n + ' photos put' : 'photo puts'} you ${fmtKm(pc.off)} away`);
       const title = v.lunchAtWork ? 'Lunch break <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : esc(placeName(v.pid));
       return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}"><span class="tm">${st}</span><span class="ic">${v.lunchAtWork ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
@@ -1030,6 +1034,11 @@ async function renderDay(date) {
       const inside = rec.p.map((p, i) => i).filter(i => rec.p[i][2] >= m0 && rec.p[i][2] <= m1);
       const driftShare = inside.length >= 3 ? inside.filter(i => drift.bad.has(i)).length / inside.length : 0;
       return `<li class="act" data-ai="${rec.a.indexOf(a)}" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(effDist(a))} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}${fixed && (fixed.m && fixed.m !== a.mode || fixed.dist != null) ? ' <span title="Corrected by you">✎</span>' : ''}${iss ? ` <span class="warn" title="${esc(iss.msg)}">⚠︎ ${esc(iss.msg)}</span>` : ''}${driftShare >= 0.3 ? ` <span class="warn" title="Many GPS points during this trip are drift, so the trip may not have happened">⚡ ${Math.round(driftShare * 100)}% GPS drift, maybe not a real trip</span>` : ''}</div></li>`;
+    }
+    if (e.type === 'pstay') {
+      const c = e.c, n = c.pts.length, cams = [...new Set(c.pts.map(x => x[5]).filter(Boolean))].join(', ');
+      return `<li class="pstay" data-ps="${pstays.indexOf(c)}"><span class="tm">${hm(c.t0)}</span><span class="ic">📷</span><div class="bd"><b>${c.near ? esc(placeName(c.near)) : 'Photos taken here'}</b>
+        <div class="sub">${hm(c.t0)}${c.t1.slice(0, 16) > c.t0.slice(0, 16) ? '–' + hm(c.t1) : ''} · ${n} photo${n > 1 ? 's' : ''}${c.near ? ' · ' + esc(placeSub(c.near) || 'a place you know') : ''} · from your photos, not in Google Timeline${cams ? ' · ' + esc(cams) : ''}</div></div></li>`;
     }
     if (e.type === 'photos') {
       return `<li class="item" data-photos="${idx}"><span class="tm">${hm(e.t)}</span><span class="ic">📷</span><div class="bd"><span class="sub">${e.list.length} photo${e.list.length > 1 ? 's' : ''}</span>
@@ -1076,6 +1085,14 @@ async function renderDay(date) {
     L.marker(it.ll, {icon}).on('click', () => openItem(it.id)).addTo(dLayer);
     bounds.push(it.ll);
   }
+  for (const c of pstays) {
+    const gap = !c.visit && !c.act;
+    L.circleMarker(c.ll, {radius: gap ? 7 : 4, color: '#fff', weight: 1.5, fillColor: '#7c3aed', fillOpacity: gap ? 1 : .8})
+      .bindTooltip(`📷 ${c.pts.length} photo${c.pts.length > 1 ? 's' : ''} · ${hm(c.t0)}${c.t1.slice(0, 16) > c.t0.slice(0, 16) ? '–' + hm(c.t1) : ''}${gap ? ' · not in Google Timeline' : ''}`).addTo(dLayer);
+    if (gap || !rec.v.length) bounds.push(c.ll);
+  }
+  for (const v of vis) { const pc = !v.lunchAtWork && photoCheck(v, date); if (pc?.far) { const p = S.places.get(v.pid);
+    L.polyline([p.ll, pc.ll], {color: '#7c3aed', weight: 2, dashArray: '4 6'}).bindTooltip(`📷 Your photos during ${esc(placeName(v.pid))} were taken here`).addTo(dLayer); bounds.push(pc.ll); } }
   // drift markers last, so they sit on top of places and routes
   const why = {spike: 'jumped out and back', jump: 'impossible jump', stay: 'far from where you were'};
   for (const [i, reason] of drift.bad) {
@@ -1587,6 +1604,64 @@ async function ensureDrift() {
 
 // ---------------------------------------------------------------- place clean-up
 // Rarely visited places right next to a frequently visited one are probably drift.
+// ---------------------------------------------------------------- photo points (made on your computer by tools/photo_points.py)
+// S.pp: {date: [[localTime, lat, lng, accuracy, kind, camera, path], ...]}, never sent anywhere
+async function importPhotoPoints(d, onProg) {
+  onProg('Reading photo locations…');
+  // only your own cameras: a camera with just a few photos is usually someone else's phone (shared or received pictures)
+  const camN = {};
+  for (const x of d.points) camN[x[6] || ''] = (camN[x[6] || ''] || 0) + 1;
+  const own = c => (camN[c || ''] || 0) >= 30, skipped = Object.entries(camN).filter(([c]) => !own(c));
+  const by = {};
+  for (const [t, off, lat, lng, acc, kind, cam, path] of d.points) {
+    if (!t || t < '1990' || !own(cam)) continue;
+    (by[t.slice(0, 10)] ||= []).push([t, lat, lng, acc, kind, cam, path, off]);
+  }
+  for (const a of Object.values(by)) a.sort((x, y) => x[0] < y[0] ? -1 : 1);
+  await dbPut('meta', by, 'photoPts');
+  S.pp = by; computePpSum(); S.phantoms = null; findPhantoms().catch(console.error);
+  const n = Object.values(by).reduce((t, a) => t + a.length, 0), days = Object.keys(by).length, gap = Object.keys(by).filter(x => !S.summary[x]).length;
+  return `Added ${n.toLocaleString(LANG)} photo locations on ${days.toLocaleString(LANG)} days, ${gap.toLocaleString(LANG)} of them with no Google Timeline${skipped.length ? `. Left out ${skipped.reduce((t, [, k]) => t + k, 0)} photos from cameras that are probably not yours (${skipped.map(([c, k]) => `${c || 'unknown'}: ${k}`).join(', ')})` : ''}`;
+}
+function clusterPhotos(pts, date) {          // photos taken close together, in place and time
+  const out = [];
+  for (const p of pts) {
+    const ll = [p[1], p[2]], m = minOfDay(p[0], date), c = out[out.length - 1];
+    if (c && m - c.m1 <= 90 && hav(ll, c.ll) <= 250) { c.pts.push(p); c.m1 = m; }
+    else out.push({pts: [p], m0: m, m1: m, ll, t0: p[0]});
+  }
+  for (const c of out) { c.ll = [median(c.pts.map(x => x[1])), median(c.pts.map(x => x[2]))]; c.t1 = c.pts[c.pts.length - 1][0]; }
+  return out;
+}
+function computePpSum() {
+  S.ppSum = {};
+  for (const [d, pts] of Object.entries(S.pp || {})) S.ppSum[d] = {n: pts.length, c: clusterPhotos(pts, d).length};
+}
+function photoStays(date, rec) {
+  const pts = S.pp?.[date]; if (!pts?.length) return [];
+  const cl = clusterPhotos(pts, date);
+  for (const c of cl) {
+    c.visit = rec.v.find(v => minOfDay(v.s, date) - 10 <= c.m1 && c.m0 <= minOfDay(v.e, date) + 10);
+    c.act = !c.visit && rec.a.find(a => minOfDay(a.s, date) - 5 <= c.m1 && c.m0 <= minOfDay(a.e, date) + 5);
+    let near = null;
+    for (const q of S.places.values()) { if (q.alias || !q.ll || Math.abs(q.ll[0] - c.ll[0]) > 0.01) continue; const d = hav(q.ll, c.ll); if (d < 150 && (!near || d < near.d)) near = {id: q.id, d}; }
+    c.near = near?.id;
+  }
+  return cl;
+}
+function photoCheck(v, date) {   // where your photos say you were during a visit
+  const p = S.places.get(v.pid); if (!p?.ll) return null;
+  const m0 = minOfDay(v.s, date), m1 = minOfDay(v.e, date);
+  const pad = m1 - m0 > 40 ? 10 : 0;    // Google's start and end times are often a few minutes off
+  const pts = (S.pp?.[date] || []).filter(x => { const m = minOfDay(x[0], date); return m >= m0 + pad && m <= m1 - pad; });
+  if (!pts.length) return null;
+  // the phone changed time zone that day (travel): its clock and Google's may disagree by hours
+  if (new Set((S.pp[date] || []).map(x => x[7]).filter(x => x != null)).size > 1) return null;
+  const c = [median(pts.map(x => x[1])), median(pts.map(x => x[2]))], off = hav(c, p.ll);
+  const sure = pts.length >= 2 || (pts[0][3] != null && pts[0][3] <= 50);
+  return {n: pts.length, off, far: off > 500 && sure, ll: c};
+}
+
 // ---------------------------------------------------------------- weather (Open-Meteo, opt-in)
 const WX = {0: ['☀️', 'Clear'], 1: ['🌤', 'Mostly clear'], 2: ['⛅', 'Partly cloudy'], 3: ['☁️', 'Overcast'], 45: ['🌫', 'Fog'], 48: ['🌫', 'Freezing fog'],
   51: ['🌦', 'Light drizzle'], 53: ['🌦', 'Drizzle'], 55: ['🌦', 'Heavy drizzle'], 56: ['🌧', 'Freezing drizzle'], 57: ['🌧', 'Freezing drizzle'],
@@ -1707,10 +1782,11 @@ async function findPhantoms() {
   for (const d of await dbAll('days')) for (const v of d.v) {
     const p = S.places.get(v.pid); if (!p?.ll || p.llGoogle || p.phOk) continue;
     const m0 = minOfDay(v.s, d.date), m1 = minOfDay(v.e, d.date);
-    const pts = d.p.filter(x => x[2] >= m0 - 5 && x[2] <= m1 + 5); if (pts.length < 3) continue;
-    const c = [median(pts.map(x => x[0])), median(pts.map(x => x[1]))];
-    let a = acc.get(v.pid); if (!a) acc.set(v.pid, a = {n: 0, far: [], days: []});
-    a.n++; if (hav(c, p.ll) > 1000) { a.far.push(c); a.days.push(d.date); }
+    const ph = (S.pp?.[d.date] || []).filter(x => { const m = minOfDay(x[0], d.date); return m >= m0 && m <= m1; });
+    const pts = ph.length ? [] : d.p.filter(x => x[2] >= m0 - 5 && x[2] <= m1 + 5); if (!ph.length && pts.length < 3) continue;
+    const c = ph.length ? [median(ph.map(x => x[1])), median(ph.map(x => x[2]))] : [median(pts.map(x => x[0])), median(pts.map(x => x[1]))];
+    let a = acc.get(v.pid); if (!a) acc.set(v.pid, a = {n: 0, far: [], days: [], ph: 0});
+    a.n++; if (ph.length) a.ph++; if (hav(c, p.ll) > 1000) { a.far.push(c); a.days.push(d.date); }
   }
   const out = [];
   for (const [pid, a] of acc) {
@@ -1727,7 +1803,7 @@ async function findPhantoms() {
       food: [...S.items.values()].some(i => i.kind === 'transaction' && i.title === top[0] && (i.tags || []).some(t => /lunch|restaurang/i.test(t)))} : null;
     let near = null;
     for (const q of S.places.values()) { if (q.alias || q.id === pid || (q.en ?? q.n ?? 0) < 5) continue; const d = hav(q.ll, ll); if (d < 400 && (!near || d < near.d)) near = {id: q.id, d}; }
-    out.push({pid, n: a.n, far: a.far.length, ll, off: hav(ll, p.ll), days, shop, near});
+    out.push({pid, n: a.n, far: a.far.length, ll, off: hav(ll, p.ll), days, shop, near, photos: a.ph});
   }
   S.phantoms = out.sort((x, y) => y.far - x.far);
   S.phantomIds = new Set(out.map(x => x.pid));
@@ -1784,7 +1860,7 @@ async function renderCleanup() {
     <p class="mute">Google put these visits at a place where your phone wasn't: every time, your GPS was in one other spot. This happens when a business moves or closes and its Google place now points somewhere else. Moving the place puts its visits where you really were.</p>
     <ol class="feed" id="cuPh">${phs.map((x, i) => `<li class="rev" data-i="${i}"><span class="ic">⚠️</span><div class="bd">
       <b>${esc(placeName(x.pid))}</b> <span class="mute"><small>· ${x.n} visits, ${x.days[0].slice(0, 4)}${x.days.at(-1).slice(0, 4) !== x.days[0].slice(0, 4) ? '–' + x.days.at(-1).slice(0, 4) : ''}</small></span>
-      <div class="sub">Your phone was ${fmtKm(x.off)} away in ${x.far} of ${x.n} visits${x.near ? `, ${fmtKm(x.near.d)} from ${esc(placeName(x.near.id))}` : ''} · <a href="#/day/${x.days.at(-1)}">see a day</a></div>
+      <div class="sub">Your phone was ${fmtKm(x.off)} away in ${x.far} of ${x.n} visits${x.photos ? ` (photos taken on ${x.photos} of the visits)` : ''}${x.near ? `, ${fmtKm(x.near.d)} from ${esc(placeName(x.near.id))}` : ''} · <a href="#/day/${x.days.at(-1)}">see a day</a></div>
       ${x.shop ? `<div class="sub">💳 You paid at <b>${esc(x.shop.title)}</b> on ${x.shop.days} of these days.</div>` : ''}
       <div class="form" style="margin-top:.35em"><label>Real name</label><input data-name value="${esc(x.shop?.title || '')}" placeholder="Name of the place you were at (optional)"></div>
       <div class="btns" style="margin-top:.35em"><button class="primary" data-act="move">Move to where I was</button><button data-act="ok">Google is right</button></div></div></li>`).join('')}</ol>
@@ -1921,6 +1997,12 @@ async function renderData() {
       <div class="btns"><button id="geoAll">Look up all places (≈${Math.ceil((S.places.size - named) * 1.1 / 60)} min)</button><button id="geoStop" ${geo.busy ? '' : 'hidden'}>Stop</button></div>
       <p id="geoProg" class="mute"></p></div>
 
+    <div class="card"><h3>Locations from your photos</h3>
+      <p>Your photos know where and when they were taken. Lifelog uses that to fill gaps where Google Timeline has nothing (including the years before it started) and to check visits: if your photos were taken somewhere else, the visit is flagged.</p>
+      <p class="mute"><small>Run <code>python3 tools/photo_points.py "&lt;photo folder&gt;" …</code> on your computer. It reads only the time and GPS position stored in each photo and video, nothing is uploaded, and writes <code>photo-points.json</code>. Add that file here. ${Object.keys(S.pp || {}).length ? `Now: ${Object.values(S.ppSum || {}).reduce((t, x) => t + x.n, 0).toLocaleString(LANG)} photo locations on ${Object.keys(S.pp).length.toLocaleString(LANG)} days.` : ''}</small></p>
+      <div class="btns"><label class="btn"><input type="file" id="ppIn" accept=".json" hidden>${Object.keys(S.pp || {}).length ? 'Replace photo locations…' : 'Add photo-points.json…'}</label>${Object.keys(S.pp || {}).length ? '<button id="ppDel">Remove photo locations</button>' : ''}</div>
+      <p id="ppProg" class="mute"></p></div>
+
     <div class="card"><h3>Weather</h3>
       <p>Show each day's weather: high and low, rain, snow, wind, sunshine, sunrise and sunset, plus an hourly strip on the day page. Historical data from Open-Meteo.</p>
       <p class="mute"><small>Fetching sends rounded locations (squares of about 20 × 10 km, never exact places) and date ranges to archive-api.open-meteo.com. Areas where you spend a lot of time are fetched a whole year at a time, so the requests don't show which days you were there; places you visited briefly, such as trips, are fetched for those days. Nothing else is sent. ${Object.keys(S.wxDays || {}).length.toLocaleString(LANG)} days have weather. Weather is not part of backups: fetch it again on each device.</small></p>
@@ -1954,6 +2036,12 @@ async function renderData() {
   geo.onEach = p => { gp.textContent = geo.busy ? `Looked up ${geo.done}… ${geo.q.length} left${p?.g ? ' · ' + p.g.name : ''}` : `Done (${[...S.places.values()].filter(x => x.g).length} named)`; $('#geoStop').hidden = !geo.busy; };
   $('#geoAll').onclick = () => { geo.done = 0; queueGeo([...S.places.values()].sort((a, b) => b.n - a.n).map(p => p.id)); $('#geoStop').hidden = false; };
   $('#geoStop').onclick = () => { geo.stop = true; geo.q = []; };
+  $('#ppIn').onchange = async e => { const f = e.target.files[0]; if (!f) return;
+    try { const d = JSON.parse(await f.text()); if (d.format !== 'lifelog-photopoints') throw new Error('this is not a photo-points.json file');
+      const msg = await importPhotoPoints(d, m => $('#ppProg').textContent = m); toast(msg); renderData(); }
+    catch (er) { $('#ppProg').textContent = 'Could not add: ' + er.message; } };
+  if ($('#ppDel')) $('#ppDel').onclick = async () => { if (!confirm('Remove all photo locations from Lifelog? Your photos are not touched, and you can add the file again.')) return;
+    await dbPut('meta', {}, 'photoPts'); S.pp = {}; computePpSum(); S.phantoms = null; toast('Photo locations removed'); renderData(); };
   $('#wxAuto').onchange = async e => { S.settings.wx = e.target.checked; await dbPut('meta', S.settings, 'settings'); };
   $('#wxGo').onclick = async () => {
     const pr = $('#wxProg'), btn = $('#wxGo'); btn.disabled = true; pr.textContent = 'Working out which areas and dates are needed…';
@@ -1969,7 +2057,7 @@ async function renderData() {
   };
   $('#bkOut').onclick = () => exportBackup($('#bkTl').checked, $('#bkFiles').checked, m => $('#bkProg').textContent = m);
   $('#bkInBtn').onclick = () => $('#bkIn').click();
-  $('#bkIn').onchange = async e => { const f = e.target.files[0]; if (f) { try { await importBackup(f, m => $('#bkProg').textContent = m); toast('Backup restored'); } catch (er) { $('#bkProg').textContent = 'Restore failed: ' + er.message; } } };
+  $('#bkIn').onchange = async e => { const f = e.target.files[0]; if (f) { try { const msg = await importBackup(f, m => $('#bkProg').textContent = m); $('#bkProg').textContent = msg || ''; toast(msg || 'Backup restored'); } catch (er) { $('#bkProg').textContent = 'Restore failed: ' + er.message; } } };
   const ps = $('#persist'); if (ps) ps.onclick = async () => { const ok = await navigator.storage.persist(); toast(ok ? 'Data protected' : 'The browser declined. On iPhone, add to Home Screen first.'); renderData(); };
   $('#wipe').onclick = async () => {
     if (!confirm('Delete ALL Lifelog data on this device: timeline, places, notes, photos and files? This cannot be undone.')) return;
@@ -2008,6 +2096,7 @@ async function exportBackup(withTl, withFiles, onProg) {
 async function importBackup(file, onProg) {
   onProg('Reading backup…');
   const d = JSON.parse(await file.text());
+  if (d.format === 'lifelog-photopoints') return importPhotoPoints(d, onProg);
   if (d.format !== 'lifelog-backup') throw new Error('Not a Lifelog backup file');
   if (d.days) { onProg('Restoring timeline…'); await dbClear('days'); await dbClear('trips'); await dbPutMany('days', d.days); await dbPutMany('trips', d.trips || []); await dbPut('meta', d.summary || {}, 'summary'); if (d.timelineInfo) await dbPut('meta', d.timelineInfo, 'timelineInfo'); }
   if (d.places) { // merge: keep names from either side
@@ -2047,6 +2136,7 @@ async function loadState() {
   S.visitFix = (await dbGet('meta', 'visitFix')) || {};
   S.shopFix = (await dbGet('meta', 'shopFix')) || {};
   S.wxDays = (await dbGet('meta', 'wxDays')) || {};
+  S.pp = (await dbGet('meta', 'photoPts')) || {}; computePpSum();
   computeEff();
   indexItems();
 }
@@ -2063,6 +2153,9 @@ async function boot() {
   document.addEventListener('drop', async e => {
     e.preventDefault();
     const files = [...e.dataTransfer.files]; if (!files.length) return;
+    if (files.length === 1 && /\.json$/i.test(files[0].name) && /^\{"format":\s*"lifelog-photopoints"/.test(await files[0].slice(0, 60).text())) {
+      toast('Adding photo locations…', 0); toast(await importPhotoPoints(JSON.parse(await files[0].text()), m => toast(m, 0))); return route();
+    }
     if (files.length === 1 && /\.json$/i.test(files[0].name) && files[0].size > 1e6 && confirm('Import this as Google Timeline data?')) {
       toast('Importing timeline…', 0); await importTimelineText(await files[0].text(), m => toast(m, 0)); toast('Timeline imported'); return go('#/overview');
     }
@@ -2072,5 +2165,5 @@ async function boot() {
   route();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.LL = {importTimelineURL, S, analyzeDrift, resolveVisit};
+window.LL = {importTimelineURL, S, analyzeDrift, resolveVisit, importPhotoPoints, photoStays, photoCheck, resolvePid};
 boot().catch(e => { console.error(e); document.body.insertAdjacentHTML('afterbegin', `<p style="padding:1em;color:#c0392b">Could not start: ${esc(e.message)}</p>`); });
