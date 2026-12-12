@@ -89,6 +89,7 @@ const dayOf = s => s.slice(0, 10);
 const toDate = d => new Date(d + 'T12:00:00Z');
 const addDays = (d, n) => { const x = toDate(d); x.setUTCDate(x.getUTCDate()+n); return x.toISOString().slice(0,10); };
 const fmtDay = (d, opt={weekday:'long', day:'numeric', month:'long', year:'numeric'}) => toDate(d).toLocaleDateString(LANG, {...opt, timeZone:'UTC'});
+const addMin = (s, m) => new Date(Date.parse(s + 'Z') + m * 60000).toISOString().slice(0, 16);
 const minsBetween = (a, b) => (Date.parse(b+'Z') - Date.parse(a+'Z'))/60000;
 const fmtDur = m => m < 60 ? Math.round(m)+' min' : m < 1440 ? Math.floor(m/60)+' h '+(Math.round(m%60) ? Math.round(m%60)+' min' : '') : (m/1440).toFixed(1)+' days';
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
@@ -130,7 +131,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 33, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 34, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -188,7 +189,10 @@ const AUTO_ATTACH = new Set(['photo', 'video']);
 function visitFor(it, vis) {
   if (it.link === 'none' || it.kind === 'diary') return null;
   if (it.pid) {
-    const cand = vis.filter(v => v.pid === rootOf(it.pid));
+    const P = rootOf(it.pid);
+    let cand = vis.filter(v => v.pid === P);
+    // the visit was renamed after the link was made: find it by the place Google recorded
+    if (!cand.length) cand = vis.filter(v => v.raws?.some(r => rootOf(r.pid) === P || resolvePid(r) === P));
     return cand.find(v => v.s <= it.t && it.t <= v.e) || cand.sort((a, b) => Math.abs(minsBetween(a.s, it.t)) - Math.abs(minsBetween(b.s, it.t)))[0] || null;
   }
   if (!AUTO_ATTACH.has(it.kind) || it.allDay) return null;
@@ -1858,7 +1862,18 @@ async function mergePlace(pid, target) {    // target null = undo
 }
 async function reassignVisits(raws, target) {
   S.pat = null;
+  // purchases linked to the visit follow it to its new place (and back again on undo)
+  const moves = raws.map(v => ({v, from: rootOf(resolvePid(v)), to: rootOf(target || v.pid)}));
   for (const v of raws) { if (target) S.visitFix[visitKey(v)] = target; else delete S.visitFix[visitKey(v)]; }
+  for (const {v, from, to} of moves) {
+    if (from === to) continue;
+    for (const d of new Set([dayOf(v.s), dayOf(v.e)])) for (const it of S.byDay.get(d) || []) {
+      if (!it.pid || rootOf(it.pid) !== from || it.link === 'none') continue;
+      if (!it.allDay && (it.t < addMin(v.s, -30) || it.t > addMin(v.e, 30))) continue;
+      it.pid = to; it.link = 'manual'; it.linkWhy = 'followed the visit when you renamed it'; it.updated = Date.now();
+      await dbPut('items', it);
+    }
+  }
   await dbPut('meta', S.visitFix, 'visitFix');
   computeEff();
   await recomputeSummaries([...new Set(raws.flatMap(v => [dayOf(v.s), dayOf(v.e)]))]);
