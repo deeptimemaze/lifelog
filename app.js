@@ -118,7 +118,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 29, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 30, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -1349,7 +1349,7 @@ async function renderDay(date) {
     if (S.showRaw) bounds.push([p[0], p[1]]);
   }
   if (bounds.length) dMap.fitBounds(L.latLngBounds(bounds).pad(0.1), {maxZoom: 15, animate: false});
-  if (snapTodo.length) snapDay(date, rec, snapTodo);
+  if (snapTodo.length && snapBusy !== 'redraw') snapDay(date, rec, snapTodo);
 
   if (S.settings.geoAuto) {
     geo.onEach = p => { if (p && S.day === date && seen.has(p.id)) { /* refresh names */ $$('#dFeed li[data-pid]').forEach(li => { if (li.dataset.pid === p.id) { $('b', li).textContent = placeName(p.id); } }); } };
@@ -2042,20 +2042,30 @@ async function snapTrip(a, pts, date) {
   const prof = SNAP_PROFILE[effMode(a)]; if (!prof) return null;
   let line = [...(a.a ? [{ll: a.a, m: minOfDay(a.s, date)}] : []), ...pts, ...(a.b ? [{ll: a.b, m: minOfDay(a.e, date)}] : [])];
   if (line.length < 2) return null;
-  if (line.length > 90) { const step = (line.length - 1) / 89; line = [...Array(90)].map((_, i) => line[Math.round(i * step)]); }
-  const t0 = Date.parse(a.s + ':00Z') / 1000;
-  const ts = line.map((x, i) => Math.round(t0 + x.m * 60 - minOfDay(a.s, date) * 60 + i));      // strictly increasing
-  const u = `https://routing.openstreetmap.de/routed-${prof}/match/v1/driving/${line.map(x => x.ll[1].toFixed(5) + ',' + x.ll[0].toFixed(5)).join(';')}` +
-    `?overview=full&geometries=geojson&gaps=ignore&tidy=true&timestamps=${ts.join(';')}&radiuses=${line.map(() => 40).join(';')}`;
-  const r = await fetch(u); if (r.status === 429) throw new Error('busy');
-  const j = await r.json().catch(() => ({}));
-  let out = {fail: 1};
-  if (j.code === 'Ok' && j.matchings?.length) {
-    const g = j.matchings.flatMap(m => m.geometry.coordinates.map(c => [+c[1].toFixed(5), +c[0].toFixed(5)]));
-    const dist = j.matchings.reduce((t, m) => t + m.distance, 0), want = effDist(a);
-    // a wildly different length means the match went wrong: keep the GPS line instead
-    if (g.length >= 2 && (!want || (dist > want * 0.5 && dist < want * 1.8))) out = {g, dist: Math.round(dist), prof};
+  // the public server takes at most 10 points per lookup, so long trips are matched in overlapping pieces
+  if (line.length > 37) { const step = (line.length - 1) / 36; line = [...Array(37)].map((_, i) => line[Math.round(i * step)]); }
+  const t0 = Date.parse(a.s + ':00Z') / 1000, m0 = minOfDay(a.s, date);
+  const ts = line.map((x, i) => Math.round(t0 + (x.m - m0) * 60 + i));      // strictly increasing
+  const g = []; let dist = 0, ok = 0, tries = 0;
+  for (let i = 0; i < line.length - 1; i += 9) {
+    const seg = line.slice(i, i + 10), st = ts.slice(i, i + 10);
+    const u = `https://routing.openstreetmap.de/routed-${prof}/match/v1/driving/${seg.map(x => x.ll[1].toFixed(5) + ',' + x.ll[0].toFixed(5)).join(';')}` +
+      `?overview=full&geometries=geojson&gaps=ignore&tidy=true&timestamps=${st.join(';')}&radiuses=${seg.map(() => 40).join(';')}`;
+    let j = null;
+    for (; !j && tries < 3; tries++) {
+      try { const r = await fetch(u, {signal: AbortSignal.timeout(30000)}); if (r.status === 429) { await sleep(5000); continue; } j = await r.json(); }
+      catch (e) { await sleep(2000); }
+    }
+    if (j?.code === 'Ok' && j.matchings?.length) {
+      ok++; dist += j.matchings.reduce((t, m) => t + m.distance, 0);
+      for (const m of j.matchings) for (const c of m.geometry.coordinates) g.push([+c[1].toFixed(5), +c[0].toFixed(5)]);
+    } else for (const x of seg) g.push(x.ll);          // this piece couldn't be matched: keep its GPS points
+    await sleep(1000);
   }
+  const want = effDist(a);
+  let out = {fail: 1};
+  // a wildly different length means the match went wrong: keep the GPS line instead
+  if (ok && g.length >= 2 && (!want || (dist > want * 0.5 && dist < want * 1.8))) out = {g, dist: Math.round(dist), prof};
   await dbPut('meta', out, snapKey(a));
   return out;
 }
@@ -2063,7 +2073,12 @@ let snapBusy = false;
 async function snapDay(date, rec, todo) {
   if (snapBusy) return; snapBusy = true;
   try {
-    for (const [a, pts] of todo) { await snapTrip(a, pts, date); await sleep(1100); if (S.day !== date) break; }
+    for (const [i, [a, pts]] of todo.entries()) {
+      if (S.day !== date) break;
+      toast(`Finding roads · trip ${i + 1} of ${todo.length}…`);
+      await snapTrip(a, pts, date);
+      if (S.day === date && i < todo.length - 1) { snapBusy = 'redraw'; renderDay(date); snapBusy = true; }
+    }
   } catch (e) { console.warn('snap', e); }
   snapBusy = false;
   if (S.day === date && $('#v-day').classList.contains('on')) renderDay(date);
