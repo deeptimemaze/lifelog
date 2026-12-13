@@ -1,0 +1,643 @@
+'use strict';
+// ---------------------------------------------------------------- sync and backup (Dropbox, encrypted)
+// Each device keeps working on its own copy, offline too. Every edit is recorded with its time and device,
+// and uploaded as a small file of its own under /changes/<device>/; other devices read those files and keep
+// whatever is newer. Two devices never write the same file, so Dropbox never has to choose between them.
+// Two edits to the same text (a diary day, a note) keep both texts. Everything in Dropbox is compressed and
+// encrypted with your passphrase; Dropbox only sees unreadable files. Lifelog's own Dropbox folder: Apps/Lifelog.
+//   /lifelog-key.json         salt and a check, so a device can tell if the passphrase is right (no secrets)
+//   /changes/<device>/N.lls   edits
+//   /snapshots/<date>.lls     a full copy of your edits, daily (kept 30 days, then monthly for a year)
+//   /timeline/days-<t>.lls    the processed Google Timeline, after each import
+//   /files/<id>.lls           photos and documents you added
+//   /Inbox/                   drop new exports here (not encrypted: you put them there); imported once, then
+//   /archive/                 kept here encrypted
+
+const DBX_KEY = localStorage.getItem('lifelog-dbx-key') || 'xaelmc552g4krig';
+const DBX_FOLDER = '';             // Dropbox names the app's folder after the app: Dropbox → Apps → <this> ('' = not known)                 // Lifelog's Dropbox app key: public by design (sign-in uses PKCE, no secret)
+const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'noLunch', 'shopGeo', 'photoPts'];
+const PLACE_LOCAL = ['en', 'edays', 'n', 'days'];     // worked out on each device from its own timeline
+const TEXT_KINDS = new Set(['diary', 'note']);
+const SY = {on: false, muted: 0, key: null, st: null, ver: new Map(), hash: new Map(), meta: {}, queue: [], busy: false, status: '', err: '', log: []};
+const dbxApi = () => localStorage.getItem('lifelog-dbx-mock') || 'https://api.dropboxapi.com';
+const dbxContent = () => localStorage.getItem('lifelog-dbx-mock') || 'https://content.dropboxapi.com';
+
+// a small database of its own: survives "Delete everything", so a device stays connected and can restore itself
+let sdb;
+function sOpen() {
+  return sdb ? Promise.resolve(sdb) : new Promise((res, rej) => {
+    const r = indexedDB.open('lifelog-sync', 1);
+    r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('kv'); d.createObjectStore('outbox', {autoIncrement: true}); d.createObjectStore('ver'); };
+    r.onsuccess = () => res(sdb = r.result); r.onerror = () => rej(r.error);
+  });
+}
+const sStore = (s, m = 'readonly') => sdb.transaction(s, m).objectStore(s);
+const sGet = async (s, k) => { await sOpen(); return rq(sStore(s).get(k)); };
+const sPut = async (s, v, k) => { await sOpen(); return rq(sStore(s, 'readwrite').put(v, k)); };
+const sSave = () => sPut('kv', SY.st, 'state');
+const sClear = async s => { await sOpen(); return rq(sStore(s, 'readwrite').clear()); };
+
+const fnv = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
+const vk = c => `${c.s}|${c.k}|${c.sk ?? ''}`;
+const payloadOf = (s, v) => s === 'places' ? Object.fromEntries(Object.entries(v).filter(([k]) => !PLACE_LOCAL.includes(k))) : v;
+const clone = v => JSON.parse(JSON.stringify(v));
+const devGuess = () => { const u = navigator.userAgent; return /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android' : /Mac/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows PC' : 'This device'; };
+
+// ---- recording edits (called by dbPut / dbPutMany / dbDel)
+function syncTrack(s, v, k) {
+  if (!SY.on || SY.muted) return;
+  const t = Date.now();
+  if (s === 'items' || s === 'places') {
+    const id = v ? v.id : k; if (!id) return;
+    const hk = s + '|' + id, base = SY.hash.get(hk);
+    if (v === undefined) { if (base === undefined) return; SY.hash.delete(hk); return addChange({s, k: id, del: 1, t, b: base}); }
+    const p = payloadOf(s, v), json = JSON.stringify(p), h = fnv(json);
+    if (base === h) return;
+    SY.hash.set(hk, h); addChange({s, k: id, v: JSON.parse(json), t, b: base});
+  } else if (s === 'meta' && SYNC_META.includes(k)) {
+    const old = SY.meta[k] || {}, now = {};
+    for (const [sk, val] of Object.entries(v || {})) { const h = fnv(JSON.stringify(val)); now[sk] = h; if (old[sk] !== h) addChange({s, k, sk, v: clone(val), t}); }
+    for (const sk of Object.keys(old)) if (!(sk in now)) addChange({s, k, sk, del: 1, t});
+    SY.meta[k] = now;
+  }
+}
+function addChange(c) {
+  SY.ver.set(vk(c), c.t); SY.queue.push(c);
+  clearTimeout(SY.ft); SY.ft = setTimeout(() => sFlush().catch(console.warn), 400);
+  clearTimeout(SY.pt); SY.pt = setTimeout(() => syncNow('edit'), 8000);
+  syncHud();
+}
+async function sFlush() {
+  clearTimeout(SY.ft); const q = SY.queue.splice(0); if (!q.length) return; await sOpen();
+  await new Promise((res, rej) => { const t = sdb.transaction(['outbox', 'ver'], 'readwrite');
+    for (const c of q) { t.objectStore('outbox').add(c); t.objectStore('ver').put(c.t, vk(c)); }
+    t.oncomplete = res; t.onerror = () => rej(t.error); });
+}
+async function outboxCount() { await sOpen(); return (await rq(sStore('outbox').count())) + SY.queue.length; }
+
+// ---- encryption: AES-GCM with a key made from your passphrase (PBKDF2, 600,000 rounds); gzip first
+const te = new TextEncoder(), td = new TextDecoder();
+const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const b64url = u => b64(u).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function deriveKey(pass, salt, iter) {
+  const base = await crypto.subtle.importKey('raw', te.encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256'}, base, {name: 'AES-GCM', length: 256}, false, ['encrypt', 'decrypt']);
+}
+async function gzip(bytes, on) {
+  const st = new Blob([bytes]).stream().pipeThrough(on ? new CompressionStream('gzip') : new DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(st).arrayBuffer());
+}
+async function sealBytes(bytes, magic = 'LLS1', key = SY.key) {
+  const iv = crypto.getRandomValues(new Uint8Array(12)), ct = new Uint8Array(await crypto.subtle.encrypt({name: 'AES-GCM', iv}, key, await gzip(bytes, true)));
+  const out = new Uint8Array(16 + ct.length); out.set(te.encode(magic)); out.set(iv, 4); out.set(ct, 16); return out;
+}
+async function unsealBytes(buf, key = SY.key) {
+  const u = new Uint8Array(buf); if (!/^LL[SB]1$/.test(td.decode(u.slice(0, 4)))) throw new Error('not a Lifelog sync file');
+  return gzip(new Uint8Array(await crypto.subtle.decrypt({name: 'AES-GCM', iv: u.slice(4, 16)}, key, u.slice(16))), false);
+}
+const seal = (obj, key) => sealBytes(te.encode(JSON.stringify(obj)), 'LLS1', key);
+const unseal = async (buf, key) => JSON.parse(td.decode(await unsealBytes(buf, key)));
+async function sealBlob(blob) {       // a file: its type, then its bytes
+  const head = te.encode(JSON.stringify({type: blob.type || '', name: blob.name || ''})), body = new Uint8Array(await blob.arrayBuffer());
+  const all = new Uint8Array(4 + head.length + body.length); new DataView(all.buffer).setUint32(0, head.length); all.set(head, 4); all.set(body, 4 + head.length);
+  return sealBytes(all, 'LLB1');
+}
+async function unsealBlob(buf) {
+  const all = await unsealBytes(buf), n = new DataView(all.buffer).getUint32(0), head = JSON.parse(td.decode(all.slice(4, 4 + n)));
+  return new Blob([all.slice(4 + n)], {type: head.type});
+}
+
+// ---- Dropbox
+const redirectURI = () => location.origin + location.pathname.replace(/index\.html$/, '');
+const apiArg = o => JSON.stringify(o).replace(/[\u007f-￿]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+async function dbxConnect() {
+  const v = b64url(crypto.getRandomValues(new Uint8Array(48))), ch = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(v))));
+  // an iPhone home-screen app can't be sent back after signing in: show the code to paste instead
+  const paste = navigator.standalone === true, state = b64url(crypto.getRandomValues(new Uint8Array(12)));
+  await sPut('kv', {v, state, paste}, 'pkce');
+  const u = `https://www.dropbox.com/oauth2/authorize?client_id=${DBX_KEY}&response_type=code&code_challenge=${ch}&code_challenge_method=S256&token_access_type=offline` +
+    (paste ? '' : `&state=${state}&redirect_uri=${encodeURIComponent(redirectURI())}`);
+  if (paste) { window.open(u, '_blank'); return syncCodePrompt(); }
+  location.href = u;
+}
+async function dbxExchange(code, pkce) {
+  const r = await fetch(dbxApi() + '/oauth2/token', {method: 'POST', body: new URLSearchParams({grant_type: 'authorization_code', code, client_id: DBX_KEY, code_verifier: pkce.v, ...(pkce.paste ? {} : {redirect_uri: redirectURI()})})});
+  if (!r.ok) throw new Error('Dropbox did not accept the sign-in (' + r.status + '). Try connecting again.');
+  const j = await r.json();
+  SY.st.auth = {refresh: j.refresh_token, access: j.access_token, exp: Date.now() + j.expires_in * 1000, account: j.account_id};
+  await sSave(); await sPut('kv', null, 'pkce');
+}
+async function dbxToken() {
+  const a = SY.st.auth; if (!a) throw new Error('Not connected to Dropbox');
+  if (a.access && a.exp > Date.now() + 60000) return a.access;
+  const r = await fetch(dbxApi() + '/oauth2/token', {method: 'POST', body: new URLSearchParams({grant_type: 'refresh_token', refresh_token: a.refresh, client_id: DBX_KEY})});
+  if (r.status === 400 || r.status === 401) { SY.st.auth = null; await sSave(); SY.on = false; throw new Error('Dropbox sign-in has ended. Connect again on the Data page.'); }
+  if (!r.ok) throw new Error('Dropbox is not answering (' + r.status + ')');
+  const j = await r.json(); a.access = j.access_token; a.exp = Date.now() + j.expires_in * 1000; await sSave(); return a.access;
+}
+async function dbx(path, body, opt = {}) {
+  for (let tries = 0; tries < 5; tries++) {
+    const tok = await dbxToken();
+    const r = opt.content
+      ? await fetch(dbxContent() + '/2/' + path, {method: 'POST', headers: {Authorization: 'Bearer ' + tok, 'Dropbox-API-Arg': apiArg(body), ...(opt.data ? {'Content-Type': 'application/octet-stream'} : {})}, body: opt.data})
+      : await fetch(dbxApi() + '/2/' + path, {method: 'POST', headers: {Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    if (r.status === 401) { SY.st.auth.exp = 0; continue; }
+    if (r.status === 429 || r.status >= 500) { await sleep(2000 * (tries + 1)); continue; }
+    if (r.status === 409) { const j = await r.json().catch(() => ({})); const e = new Error(j.error_summary || 'conflict'); e.summary = j.error_summary || ''; throw e; }
+    if (!r.ok) throw new Error(`Dropbox ${path}: ${r.status}`);
+    return opt.content && !opt.data ? r : r.json();
+  }
+  throw new Error('Dropbox is busy. Lifelog will try again later.');
+}
+async function dbxList(path, recursive = false) {
+  let j; try { j = await dbx('files/list_folder', {path, recursive}); } catch (e) { if (/not_found/.test(e.summary)) return []; throw e; }
+  const out = [...j.entries];
+  while (j.has_more) { j = await dbx('files/list_folder/continue', {cursor: j.cursor}); out.push(...j.entries); }
+  return out.filter(e => e['.tag'] === 'file');
+}
+const dbxUp = (path, bytes, mode = 'overwrite') => dbx('files/upload', {path, mode, mute: true, autorename: false}, {content: true, data: bytes});
+const dbxDown = async path => (await dbx('files/download', {path}, {content: true})).arrayBuffer();
+const dbxDel = path => dbx('files/delete_v2', {path}).catch(() => {});
+
+// ---- passphrase
+async function syncKeySetup() {
+  let doc = null; try { doc = JSON.parse(td.decode(await dbxDown('/lifelog-key.json'))); } catch (e) { if (!/not_found/.test(e.summary || '')) throw e; }
+  return new Promise(done => {
+    const fresh = !doc;
+    modal(`<h2>${fresh ? 'Choose a passphrase' : 'Enter your passphrase'}</h2>
+      <p class="mute">${fresh ? 'Everything Lifelog stores in Dropbox is encrypted with it. You type it once on each device. <b>Write it down somewhere safe:</b> without it the copy in Dropbox can’t be opened (your devices keep their own copies).' : 'The passphrase you chose when you first connected Lifelog to Dropbox.'}</p>
+      <div class="form"><label>Passphrase</label><input type="password" id="spP" autocomplete="new-password">${fresh ? '<label>Again</label><input type="password" id="spP2" autocomplete="new-password">' : ''}</div>
+      <p id="spErr" class="warn"></p><div class="btns"><button class="primary" id="spOk">${fresh ? 'Encrypt and continue' : 'Unlock'}</button><button id="spNo">Cancel</button></div>`, b => {
+      $('#spP', b).focus();
+      $('#spNo', b).onclick = () => { closeModal(); done(false); };
+      $('#spOk', b).onclick = async () => {
+        const p = $('#spP', b).value, err = m => $('#spErr', b).textContent = m;
+        if (fresh && p.length < 10) return err('Use at least 10 characters: a few words work well.');
+        if (fresh && p !== $('#spP2', b).value) return err('The two don’t match.');
+        $('#spOk', b).disabled = true; err('Working…');
+        try {
+          if (fresh) {
+            const salt = crypto.getRandomValues(new Uint8Array(16)), iter = 600000, key = await deriveKey(p, salt, iter);
+            const d = {v: 1, salt: b64(salt), iter, check: b64(await seal({lifelog: 'check'}, key))};
+            await dbxUp('/lifelog-key.json', te.encode(JSON.stringify(d)), 'add');
+            SY.key = key;
+          } else {
+            const key = await deriveKey(p, unb64(doc.salt), doc.iter);
+            try { await unseal(unb64(doc.check), key); } catch (e) { $('#spOk', b).disabled = false; return err('That passphrase doesn’t open your Lifelog data.'); }
+            SY.key = key;
+          }
+          await sPut('kv', SY.key, 'key'); closeModal(); done(true);
+        } catch (e) { $('#spOk', b).disabled = false; err(e.message); }
+      };
+    });
+  });
+}
+function syncCodePrompt() {
+  modal(`<h2>Paste the code from Dropbox</h2><p class="mute">Allow Lifelog in the Dropbox page that opened, then copy the code it shows and paste it here.</p>
+    <div class="form"><label>Code</label><input id="scCode" autocomplete="off"></div><p id="scErr" class="warn"></p><div class="btns"><button class="primary" id="scOk">Connect</button></div>`, b => {
+    $('#scOk', b).onclick = async () => {
+      try { await dbxExchange($('#scCode', b).value.trim(), await sGet('kv', 'pkce')); closeModal(); await syncAfterAuth(); }
+      catch (e) { $('#scErr', b).textContent = e.message; }
+    };
+  });
+}
+
+// ---- start
+async function syncStart() {
+  await sOpen();
+  SY.st = (await sGet('kv', 'state')) || {dev: 'd' + uid().toLowerCase(), devName: devGuess(), seq: 0, cursors: {}, sent: {}};
+  await sSave();
+  // back from Dropbox's sign-in page
+  const q = new URLSearchParams(location.search);
+  if (q.get('code')) {
+    const pkce = await sGet('kv', 'pkce'); history.replaceState(null, '', location.pathname + (pkce?.back || '#/data'));
+    if (pkce && q.get('state') === pkce.state) { try { await dbxExchange(q.get('code'), pkce); await syncAfterAuth(); } catch (e) { toast(e.message, 8000); } }
+    return;
+  }
+  if (!SY.st.auth) return syncHud();
+  SY.key = await sGet('kv', 'key');
+  if (!SY.key) { syncHud(); return; }
+  await syncBegin();
+}
+async function syncAfterAuth() {
+  syncHud('Connected to Dropbox');
+  if (!(await syncKeySetup())) { toast('Dropbox is connected, but sync waits for your passphrase (Data page).'); return syncHud(); }
+  await syncBegin();
+}
+async function syncBegin() {
+  // what this device has now, so only real edits count as changes
+  SY.hash.clear();
+  for (const it of S.items.values()) SY.hash.set('items|' + it.id, fnv(JSON.stringify(it)));
+  for (const p of S.places.values()) SY.hash.set('places|' + p.id, fnv(JSON.stringify(payloadOf('places', p))));
+  for (const k of SYNC_META) { const d = (await dbGet('meta', k)) || {}; SY.meta[k] = Object.fromEntries(Object.entries(d).map(([sk, v]) => [sk, fnv(JSON.stringify(v))])); }
+  await sOpen();
+  SY.ver = new Map(); await new Promise(res => { const r = sStore('ver').openCursor(); r.onsuccess = () => { const c = r.result; if (!c) return res(); SY.ver.set(c.key, c.value); c.continue(); }; });
+  SY.on = true;
+  if (!SY.wired) {
+    SY.wired = true;
+    setInterval(() => { if (!document.hidden) syncNow('timer'); }, 5 * 60000);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) sFlush().catch(() => {}); else syncNow('back'); });
+  }
+  await syncNow('start');
+}
+async function syncDisconnect() {
+  SY.on = false; SY.st.auth = null; SY.key = null; SY.st.joined = false; SY.st.cursors = {};
+  await sSave(); await sPut('kv', null, 'key'); await sClear('outbox'); await sClear('ver'); syncHud();
+}
+// "Delete everything": this device forgets what it had synced, and fills up again from Dropbox
+async function syncForgetLocal() { if (!SY.st) return; SY.st.joined = false; SY.st.cursors = {}; SY.st.tlAt = 0; SY.st.sent = {}; await sSave(); await sClear('outbox'); await sClear('ver'); }
+
+// ---- one round: others' edits in, the Inbox, the timeline, our edits out, a daily backup
+async function syncNow(why) {
+  if (!SY.on || !SY.key || SY.busy || !navigator.onLine) return;
+  SY.busy = true; clearTimeout(SY.pt); syncHud('Syncing…');
+  let changed = 0;
+  try {
+    await sFlush();
+    if (!SY.st.joined) changed += await syncJoin();
+    changed += await syncPull();
+    changed += await syncInbox();
+    changed += await syncTimeline();
+    await syncPush();
+    await syncSnapshot();
+    SY.st.lastSync = Date.now(); SY.err = ''; await sSave();
+  } catch (e) { SY.err = e.message; console.warn('sync', e); }
+  finally { SY.busy = false; syncHud(); }
+  if (changed) { await loadState(); await recomputeSummaries(); computeEff(); indexItems(); await applyGeo(); route(); window.hudRefresh?.(); }
+}
+
+// first time on this device: start Dropbox from it, or fill it from Dropbox, or both
+async function syncJoin() {
+  const snaps = (await dbxList('/snapshots')).sort((a, b) => a.name < b.name ? 1 : -1);
+  const has = S.items.size || S.places.size;
+  if (!snaps.length) {      // Dropbox is empty: this device starts it
+    SY.st.joined = true; await sSave(); await syncSnapshot(true); await syncTimeline(true); return 0;
+  }
+  if (has) await dbxUp(`/snapshots/before-join-${SY.st.devName.replace(/\W+/g, '')}-${todayStr()}.lls`, await seal(snapshotData()), 'overwrite');   // what this device had, just in case
+  const snap = await unseal(await dbxDown(snaps.find(s => !/^before-join/.test(s.name))?.path_lower || snaps[0].path_lower));
+  const n = await applySnapshot(snap, has);
+  SY.st.cursors = {...snap.cursors}; delete SY.st.cursors[SY.st.dev]; SY.st.joined = true; await sSave();
+  return n + 1;
+}
+function snapshotData() {
+  return {at: Date.now(), app: APP_V, dev: SY.st.dev, devName: SY.st.devName, cursors: {...SY.st.cursors, [SY.st.dev]: SY.st.seq},
+    items: [...S.items.values()], places: [...S.places.values()].map(p => payloadOf('places', p)),
+    meta: Object.fromEntries(SYNC_META.map(k => [k, k === 'photoPts' ? S.pp || {} : S[k] || {}]))};
+}
+async function applySnapshot(snap, keepLocal) {
+  const remoteItems = new Set(snap.items.map(i => i.id)), remotePlaces = new Set(snap.places.map(p => p.id));
+  SY.muted++;
+  try {
+    await dbPutMany('items', snap.items);
+    await dbPutMany('places', snap.places.map(p => { const o = S.places.get(p.id); return o ? {...p, n: o.n, days: o.days} : p; }));
+    for (const k of SYNC_META) { const cur = keepLocal ? (await dbGet('meta', k)) || {} : {}; await dbPut('meta', {...cur, ...(snap.meta[k] || {})}, k); }
+  } finally { SY.muted--; }
+  for (const i of snap.items) SY.hash.set('items|' + i.id, fnv(JSON.stringify(i)));
+  for (const p of snap.places) SY.hash.set('places|' + p.id, fnv(JSON.stringify(p)));
+  if (keepLocal) {          // what only this device had goes to the others
+    for (const it of S.items.values()) if (!remoteItems.has(it.id)) { SY.hash.delete('items|' + it.id); syncTrack('items', it); }
+    for (const p of S.places.values()) if (!remotePlaces.has(p.id)) { SY.hash.delete('places|' + p.id); syncTrack('places', p); }
+    for (const k of SYNC_META) { const local = k === 'photoPts' ? S.pp || {} : S[k] || {}; const extra = Object.keys(local).filter(sk => !(sk in (snap.meta[k] || {})));
+      if (extra.length) addAll(k, extra, local); }
+  }
+  for (const k of SYNC_META) { const d = (await dbGet('meta', k)) || {}; SY.meta[k] = Object.fromEntries(Object.entries(d).map(([sk, v]) => [sk, fnv(JSON.stringify(v))])); }
+  await fetchMissingFiles(snap.items);
+  return snap.items.length;
+}
+const addAll = (k, sks, dict) => { const t = Date.now(); for (const sk of sks) addChange({s: 'meta', k, sk, v: clone(dict[sk]), t}); };
+
+async function syncPull() {
+  const mine = SY.st.dev;
+  const files = (await dbxList('/changes', true)).map(f => { const m = f.path_lower.match(/^\/changes\/([^/]+)\/(\d+)\.lls$/); return m && {dev: m[1], seq: +m[2], path: f.path_lower}; })
+    .filter(f => f && f.dev !== mine && f.seq > (SY.st.cursors[f.dev] || 0)).sort((a, b) => a.dev < b.dev ? -1 : a.dev > b.dev ? 1 : a.seq - b.seq);
+  let n = 0;
+  for (const f of files) {
+    const batch = await unseal(await dbxDown(f.path));
+    n += await applyChanges(batch);
+    SY.st.cursors[f.dev] = f.seq; (SY.st.seen ||= {})[f.dev] = {name: batch.devName, at: batch.at}; await sSave();
+  }
+  return n;
+}
+async function applyChanges(b) {
+  let n = 0; const metaW = {}, items = [];
+  SY.muted++;
+  try {
+    for (const c of b.changes) {
+      const key = vk(c), mine = SY.ver.get(key) || 0, theirsNewer = c.t > mine || (c.t === mine && b.dev > SY.st.dev);
+      if (c.s === 'items' || c.s === 'places') {
+        const hk = c.s + '|' + c.k, local = c.s === 'items' ? S.items.get(c.k) : S.places.get(c.k);
+        const localJson = local ? JSON.stringify(payloadOf(c.s, local)) : null;
+        if (c.v && localJson && JSON.stringify(c.v) === localJson) { SY.ver.set(key, Math.max(mine, c.t)); continue; }   // already the same
+        const concurrent = local && c.b !== undefined && fnv(localJson) !== c.b && mine > 0;
+        // the same text edited on two devices: keep both, oldest first (both devices end up with the same text)
+        if (concurrent && c.s === 'items' && c.v && TEXT_KINDS.has(c.v.kind) && local.text && c.v.text && !c.v.text.includes(local.text) && !local.text.includes(c.v.text)) {
+          const [older, newer] = theirsNewer ? [{t: local.text, d: SY.st.devName}, {t: c.v.text, d: b.devName}] : [{t: c.v.text, d: b.devName}, {t: local.text, d: SY.st.devName}];
+          const merged = {...(theirsNewer ? c.v : local), text: `${older.t}\n\n— also written on ${newer.d} —\n${newer.t}`, updated: Date.now()};
+          SY.muted--; try { await dbPut('items', merged); } finally { SY.muted++; }      // recorded as a new edit, so the other device gets it too
+          S.items.set(merged.id, merged); n++; continue;
+        }
+        if (!theirsNewer) continue;
+        if (c.del) { if (local) { if (c.s === 'items') { await dbDel('items', c.k); S.items.delete(c.k); } n++; } SY.hash.delete(hk); }
+        else {
+          const v = c.s === 'places' ? {...c.v, n: local?.n || 0, days: local?.days || []} : c.v;
+          await dbPut(c.s, v); (c.s === 'items' ? S.items : S.places).set(v.id, v); if (c.s === 'items') items.push(v);
+          SY.hash.set(hk, fnv(JSON.stringify(c.v))); n++;
+        }
+        SY.ver.set(key, c.t);
+      } else if (c.s === 'meta') {
+        if (!theirsNewer) continue;
+        const d = metaW[c.k] ||= (await dbGet('meta', c.k)) || {};
+        if (c.del) delete d[c.sk]; else d[c.sk] = c.v;
+        (SY.meta[c.k] ||= {})[c.sk] = c.del ? undefined : fnv(JSON.stringify(c.v)); if (c.del) delete SY.meta[c.k][c.sk];
+        SY.ver.set(key, c.t); n++;
+      }
+    }
+    for (const [k, d] of Object.entries(metaW)) await dbPut('meta', d, k);
+  } finally { SY.muted--; }
+  await new Promise(res => { const t = sdb.transaction('ver', 'readwrite'); for (const c of b.changes) t.objectStore('ver').put(SY.ver.get(vk(c)) || c.t, vk(c)); t.oncomplete = res; t.onerror = res; });
+  await fetchMissingFiles(items);
+  return n;
+}
+async function fetchMissingFiles(items) {
+  for (const it of items) for (const f of ['thumb', 'view', 'blob']) {
+    const id = it[f]; if (!id || await dbGet('blobs', id)) continue;
+    try { await dbPut('blobs', await unsealBlob(await dbxDown(`/files/${id}.lls`)), id); } catch (e) { /* not uploaded yet: next time */ }
+  }
+}
+async function syncPush() {
+  await sFlush(); await sOpen();
+  const rows = await new Promise((res, rej) => { const out = []; const r = sStore('outbox').openCursor(); r.onsuccess = () => { const c = r.result; if (!c) return res(out); out.push([c.key, c.value]); c.continue(); }; r.onerror = () => rej(r.error); });
+  if (!rows.length) return 0;
+  const last = new Map(); for (const [, c] of rows) { const p = last.get(vk(c)); last.set(vk(c), p && p.b !== undefined ? {...c, b: p.b} : c); }    // the latest of each, based on what was there first
+  const changes = [...last.values()];
+  await uploadFiles(changes.filter(c => c.s === 'items' && c.v).map(c => c.v));
+  const seq = (SY.st.seq || 0) + 1;
+  await dbxUp(`/changes/${SY.st.dev}/${String(seq).padStart(8, '0')}.lls`, await seal({dev: SY.st.dev, devName: SY.st.devName, seq, at: Date.now(), app: APP_V, changes}), 'add');
+  SY.st.seq = seq; await sSave();
+  await new Promise((res, rej) => { const t = sdb.transaction('outbox', 'readwrite'); for (const [k] of rows) t.objectStore('outbox').delete(k); t.oncomplete = res; t.onerror = () => rej(t.error); });
+  return changes.length;
+}
+async function uploadFiles(items) {        // photos and documents, once each
+  for (const it of items) for (const f of ['thumb', 'view', 'blob']) {
+    const id = it[f]; if (!id || SY.st.sent[id]) continue;
+    const bl = await dbGet('blobs', id); if (!bl || bl.size > 140e6) continue;
+    syncHud('Uploading files…'); await dbxUp(`/files/${id}.lls`, await sealBlob(bl)); SY.st.sent[id] = 1; await sSave();
+  }
+}
+// a full copy once a day: 30 daily copies, then one a month for a year
+async function syncSnapshot(force) {
+  const snaps = (await dbxList('/snapshots')).filter(f => /^\d{4}-\d\d-\d\d/.test(f.name)).sort((a, b) => a.name < b.name ? 1 : -1);
+  if (!force && snaps[0] && snaps[0].name.slice(0, 10) === todayStr()) return;
+  await syncPush(); await uploadFiles(S.items.values());
+  await dbxUp(`/snapshots/${todayStr()}-${SY.st.dev}.lls`, await seal(snapshotData()));
+  const keep = new Set(), months = new Set(), all = [{name: todayStr() + '-' + SY.st.dev + '.lls'}, ...snaps];
+  all.forEach((f, i) => { const m = f.name.slice(0, 7); if (i < 30) keep.add(f.name); else if (!months.has(m) && months.size < 12) { months.add(m); keep.add(f.name); } });
+  for (const f of snaps) if (!keep.has(f.name)) await dbxDel(f.path_lower);
+}
+// the processed Google Timeline: whoever has the newest import shares it
+async function syncTimeline(force) {
+  const info = await dbGet('meta', 'timelineInfo'), local = info?.at || 0;
+  const files = (await dbxList('/timeline')).map(f => ({at: +(f.name.match(/^days-(\d+)\.lls$/)?.[1] || 0), path: f.path_lower})).filter(f => f.at).sort((a, b) => b.at - a.at);
+  const remote = files[0]?.at || 0;
+  if (local > remote && (force || SY.st.tlAt !== local)) {
+    syncHud('Uploading the timeline…');
+    await dbxUp(`/timeline/days-${local}.lls`, await seal({at: local, info, days: await dbAll('days'), trips: await dbAll('trips'), summary: S.summary}));
+    SY.st.tlAt = local; await sSave();
+    for (const f of files.slice(1)) await dbxDel(f.path);
+    return 0;
+  }
+  if (remote > local) {
+    syncHud('Downloading the timeline…');
+    const d = await unseal(await dbxDown(files[0].path));
+    await dbClear('days'); await dbClear('trips');
+    await dbPutMany('days', d.days); await dbPutMany('trips', d.trips || []);
+    await dbPut('meta', d.summary || {}, 'summary'); await dbPut('meta', d.info, 'timelineInfo');
+    await recountPlaces(d.days);
+    SY.st.tlAt = remote; await sSave();
+    return 1;
+  }
+  return 0;
+}
+async function recountPlaces(days) {        // visits per place, counted as an import counts them
+  const n = new Map(), ds = new Map();
+  for (const r of days) for (const v of r.v) {
+    if (dayOf(v.s) !== r.date) continue;     // a visit over midnight counts once
+    n.set(v.pid, (n.get(v.pid) || 0) + 1); if (!ds.has(v.pid)) ds.set(v.pid, new Set()); ds.get(v.pid).add(r.date);
+  }
+  const all = await dbAll('places');
+  await dbPutMany('places', all.map(p => ({...p, n: n.get(p.id) || 0, days: [...(ds.get(p.id) || [])].sort()})));
+}
+
+// ---- Inbox: files you drop into Dropbox → Apps → Lifelog → Inbox are imported once, by whichever device sees them first
+async function syncInbox() {
+  const own = `/inbox/.importing-${SY.st.dev}`;
+  const files = [...await dbxList(own), ...await dbxList('/Inbox')];
+  let n = 0;
+  for (const f of files) {
+    let path = f.path_lower;
+    if (!path.startsWith(own)) {
+      try { path = (await dbx('files/move_v2', {from_path: f.path_lower, to_path: `${own}/${f.name}`, autorename: true})).metadata.path_lower; }
+      catch (e) { continue; }           // another device took it
+    }
+    syncHud('Importing ' + f.name + '…');
+    const file = new File([await dbxDown(path)], f.name);
+    let msg = null, err = '';
+    try { msg = await importInboxFile(file); } catch (e) { err = e.message; console.warn('inbox', f.name, e); }
+    if (msg) {
+      await dbxUp(`/archive/${todayStr()}-${f.name.replace(/[^\w.\-]+/g, '_')}.lls`, await sealBlob(file));
+      await dbxDel(path); n++;
+      SY.log.unshift({at: Date.now(), name: f.name, msg}); toast(`Imported from Dropbox: ${f.name} · ${msg}`, 8000);
+    } else {
+      await dbx('files/move_v2', {from_path: path, to_path: `/Inbox/Not imported/${f.name}`, autorename: true}).catch(() => {});
+      SY.log.unshift({at: Date.now(), name: f.name, msg: 'not imported: ' + (err || 'Lifelog doesn’t recognise this file')});
+    }
+    await loadState();
+  }
+  return n;
+}
+async function importInboxFile(file) {
+  const n = file.name.toLowerCase(), head = await file.slice(0, 400).text();
+  if (n.endsWith('.json')) {
+    if (/"format":\s*"lifelog-photopoints"/.test(head)) return importPhotoPoints(JSON.parse(await file.text()), () => {});
+    if (/"format":\s*"lifelog-backup"/.test(head)) return importBackup(file, () => {});
+    if (/semanticSegments|timelineObjects|"locations"|"startTime"|"visit"|"activity"/.test(head)) { const d = await importTimelineText(await file.text(), () => {}); return `timeline: ${d.toLocaleString(LANG)} days`; }
+    return null;
+  }
+  const bank = /\.(csv|tsv|txt|xlsx)$/.test(n) ? await importBankFile(file) : null;
+  if (bank) return bank;
+  if (!/\.(csv|ics|eml)$/.test(n)) return null;      // the Inbox takes data, not loose documents
+  const c = await analyzeFiles([file], null);
+  if (!c.length) return null;
+  await saveCandidates(c, true, () => {});
+  return `${c.length} item${c.length > 1 ? 's' : ''}`;
+}
+
+// ---- what you see: a line in the header, and a card on the Data page
+function syncHud(busy) {
+  if (busy) SY.status = busy;
+  const el = $('#syncHud'); if (!el) return;
+  const st = SY.st;
+  el.textContent = !st?.auth ? '' : !SY.key ? ' · sync: passphrase needed' : SY.busy ? ' · ' + (busy || SY.status) : SY.err ? ' · sync problem' : st.lastSync ? ` · synced ${new Date(st.lastSync).toLocaleTimeString(LANG, {hour: '2-digit', minute: '2-digit'})}` : '';
+  el.title = SY.err || '';
+  if ($('#v-data').classList.contains('on') && $('#syncCard') && !SY.busy) renderSyncCard();
+}
+async function renderSyncCard() {
+  const el = $('#syncCard'); if (!el || !SY.st) return;
+  const st = SY.st, ago = t => t ? fmtAgo(t) : 'never';
+  if (!DBX_KEY && !localStorage.getItem('lifelog-dbx-mock')) { el.innerHTML = `<h3>Sync and backup</h3><p class="mute"><small>Dropbox sync is being set up: Lifelog still needs its Dropbox app key.</small></p>`; return; }
+  if (!st.auth) {
+    el.innerHTML = `<h3>Sync and backup</h3><p>Keep your devices in step and your data backed up, in your own Dropbox. Everything is encrypted with a passphrase only you know.</p>
+      <p class="mute"><small>Lifelog gets a folder of its own (Dropbox → Apps → ${esc(DBX_FOLDER || 'the folder named after the app')}) and can’t see the rest of your Dropbox.</small></p><button class="primary" id="syConnect">Connect Dropbox</button>`;
+    $('#syConnect').onclick = () => dbxConnect();
+    return;
+  }
+  if (!SY.key) { el.innerHTML = `<h3>Sync and backup</h3><p>Connected to Dropbox. Enter your passphrase to start syncing.</p><button class="primary" id="syKey">Enter passphrase</button> <button id="syOff">Disconnect</button>`;
+    $('#syKey').onclick = () => syncAfterAuth(); $('#syOff').onclick = async () => { await syncDisconnect(); renderSyncCard(); }; return; }
+  const waiting = await outboxCount(), others = Object.values(st.seen || {});
+  el.innerHTML = `<h3>Sync and backup</h3>
+    <table class="mtable"><tr><td>This device</td><td>${esc(st.devName)} <a href="#" id="syName"><small>rename</small></a></td></tr>
+    <tr><td>Last synced</td><td>${SY.busy ? esc(SY.status) : ago(st.lastSync)}</td></tr>
+    <tr><td>Edits waiting to upload</td><td>${waiting.toLocaleString(LANG)}</td></tr>
+    ${others.map(o => `<tr><td>${esc(o.name)}</td><td>last edit ${ago(o.at)}</td></tr>`).join('')}</table>
+    ${SY.err ? `<p class="warn"><small>${esc(SY.err)}</small></p>` : ''}
+    <p class="mute"><small>To add new data, put the file in <b>Dropbox → Apps → ${esc(DBX_FOLDER || 'your Lifelog folder')} → Inbox</b>: a Google Timeline export, a bank export, photo locations, a setlist.fm list. The next device that syncs imports it and keeps an encrypted copy in “archive”. A full backup is made daily (30 days, then monthly for a year).</small></p>
+    ${SY.log.length ? `<ol class="mlist">${SY.log.slice(0, 5).map(l => `<li><small>${esc(l.name)} · ${esc(l.msg)}</small></li>`).join('')}</ol>` : ''}
+    <div class="btns"><button class="primary" id="syNow">Sync now</button><button id="syOff">Disconnect this device</button></div>`;
+  $('#syNow').onclick = () => syncNow('button');
+  $('#syName').onclick = async e => { e.preventDefault(); const n = prompt('Name this device (as your other devices will show it)', st.devName); if (n && n.trim()) { st.devName = n.trim().slice(0, 40); await sSave(); renderSyncCard(); } };
+  $('#syOff').onclick = async () => { if (!confirm('Stop syncing on this device? Your data stays here and in Dropbox.')) return; await syncDisconnect(); renderSyncCard(); };
+}
+const fmtAgo = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : new Date(t).toLocaleDateString(LANG, {day: 'numeric', month: 'short'}); };
+
+// ---------------------------------------------------------------- bank exports (.csv, .xlsx)
+// Finds the date, text and amount columns by their names (Swedish or English), adds only rows Lifelog
+// doesn't have yet (same day and amount as a purchase already there counts as the same), then links them
+// to visits the usual way: your shop rules and the shops you placed on the map.
+async function readXlsx(buf) {
+  const u = new Uint8Array(buf), dv = new DataView(buf), files = {};
+  let e = u.length - 22; while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) return null;
+  let p = dv.getUint32(e + 16, true); const n = dv.getUint16(e + 10, true);
+  for (let i = 0; i < n; i++) {
+    const meth = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    files[td.decode(u.slice(p + 46, p + 46 + nl))] = {meth, csize, off}; p += 46 + nl + xl + cl;
+  }
+  const read = async name => { const f = files[name]; if (!f) return null;
+    const s = f.off + 30 + dv.getUint16(f.off + 26, true) + dv.getUint16(f.off + 28, true), raw = u.slice(s, s + f.csize);
+    return td.decode(f.meth ? new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()) : raw); };
+  const xml = t => new DOMParser().parseFromString(t, 'application/xml');
+  const ss = [...(xml((await read('xl/sharedStrings.xml')) || '<a/>').getElementsByTagName('si'))].map(si => [...si.getElementsByTagName('t')].map(t => t.textContent).join(''));
+  const sheet = Object.keys(files).filter(k => /^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort((a, b) => parseInt(a.match(/\d+/)) - parseInt(b.match(/\d+/)))[0];
+  if (!sheet) return null;
+  const col = r => { let c = 0; for (const ch of r.replace(/\d+/g, '')) c = c * 26 + ch.charCodeAt(0) - 64; return c - 1; };
+  return [...xml(await read(sheet)).getElementsByTagName('row')].map(row => {
+    const out = [];
+    for (const c of row.getElementsByTagName('c')) {
+      const t = c.getAttribute('t'), v = c.getElementsByTagName('v')[0]?.textContent ?? [...c.getElementsByTagName('t')].map(x => x.textContent).join('');
+      out[col(c.getAttribute('r'))] = t === 's' ? ss[+v] : t === 'str' || t === 'inlineStr' || t === 'b' ? v : v === '' ? '' : +v;
+    }
+    return out;
+  });
+}
+function readCsv(text) {
+  text = text.replace(/^﻿/, '');
+  const first = text.split('\n').slice(0, 5).join('\n'), sep = [';', '\t', ','].sort((a, b) => first.split(b).length - first.split(a).length)[0];
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === sep) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+const BANK_COLS = {
+  date: /^(transaktionsdatum|transaktionsdag|datum|bokföringsdatum|bokföringsdag|bokförd|reskontradatum|valutadatum|date|transaction date|booking date|posted)$/,
+  text: /^(text|beskrivning|specifikation|transaktion|transaktionstext|mottagare|motpart|meddelande|rubrik|namn|description|details|merchant|payee|name)$/,
+  amount: /^(belopp|belopp i sek|summa|amount|belopp sek)$/,
+  out: /^(uttag|debet|debit|utgående)$/, in: /^(insättning|kredit|credit|ingående)$/,
+};
+function bankDate(v) {
+  if (typeof v === 'number' && v > 20000 && v < 80000) { const d = new Date(Date.UTC(1899, 11, 30) + v * 864e5); return d.toISOString().slice(0, 10); }
+  const s = String(v ?? '').trim(); let m;
+  if ((m = s.match(/^(\d{4})-?(\d\d)-?(\d\d)/))) return `${m[1]}-${m[2]}-${m[3]}`;
+  if ((m = s.match(/^(\d\d?)[./](\d\d?)[./](\d{4})/))) return `${m[3]}-${pad(+m[2])}-${pad(+m[1])}`;
+  return null;
+}
+function bankAmount(v) {
+  if (typeof v === 'number') return v;
+  let s = String(v ?? '').replace(/[\s ]|sek|kr/gi, '').replace(/−/g, '-'); if (!s) return null;
+  if (/,\d{1,2}$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); else s = s.replace(/,/g, '');
+  const n = parseFloat(s); return isNaN(n) ? null : n;
+}
+async function bankRows(file) {
+  const n = file.name.toLowerCase();
+  if (n.endsWith('.xlsx')) return readXlsx(await file.arrayBuffer());
+  if (/\.(csv|txt|tsv)$/.test(n)) {
+    const buf = await file.arrayBuffer(); let t = new TextDecoder('utf-8').decode(buf);
+    if (t.includes('�')) t = new TextDecoder('windows-1252').decode(buf);       // older Swedish bank exports
+    return readCsv(t);
+  }
+  return null;
+}
+async function importBankFile(file, dry) {
+  const rows = await bankRows(file); if (!rows) return null;
+  let h = -1, C = {};
+  for (let i = 0; i < Math.min(rows.length, 25) && h < 0; i++) {
+    const c = {}; (rows[i] || []).forEach((x, j) => { const k = String(x ?? '').trim().toLowerCase(); for (const [f, re] of Object.entries(BANK_COLS)) if ((c[f] === undefined || f === 'date' && /^(transaktions|transaction)/.test(k)) && re.test(k)) c[f] = j; });
+    if (c.date !== undefined && c.text !== undefined && (c.amount !== undefined || c.out !== undefined)) { h = i; C = c; }
+  }
+  if (h < 0) return null;
+  const head = rows[h].map(x => String(x ?? '').trim());
+  // purchases already in Lifelog, by day and amount: a bank row matches one on the same day, or within 2 days
+  // when the shop's first word is the same too (banks and card statements can date a purchase differently)
+  const have = new Map(), w1 = t => shopKey(t).split(' ')[0];
+  for (const it of S.items.values()) if (it.kind === 'transaction') { const a = amountOf(it); if (a) { const k = it.day + '|' + a.toFixed(2); if (!have.has(k)) have.set(k, []); have.get(k).push(w1(it.title)); } }
+  const taken = (day, amt, title) => {
+    const at = d => have.get(d + '|' + Math.abs(amt).toFixed(2)) || [];
+    let l = at(day); if (l.length) { l.splice(Math.max(0, l.indexOf(w1(title))), 1); return true; }
+    for (const o of [-1, 1, -2, 2]) { l = at(addDays(day, o)); const i = l.indexOf(w1(title)); if (i >= 0) { l.splice(i, 1); return true; } }
+    return false;
+  };
+  const seen = new Map(), out = [];
+  for (const r of rows.slice(h + 1)) {
+    const day = bankDate(r[C.date]), title = String(r[C.text] ?? '').trim().replace(/\s+/g, ' ');
+    let amt = C.amount !== undefined ? bankAmount(r[C.amount]) : null;
+    if (amt == null && C.out !== undefined) { const o = bankAmount(r[C.out]), i = C.in !== undefined ? bankAmount(r[C.in]) : null; amt = o ? -Math.abs(o) : i ? Math.abs(i) : null; }
+    if (!day || amt == null || !title) continue;
+    const k = day + '|' + Math.abs(amt).toFixed(2), occ = (seen.get(k + title) || 0) + 1; seen.set(k + title, occ);
+    if (taken(day, amt, title)) continue;       // already there
+    const id = 'bank-' + fnv(`${day}|${title}|${amt.toFixed(2)}|${occ}`).toString(36);
+    if (S.items.has(id)) continue;
+    const amount = `${Math.abs(amt).toLocaleString('en', {minimumFractionDigits: 2, maximumFractionDigits: 2}).replace(/,/g, ' ')} SEK`;
+    const extra = Object.fromEntries(head.map((x, j) => [x, r[j]]).filter(([x, v], j) => x && v !== '' && v != null && ![C.date, C.text, C.amount, C.out, C.in].includes(j)).slice(0, 6).map(([x, v]) => [x, String(v)]));
+    out.push({id, kind: 'transaction', title, text: (amt > 0 ? '+' : '') + amount, tags: amt > 0 ? ['Income'] : [], url: '', src: 'bank', created: Date.now(), updated: Date.now(),
+      meta: {Amount: (amt > 0 ? '+' : '') + amount, From: file.name, ...extra}, t: day + 'T00:00', day, ll: null, llSrc: null, allDay: true});
+  }
+  if (dry) return {rows: rows.length - h - 1, add: out};
+  if (!out.length) return 'bank file: nothing new';
+  await dbPutMany('items', out);
+  for (const it of out) S.items.set(it.id, it);
+  indexItems(); await applyShopRules(); await applyGeo();
+  const days = [...new Set(out.map(i => i.day))].sort();
+  return `${out.length} new transaction${out.length > 1 ? 's' : ''} · ${days[0]}${days.length > 1 ? ' – ' + days[days.length - 1] : ''}`;
+}
+// a bank file picked or dropped by hand: show what's new before adding it
+async function bankFileDialog(file) {
+  if (!/\.(csv|txt|tsv|xlsx)$/i.test(file.name)) return false;
+  let r; try { r = await importBankFile(file, true); } catch (e) { console.warn(e); return false; }
+  if (!r) return false;
+  $('#toast').hidden = true;
+  const days = [...new Set(r.add.map(i => i.day))].sort(), sum = r.add.reduce((t, i) => t + (i.tags.includes('Income') ? 0 : amountOf(i) || 0), 0);
+  modal(`<h2>Bank file</h2><p>${esc(file.name)}: ${r.rows.toLocaleString(LANG)} rows, <b>${r.add.length.toLocaleString(LANG)} new</b>${r.add.length ? ` (${days[0]} – ${days[days.length - 1]})` : ''}.${r.rows > r.add.length ? ` The other ${(r.rows - r.add.length).toLocaleString(LANG)} are already in Lifelog.` : ''}</p>
+    ${r.add.length ? `<table class="mtable">${r.add.slice(0, 8).map(i => `<tr><td>${i.day}</td><td>${esc(i.title)}</td><td class="num">${esc(i.text)}</td></tr>`).join('')}${r.add.length > 8 ? `<tr><td colspan="3" class="mute">and ${r.add.length - 8} more · ${Math.round(sum).toLocaleString(LANG)} SEK spent in all</td></tr>` : ''}</table>` : ''}
+    <div class="btns">${r.add.length ? `<button class="primary" id="bfOk">Add ${r.add.length} purchase${r.add.length > 1 ? 's' : ''}</button>` : ''}<button id="bfNo">${r.add.length ? 'Cancel' : 'Close'}</button></div>`, b => {
+    $('#bfNo', b).onclick = closeModal;
+    if ($('#bfOk', b)) $('#bfOk', b).onclick = async () => { $('#bfOk', b).disabled = true; const msg = await importBankFile(file); closeModal(); toast(msg, 6000); route(); };
+  });
+  return true;
+}

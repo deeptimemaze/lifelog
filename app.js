@@ -134,14 +134,16 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 51, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
-const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
-const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
+const APP_V = 52, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+// every write also tells sync.js, which records edits to purchases, notes, places and your corrections
+const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
+const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
 const dbClear = s => rq(os(s, 'readwrite').clear());
 function dbPutMany(s, arr, keyFn) {
   return new Promise((res, rej) => {
     const t = db.transaction(s, 'readwrite'), o = t.objectStore(s);
     for (const v of arr) keyFn ? o.put(v, keyFn(v)) : o.put(v);
+    if (s === 'items' || s === 'places') for (const v of arr) syncTrack(s, v);
     t.oncomplete = res; t.onerror = () => rej(t.error);
   });
 }
@@ -2391,6 +2393,7 @@ function pickFiles(ctxDay) {
   inp.onchange = async () => {
     const files = [...inp.files]; if (!files.length) return;
     toast(`Reading ${files.length} file(s)…`, 0);
+    if (files.length === 1 && await bankFileDialog(files[0])) return;
     const cands = await analyzeFiles(files, ctxDay);
     $('#toast').hidden = true;
     if (cands.length) reviewImport(cands);
@@ -3075,6 +3078,7 @@ async function renderData() {
   const persisted = navigator.storage?.persisted ? await navigator.storage.persisted() : false;
   const named = [...S.places.values()].filter(p => p.g).length;
   $('#v-data').innerHTML = `<div class="datagrid">
+    <div class="card" id="syncCard"></div>
     <div class="card"><h3>Appearance</h3>
       <p class="mute"><small>Light or dark. “Same as device” switches with your phone or computer.</small></p>
       ${[['auto', 'Same as device'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<label><input type="radio" name="theme" value="${v}" ${(S.settings.theme || 'auto') === v ? 'checked' : ''}> ${l}</label>`).join('')}</div>
@@ -3170,8 +3174,10 @@ async function renderData() {
   $('#wipe').onclick = async () => {
     if (!confirm('Delete ALL Lifelog data on this device: timeline, places, notes, photos and files? This cannot be undone.')) return;
     for (const s of ['days', 'places', 'trips', 'items', 'blobs', 'meta']) await dbClear(s);
+    await syncForgetLocal();      // still connected: Dropbox fills this device up again
     location.reload();
   };
+  renderSyncCard();
 }
 
 async function exportBackup(withTl, withFiles, onProg, opt = {}) {
@@ -3277,6 +3283,7 @@ async function loadState() {
 async function boot() {
   await openDB();
   await loadState();
+  syncStart().catch(e => console.warn('sync', e));
   setTimeout(() => findPhantoms().catch(console.error), 2500);
   setTimeout(() => updateWeatherQuietly(), 6000);
   // shops placed before visits from the GPS track were saved: save them once
@@ -3297,13 +3304,14 @@ async function boot() {
     if (files.length === 1 && /\.json$/i.test(files[0].name) && files[0].size > 1e6 && confirm('Import this as Google Timeline data?')) {
       toast('Importing timeline…', 0); await importTimelineText(await files[0].text(), m => toast(m, 0)); toast('Timeline imported'); return go('#/overview');
     }
+    if (files.length === 1 && await bankFileDialog(files[0])) return;
     const c = await analyzeFiles(files, $('#v-day').classList.contains('on') ? S.day : null); if (c.length) reviewImport(c);
   });
   window.addEventListener('hashchange', route);
   route();
   // status line in the header
-  const hud = () => { $('#hud').textContent = `${Object.keys(S.summary).length.toLocaleString(LANG)} days · ${[...S.places.values()].filter(p => !p.alias).length.toLocaleString(LANG)} places · ${S.items.size.toLocaleString(LANG)} items · v${APP_V}`; };
-  hud(); setInterval(hud, 60000);
+  const hud = window.hudRefresh = () => { $('#hud').textContent = `${Object.keys(S.summary).length.toLocaleString(LANG)} days · ${[...S.places.values()].filter(p => !p.alias).length.toLocaleString(LANG)} places · ${S.items.size.toLocaleString(LANG)} items · v${APP_V}`; };
+  hud(); setInterval(hud, 60000); syncHud();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     // an open page keeps running its old code: look for a new version when you come back to it, and say so
     const had = !!navigator.serviceWorker.controller;

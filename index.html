@@ -28,7 +28,7 @@ document.documentElement.classList.toggle('dark',dk);document.querySelector('met
     <a href="#/search" data-v="search">Search</a>
     <a href="#/data" data-v="data">Data</a>
   </nav>
-  <span id="hud" class="hud"></span>
+  <span class="hud"><span id="hud"></span><span id="syncHud"></span></span>
 </header>
 
 <main>
@@ -87,6 +87,7 @@ document.documentElement.classList.toggle('dark',dk);document.querySelector('met
 
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/full.umd.js"></script>
+<script src="sync.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
