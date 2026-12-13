@@ -131,7 +131,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 36, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 37, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -202,13 +202,30 @@ function visitFor(it, vis) {
   if (it.ll && it.llSrc !== 'timeline' && p?.ll && hav(it.ll, p.ll) > 500) return null;
   return v;
 }
+// purchases that belong to a trip: a taxi receipt to the car ride, a ticket to the train
+const RIDE_TX = /\btaxi\b|\buber\b|\bbolt\b|cabonline|\blyft\b|free ?now|topcab|taxikurir/i;
+const CARLIKE = new Set(['IN_PASSENGER_VEHICLE', 'IN_TAXI', 'IN_VEHICLE', 'DRIVING']);
+const isRideTx = it => it.kind === 'transaction' && (RIDE_TX.test(it.title || '') || (it.tags || []).some(t => /^taxi/i.test(t)));
+function tripFor(it, acts) {
+  if (it.trip === 'none' || it.link === 'none' || it.kind === 'diary') return null;
+  if (it.trip) { const a = acts.find(a => actKey(a) === it.trip); return a ? {a, how: 'you'} : null; }
+  if (it.pid || !isRideTx(it)) return null;
+  const cars = acts.filter(a => CARLIKE.has(effMode(a)) && dayOf(a.e) >= it.day && dayOf(a.s) <= it.day);
+  if (!cars.length) return null;
+  if (it.allDay) { const tx = cars.filter(a => effMode(a) === 'IN_TAXI'); return cars.length === 1 ? {a: cars[0], how: 'auto'} : tx.length === 1 ? {a: tx[0], how: 'auto'} : null; }
+  // you pay when the ride ends: during the ride, or up to 45 min after it
+  const best = cars.map(a => ({a, d: it.t < a.s ? minsBetween(it.t, a.s) + 60 : it.t <= a.e ? 0 : minsBetween(a.e, it.t)})).filter(x => x.d <= 45).sort((x, y) => x.d - y.d)[0];
+  return best ? {a: best.a, how: 'auto'} : null;
+}
+const tripLabel = a => `${mode(effMode(a)).i} ${mode(effMode(a)).l} ${hm(a.s)}–${hm(a.e)} · ${fmtKm(effDist(a))}`;
+
 // link every purchase whose shop has a rule, on days you were at that place
 async function applyShopRules(only) {
   const rules = only ? {[only]: S.shopFix[only]} : S.shopFix;
   if (!Object.keys(rules).length) return 0;
   let n = 0;
   for (const it of S.items.values()) {
-    if (it.kind !== 'transaction' || it.link === 'none' || it.link === 'manual') continue;
+    if (it.kind !== 'transaction' || it.link === 'none' || it.link === 'manual' || (it.trip && it.trip !== 'none')) continue;
     const pid = rules[itemShopKey(it)];
     if (!pid || (it.pid && rootOf(it.pid) === rootOf(pid))) continue;
     const rec = await dbGet('days', it.day); if (!rec) continue;
@@ -1358,8 +1375,14 @@ async function renderDay(date) {
   const entries = [];
   vis.forEach((v, vi) => entries.push({t: v.s < date ? date + 'T00:00' : v.s, type: 'visit', v, vi}));
   for (const a of rec.a) if (!hidden.has(a)) entries.push({t: a.s, type: 'act', a});
-  const attached = new Set();
+  const attached = new Set(), tripItems = new Map();
   for (const it of items) {
+    if (lunchTx.has(it)) continue;
+    const ta = tripFor(it, rec.a.filter(a => !hidden.has(a)));
+    if (ta) { if (!tripItems.has(ta.a)) tripItems.set(ta.a, []); tripItems.get(ta.a).push(it); attached.add(it); }
+  }
+  for (const it of items) {
+    if (attached.has(it)) continue;
     const v = lunchTx.get(it) || visitFor(it, vis);
     if (v) { (v.items ||= []).push(it); attached.add(it); }
   }
@@ -1413,7 +1436,7 @@ async function renderDay(date) {
       const m0 = minOfDay(a.s, date), m1 = minOfDay(a.e, date);
       const inside = rec.p.map((p, i) => i).filter(i => rec.p[i][2] >= m0 && rec.p[i][2] <= m1);
       const driftShare = inside.length >= 3 ? inside.filter(i => drift.bad.has(i)).length / inside.length : 0;
-      return `<li class="act" data-ai="${rec.a.indexOf(a)}" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(effDist(a))} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}${fixed && (fixed.m && fixed.m !== a.mode || fixed.dist != null) ? ' <span title="Corrected by you">✎</span>' : ''}${iss ? ` <span class="warn" title="${esc(iss.msg)}">⚠︎ ${esc(iss.msg)}</span>` : ''}${driftShare >= 0.3 ? ` <span class="warn" title="Many GPS points during this trip are drift, so the trip may not have happened">⚡ ${Math.round(driftShare * 100)}% GPS drift, maybe not a real trip</span>` : ''}</div></li>`;
+      return `<li class="act" data-ai="${rec.a.indexOf(a)}" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(effDist(a))} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}${fixed && (fixed.m && fixed.m !== a.mode || fixed.dist != null) ? ' <span title="Corrected by you">✎</span>' : ''}${iss ? ` <span class="warn" title="${esc(iss.msg)}">⚠︎ ${esc(iss.msg)}</span>` : ''}${driftShare >= 0.3 ? ` <span class="warn" title="Many GPS points during this trip are drift, so the trip may not have happened">⚡ ${Math.round(driftShare * 100)}% GPS drift, maybe not a real trip</span>` : ''}${tripItems.get(a) ? `<div class="attached">${tripItems.get(a).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
     }
     if (e.type === 'pleg') {
       const l = e.l, min = l.m1 - l.m0;
@@ -1598,6 +1621,13 @@ async function openItem(id) {
   const visits = rec ? dayVisitsOf(rec) : [];
   const sk = it.title ? itemShopKey(it) : '', rule = S.shopFix[sk];
   const at = visitFor(it, visits);
+  const acts = rec ? rec.a : [], ta = it.kind === 'transaction' ? tripFor(it, acts) : null;
+  const tripHtml = it.kind !== 'transaction' || !acts.length ? '' : ta
+    ? `<div class="linkbox">🚕 Part of your trip <b>${esc(tripLabel(ta.a))}</b> <span class="mute"><small>${ta.how === 'auto' ? `(linked automatically: a taxi receipt ${it.allDay ? 'and the only car ride that day' : 'paid at the end of a car ride'})` : '(linked by you)'}</small></span>
+       <div class="btns"><button id="tUnlink">Not part of this trip</button>${isRideTx(it) && effMode(ta.a) !== 'IN_TAXI' ? '<button id="tTaxi">Mark the trip as taxi</button>' : ''}</div></div>`
+    : at ? '' : `<div class="linkbox"><label for="tSel">Part of a trip this day?</label>
+       <select id="tSel"><option value="">— choose a trip —</option>${acts.map(a => `<option value="${esc(actKey(a))}">${esc(tripLabel(a))}</option>`).join('')}</select>
+       <div class="btns"><button id="tLink">Link to trip</button></div></div>`;
   const linkHtml = at ? `<div class="linkbox">📍 Part of your visit at <a href="#" id="iPlace">${esc(placeName(at.pid))}</a> <span class="mute">${hm(at.s < it.day ? it.day + 'T00:00' : at.s)}–${dayOf(at.e) > it.day ? '→' : hm(at.e)}</span>
       <span class="mute">${it.link === 'rule' ? '(linked by your rule for this shop)' : it.link === 'script' ? '(matched by the transaction script)' : it.link === 'auto' ? '(' + esc(it.linkWhy || 'linked automatically') + ')' : !it.pid ? '(taken during the visit)' : ''}</span>
       <div class="btns"><button id="iUnlink">Not part of this visit</button>${rule ? '<button id="iForget">Stop linking this shop automatically</button>' : ''}</div></div>`
@@ -1620,7 +1650,8 @@ async function openItem(id) {
     ${it.tags?.length ? `<p>${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}</p>` : ''}
     <dl class="meta">${metaRows}${it.fname ? `<dt>File</dt><dd>${esc(it.fname)}${it.size ? ' · ' + (it.size / 1e6).toFixed(1) + ' MB' : ''}${!it.blob && it.kind !== 'photo' ? ' (not stored)' : ''}</dd>` : ''}
       ${it.ll && !it.pid ? `<dt>Location</dt><dd>${it.ll[0].toFixed(5)}, ${it.ll[1].toFixed(5)} <span class="mute">(${it.llSrc === 'timeline' ? 'from your timeline' : it.llSrc === 'manual' ? 'set by you' : 'from file'})</span></dd>` : ''}</dl>
-    ${linkHtml}
+    ${ta ? '' : linkHtml}
+    ${tripHtml}
     ${billHtml}
     <div class="btns">
       <button class="primary" id="iEdit">Edit</button>
@@ -1629,6 +1660,9 @@ async function openItem(id) {
       <button class="danger" id="iDel" style="margin-left:auto">Delete</button>
     </div>`, b => {
     $('#iEdit', b).onclick = () => editItem(it);
+    if ($('#tLink', b)) $('#tLink', b).onclick = async () => { const k = $('#tSel', b).value; if (!k) return toast('Choose a trip'); it.pid = null; delete it.link; it.trip = k; await saveItem(it); closeModal(); route(); toast('Linked to the trip'); };
+    if ($('#tUnlink', b)) $('#tUnlink', b).onclick = async () => { it.trip = 'none'; await saveItem(it); closeModal(); route(); toast('Not part of the trip'); };
+    if ($('#tTaxi', b)) $('#tTaxi', b).onclick = async () => { it.trip = actKey(ta.a); await saveItem(it); await setModes([{rec, a: ta.a, m: 'IN_TAXI'}]); closeModal(); route(); toast('The trip is now a taxi ride'); };
     const setBill = async (payee, val, msg) => {
       if (payee) { if (val == null) delete S.billFix[bk]; else S.billFix[bk] = val; await dbPut('meta', S.billFix, 'billFix'); if (val != null) for (const o of S.items.values()) if (o.kind === 'transaction' && shopKey(o.title) === bk && o.bill != null) { delete o.bill; await dbPut('items', o); } }
       if (!payee || val == null) { if (val == null) delete it.bill; else it.bill = val; await dbPut('items', it); }
@@ -1646,7 +1680,7 @@ async function openItem(id) {
     if ($('#iForget', b)) $('#iForget', b).onclick = async () => { delete S.shopFix[sk]; await dbPut('meta', S.shopFix, 'shopFix'); toast(`New purchases from “${it.title}” won't be linked automatically`); openItem(it.id); };
     if ($('#iLink', b)) $('#iLink', b).onclick = async () => {
       const pid = $('#iVisit', b).value; if (!pid) return toast('Choose a visit');
-      linkItem(it, pid, 'manual', visits); await saveItem(it);
+      linkItem(it, pid, 'manual', visits); delete it.trip; await saveItem(it);
       let n = 0;
       if ($('#iRule', b)?.checked) { S.shopFix[sk] = pid; await dbPut('meta', S.shopFix, 'shopFix'); n = await applyShopRules(sk); }
       closeModal(); route();
@@ -2067,6 +2101,10 @@ function openAct(rec, i) {
       <dt>Duration</dt><dd>${fmtDur(st.min)}</dd><dt>Average speed</dt><dd>${Math.round(kmh)} km/h</dd>
       <dt>Google said</dt><dd>${mode(a.mode).i} ${esc(mode(a.mode).l)}${fix && fix.m !== a.mode ? ' · <b>you changed it</b>' : ''}</dd></dl>
     ${iss ? `<div class="warnbox">⚠︎ ${esc(iss.msg)}. ${iss.sug ? `Probably <b>${mode(iss.sug).i} ${esc(mode(iss.sug).l)}</b>?` : ''}${iss.dist != null ? `Probably a GPS glitch. <button id="aDist">Use straight-line distance (${fmtKm(iss.dist)})</button>` : ''}</div>` : ''}
+    ${(() => { const day = dayOf(a.s), its = [...(S.byDay.get(day) || []), ...(dayOf(a.e) !== day ? S.byDay.get(dayOf(a.e)) || [] : [])].filter(i => i.kind === 'transaction');
+      const mine = its.filter(i => tripFor(i, rec.a)?.a === a), free = its.filter(i => !mine.includes(i) && !i.pid && !S.recurring?.has(i.id));
+      return `<h3>Purchases</h3>${mine.length ? `<div class="attached">${mine.map(i => `<span class="att" data-tid="${i.id}">💳 ${esc(i.title)} <b>${esc(i.meta?.Amount || '')}</b></span>`).join('')}</div>` : '<p class="mute"><small>No purchase linked to this trip.</small></p>'}
+        ${free.length ? `<div class="btns"><select id="aTx"><option value="">— link a purchase from this day —</option>${free.map(i => `<option value="${i.id}">${i.allDay ? '' : hm(i.t) + ' '}${esc(i.title)} · ${esc(i.meta?.Amount || '')}</option>`).join('')}</select><button id="aTxLink">Link</button></div>` : ''}`; })()}
     <h3>Means of transport</h3>
     <div class="chips modechips">${choices.map(k => `<button type="button" data-m="${k}" class="${k === cur ? 'on' : ''}">${MODES[k].i} ${esc(MODES[k].l)}</button>`).join('')}</div>
     <div class="btns"><button class="primary" id="aSave">Save</button>
@@ -2077,6 +2115,8 @@ function openAct(rec, i) {
     const done = async ch => { await setModes(ch); closeModal(); route(); };
     $('#aSave', b).onclick = () => done([{rec, a, m: pick}]);
     $('#aCancel', b).onclick = closeModal;
+    if ($('#aTxLink', b)) $('#aTxLink', b).onclick = async () => { const it = S.items.get($('#aTx', b).value); if (!it) return toast('Choose a purchase'); it.pid = null; delete it.link; it.trip = actKey(a); await saveItem(it); closeModal(); route(); toast(`${it.title} linked to the trip`); };
+    $$('[data-tid]', b).forEach(x => x.onclick = () => openItem(x.dataset.tid));
     if ($('#aOk', b)) $('#aOk', b).onclick = () => done([{rec, a, m: cur}]);
     if ($('#aReset', b)) $('#aReset', b).onclick = () => done([{rec, a, reset: true}]);
     if ($('#aDist', b)) $('#aDist', b).onclick = () => done([{rec, a, dist: iss.dist}]);
