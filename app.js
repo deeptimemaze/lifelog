@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 47, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 48, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -160,8 +160,8 @@ const S = {
   visitFix: {},         // "start|end|pid" -> pid   (one visit reassigned to another place)
   lunchByDay: new Map(), // date -> [pid] places where you paid for lunch but no visit was linked
   shopFix: {},          // normalised shop name -> pid  (purchases from this shop belong to visits there)
-  billFix: {},
-  shopGeo: {},          // shop name -> {ll, name}: where you placed it on the map (all purchases with that name)          // normalised payee -> true (always a bill) | false (never a bill); single purchases: it.bill
+  billFix: {},          // normalised payee -> true (always a bill) | false (never a bill); single purchases: it.bill
+  shopGeo: {},          // shop name -> {ll, name}: where you placed it on the map (all purchases with that name)
 };
 // Items can belong to a visit: it.pid = place, it.link = 'manual' | 'rule' | 'script' | 'none' (unlinked by you)
 const shopKey = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
@@ -300,7 +300,7 @@ function findDuplicates() {
   }
 }
 function indexItems() {
-  S.byDay = new Map();
+  S.byDay = new Map(); usualCache.clear();
   findDuplicates();
   for (const it of S.items.values()) {
     if (S.dupOf.has(it.id)) continue;
@@ -327,7 +327,7 @@ function indexItems() {
     const pri = /\blunch/i.test(tags) ? 1 : /restaurang/i.test(tags) ? 2 : /livsmedel/i.test(tags) && Math.abs(amount) <= 150 ? 3 : 0;
     if (!pri) continue;
     const key = shopKey(it.title), word = key.split(' ').find(t => t.length >= 3 && !GEN.has(t));
-    const g = S.shopGeo?.[shopKey(it.title)], gp = g ? nearestPlace(g.ll, 150) : null;
+    const g = S.shopGeo?.[geoKeyFor(it.title)], gp = g ? nearestPlace(g.ll, 150) : null;
     const pids = [...new Set([gp, shopPid.get(key), ...(gp ? [] : byWord.get(word) || [])].filter(Boolean))];
     if (!pids.length) continue;
     if (!S.lunchByDay.has(it.day)) S.lunchByDay.set(it.day, []);
@@ -734,6 +734,7 @@ async function importTimelineText(text, onProg = () => {}) {
   await dbPut('meta', {at: Date.now(), visits: n.visits.length, acts: n.acts.length, pts: n.pts.length}, 'timelineInfo');
   S.summary = summary; S.places = places; S.trips = trips; S.drift = null; S.pat = null;
   computeEff();
+  if (Object.keys(S.shopGeo || {}).length) { onProg('Checking shops you placed on the map…'); await applyGeo(); }
   onProg(`Done: ${days.size.toLocaleString()} days, ${places.size.toLocaleString()} places.`);
   return days.size;
 }
@@ -1392,7 +1393,7 @@ async function renderDay(date) {
       note: `not in Google Timeline: you ${L1.paid.pri === 3 ? 'bought food' : 'paid'} at ${L1.paid.title}${L1.paid.amount ? ` (${Math.round(L1.paid.amount)} SEK)` : ''}${L1.unknown ? ', a shop Google never recorded, so the spot is unknown' : ''}; time from ${L1.endsStay ? 'the break between your work stays' : L1.before ? 'when you arrived at work' : L1.how}`};
     const parts = L1.before ? [lunch, v] : [...(L1.s > v.s ? [before] : []), lunch, ...(L1.e < v.e && !L1.endsStay ? [after] : [])];
     if (L1.endsStay && L1.e > v.e) { const nx = vis[i + 1]; if (nx && nx.s < L1.e) vis[i + 1] = {...nx, s: L1.e, d: undefined}; }
-    if (L1.tx) for (const it of items) if (it !== L1.tx && it.kind === 'transaction' && !it.pid && it.title === L1.tx.title && !S.recurring.has(it.id)) lunchTx.set(it, lunch);
+    if (L1.tx) for (const it of items) if (it !== L1.tx && it.kind === 'transaction' && !it.pid && it.link !== 'none' && it.title === L1.tx.title && !S.recurring.has(it.id)) lunchTx.set(it, lunch);
     if (L1.endsStay) before.e = L1.s;
     vis.splice(i, 1, ...parts); i += parts.length - 1;
     if (L1.tx) lunchTx.set(L1.tx, lunch);
@@ -1415,10 +1416,10 @@ async function renderDay(date) {
     const q = S.places.get(v.pid);
     if (!FOOD.has(placeCat(q)) && placeCat(q) !== 'grocery') { v.shop = it.title; v.shopAt = true; }
     lunchTx.set(it, v); taken.add(v);
-    for (const o of items) if (o !== it && o.kind === 'transaction' && !o.pid && o.title === it.title && !lunchTx.has(o)) lunchTx.set(o, v);
+    for (const o of items) if (o !== it && o.kind === 'transaction' && !o.pid && o.link !== 'none' && !S.recurring.has(o.id) && o.title === it.title && !lunchTx.has(o)) lunchTx.set(o, v);
   }
   // any lunch purchase still loose (a second one, a coffee) joins the day's lunch
-  const dayLunch = vis.find(v => v.purpose === 'lunch' || v.lunchAtWork || v.inferred);
+  const dayLunch = vis.find(v => v.purpose === 'lunch' || v.lunchAtWork || (v.inferred && !v.gps));
   if (dayLunch) for (const it of items) {
     if (it.kind !== 'transaction' || it.pid || it.link === 'none' || lunchTx.has(it) || S.recurring.has(it.id) || !/\blunch/i.test((it.tags || []).join(' '))) continue;
     if (!it.allDay && Math.abs(minOfDay(it.t, date) - minOfDay(dayLunch.s, date)) > 90) continue;
@@ -1859,7 +1860,26 @@ function gpsStay(date, rec, ll, it, routes = []) {
 }
 // Located purchases: link to Google's visit nearby, or save a visit found in the GPS track
 // (stored in the day like Google's own visits, marked gps, so it counts everywhere)
-async function persistGpsVisits(date, rec, only) {
+// one day at a time: opening a day, the start-up recheck and redraws can ask at the same moment
+const gpsLock = new Map();
+function persistGpsVisits(date, rec, only) {
+  const run = (gpsLock.get(date) || Promise.resolve()).then(async () => {
+    const fresh = await dbGet('days', date); if (!fresh) return 0;
+    const n = await persistGpsVisits0(date, fresh, only);
+    if (rec && rec !== fresh) Object.assign(rec, fresh);
+    return n;
+  });
+  gpsLock.set(date, run.catch(() => 0));
+  return run;
+}
+async function persistGpsVisits0(date, rec, only) {
+  // a purchase linked through a placed shop whose visit has gone (timeline imported again, a backup without
+  // the timeline): look it up again
+  const have = new Set(dayVisitsOf(rec).map(v => v.pid));
+  for (const it of S.byDay.get(date) || []) if (it.link === 'geo' && it.pid && !have.has(rootOf(it.pid))) {
+    if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; }
+    it.pid = null; delete it.link; delete it.linkWhy; it.t = it.day + 'T00:00'; it.allDay = true; await dbPut('items', it);
+  }
   const its = (S.byDay.get(date) || []).filter(it => it.kind === 'transaction' && !it.pid && it.link !== 'none' && !(it.trip && it.trip !== 'none') && !S.recurring?.has(it.id) && !S.dupOf?.has(it.id) && geoOf(it) && (!only || only(it)));
   if (!its.length || !rec?.v) return 0;
   let n = 0, dayChanged = false, routes = null;
@@ -1889,7 +1909,7 @@ async function persistGpsVisits(date, rec, only) {
   return n;
 }
 async function applyGeo(only) {
-  const days = [...new Set([...S.items.values()].filter(it => it.kind === 'transaction' && !it.pid && it.link !== 'none' && geoOf(it) && (!only || only(it))).map(it => it.day))].sort();
+  const days = [...new Set([...S.items.values()].filter(it => it.kind === 'transaction' && (!it.pid || it.link === 'geo') && it.link !== 'none' && geoOf(it) && (!only || only(it))).map(it => it.day))].sort();
   let n = 0;
   for (const d of days) { const rec = await dbGet('days', d); if (rec) n += await persistGpsVisits(d, rec, only); }
   computeEff(); S.pat = null; await dbPut('meta', S.summary, 'summary'); indexItems();
@@ -1899,7 +1919,7 @@ async function removeGpsVisit(date, gv) {
   const rec = await dbGet('days', date); if (!rec) return;
   rec.v = rec.v.filter(v => !(v.gps && v.s === gv.s && v.pid === gv.pid)); await dbPut('days', rec);
   const q = S.places.get(gv.pid); if (q) { q.n = Math.max(0, (q.n || 1) - 1); if (!rec.v.some(v => rootOf(v.pid) === rootOf(q.id))) q.days = (q.days || []).filter(d => d !== date); await dbPut('places', q); }
-  for (const id of gv.gps?.tx || []) { const it = S.items.get(id); if (!it) continue; it.pid = null; it.link = 'none'; it.linkWhy = 'you removed the visit found in the GPS track'; it.t = it.day + 'T00:00'; it.allDay = true; await dbPut('items', it); }
+  for (const id of gv.gps?.tx || []) { const it = S.items.get(id); if (!it) continue; if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; } it.pid = null; it.link = 'none'; it.linkWhy = 'you removed the visit found in the GPS track'; it.t = it.day + 'T00:00'; it.allDay = true; await dbPut('items', it); }
   S.summary[date] = summarizeDay(rec); await dbPut('meta', S.summary, 'summary'); computeEff(); S.pat = null; indexItems();
 }
 
