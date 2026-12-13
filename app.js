@@ -131,7 +131,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 38, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 39, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -248,7 +248,7 @@ function findRecurring() {
   S.recurring = new Set(); S.recurPayee = new Map();
   const mine = new Map();
   for (const it of S.items.values()) {
-    if (it.kind !== 'transaction') continue;
+    if (it.kind !== 'transaction' || S.dupOf?.has(it.id)) continue;
     const k = shopKey(it.title); if (!k) continue;
     // your choices first: this purchase, then this payee
     if (it.bill === true || (BF[k] === true && it.bill !== false)) { S.recurring.add(it.id); if (!mine.has(k)) mine.set(k, []); mine.get(k).push(it); continue; }
@@ -273,9 +273,33 @@ function findRecurring() {
     S.recurPayee.set(k, {title: list[0].title, med, months: months.size});
   }
 }
+// the same payment imported twice from two different files (same day, same amount): counted once
+const txFamily = it => String(it.id).replace(/\d+$/, '');
+function findDuplicates() {
+  S.dupOf = new Map(); S.dupsOf = new Map();
+  const by = new Map();
+  for (const it of S.items.values()) {
+    if (it.kind !== 'transaction' || it.notDup) continue;
+    const k = it.day + '|' + amountOf(it).toFixed(2); if (!amountOf(it)) continue;
+    if (!by.has(k)) by.set(k, []); by.get(k).push(it);
+  }
+  const score = it => (it.pid ? 4 : 0) + (it.trip ? 4 : 0) + (it.tags?.length ? 2 : 0) + (it.bill != null ? 1 : 0);
+  for (const list of by.values()) {
+    if (list.length < 2 || new Set(list.map(txFamily)).size < 2) continue;
+    // one copy per file: pair each file's copies with the best copy from the other files
+    const fams = new Map(); for (const it of list) { if (!fams.has(txFamily(it))) fams.set(txFamily(it), []); fams.get(txFamily(it)).push(it); }
+    const main = [...fams.values()].sort((a, b) => Math.max(...b.map(score)) - Math.max(...a.map(score)) || b.length - a.length)[0];
+    for (const [f, its] of fams) {
+      if (its === main) continue;
+      its.forEach((it, i) => { const prim = main[i]; if (!prim) return; S.dupOf.set(it.id, prim.id); if (!S.dupsOf.has(prim.id)) S.dupsOf.set(prim.id, []); S.dupsOf.get(prim.id).push(it.id); });
+    }
+  }
+}
 function indexItems() {
   S.byDay = new Map();
+  findDuplicates();
   for (const it of S.items.values()) {
+    if (S.dupOf.has(it.id)) continue;
     if (!S.byDay.has(it.day)) S.byDay.set(it.day, []);
     S.byDay.get(it.day).push(it);
   }
@@ -293,7 +317,7 @@ function indexItems() {
   findRecurring();
   S.lunchByDay = new Map();
   for (const it of S.items.values()) {
-    if (S.recurring.has(it.id)) continue;
+    if (S.recurring.has(it.id) || S.dupOf.has(it.id)) continue;
     if (it.kind !== 'transaction' || it.pid) continue;
     const tags = (it.tags || []).join(' '), amount = parseFloat(String(it.meta?.Amount || '').replace(/[^\d.-]/g, ''));
     const pri = /\blunch/i.test(tags) ? 1 : /restaurang/i.test(tags) ? 2 : /livsmedel/i.test(tags) && Math.abs(amount) <= 150 ? 3 : 0;
@@ -1644,6 +1668,9 @@ async function openItem(id) {
       <select id="iVisit"><option value="">— choose a visit —</option>${[...new Map(visits.map(v => [v.pid, v])).values()].map(v => `<option value="${esc(v.pid)}">${hm(v.s < it.day ? it.day + 'T00:00' : v.s)} ${esc(placeName(v.pid))}</option>`).join('')}</select>
       ${it.kind === 'transaction' && sk ? `<label class="chk"><input type="checkbox" id="iRule" checked> Also link other purchases from “${esc(it.title)}”${it.meta?.Address ? ' (' + esc(it.meta.Address) + ')' : ''} on days I was there</label>` : ''}
       <div class="btns"><button class="primary" id="iLink">Link</button></div></div>` : '';
+  const dups = (S.dupsOf?.get(it.id) || []).map(id => S.items.get(id)).filter(Boolean), dupOfIt = S.items.get(S.dupOf?.get(it.id));
+  const dupHtml = dups.length ? `<div class="linkbox">⧉ <span class="mute"><small>Also imported as ${dups.map(d => `“${esc(d.title)}”`).join(', ')} from another file: the same day and amount, so it's counted once.</small></span><div class="btns"><button id="dSplit">They're different purchases</button></div></div>`
+    : dupOfIt ? `<div class="linkbox">⧉ <span class="mute"><small>A copy of “${esc(dupOfIt.title)}” from another file, hidden from the day so it's counted once.</small></span><div class="btns"><button id="dSplit">They're different purchases</button></div></div>` : '';
   const bk = it.kind === 'transaction' ? shopKey(it.title) : '', isBill = S.recurring?.has(it.id), bfx = S.billFix?.[bk];
   const billHtml = !bk ? '' : isBill
     ? `<div class="linkbox">🧾 <b>Counted as a bill</b> <span class="mute"><small>${it.bill === true ? '(you marked this purchase)' : bfx === true ? '(you marked this payee)' : '(found automatically: it comes back every month)'} · shown on the month page, not on the day</small></span>
@@ -1659,6 +1686,7 @@ async function openItem(id) {
     ${it.tags?.length ? `<p>${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}</p>` : ''}
     <dl class="meta">${metaRows}${it.fname ? `<dt>File</dt><dd>${esc(it.fname)}${it.size ? ' · ' + (it.size / 1e6).toFixed(1) + ' MB' : ''}${!it.blob && it.kind !== 'photo' ? ' (not stored)' : ''}</dd>` : ''}
       ${it.ll && !it.pid ? `<dt>Location</dt><dd>${it.ll[0].toFixed(5)}, ${it.ll[1].toFixed(5)} <span class="mute">(${it.llSrc === 'timeline' ? 'from your timeline' : it.llSrc === 'manual' ? 'set by you' : 'from file'})</span></dd>` : ''}</dl>
+    ${dupHtml}
     ${ta ? '' : linkHtml}
     ${tripHtml}
     ${billHtml}
@@ -1669,6 +1697,7 @@ async function openItem(id) {
       <button class="danger" id="iDel" style="margin-left:auto">Delete</button>
     </div>`, b => {
     $('#iEdit', b).onclick = () => editItem(it);
+    if ($('#dSplit', b)) $('#dSplit', b).onclick = async () => { for (const d of [...dups, ...(dupOfIt ? [it] : [])]) { d.notDup = true; await dbPut('items', d); } indexItems(); closeModal(); route(); toast('Both purchases are shown'); };
     if ($('#tLink', b)) $('#tLink', b).onclick = async () => { const k = $('#tSel', b).value; if (!k) return toast('Choose a trip'); it.pid = null; delete it.link; it.trip = k; await saveItem(it); closeModal(); route(); toast('Linked to the trip'); };
     if ($('#tUnlink', b)) $('#tUnlink', b).onclick = async () => { it.trip = 'none'; await saveItem(it); closeModal(); route(); toast('Not part of the trip'); };
     if ($('#tTaxi', b)) $('#tTaxi', b).onclick = async () => { it.trip = actKey(ta.a); await saveItem(it); await setModes([{rec, a: ta.a, m: 'IN_TAXI'}]); closeModal(); route(); toast('The trip is now a taxi ride'); };
