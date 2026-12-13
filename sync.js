@@ -14,7 +14,7 @@
 //   /archive/                 kept here encrypted
 
 const DBX_KEY = localStorage.getItem('lifelog-dbx-key') || 'xaelmc552g4krig';
-const DBX_FOLDER = '';             // Dropbox names the app's folder after the app: Dropbox → Apps → <this> ('' = not known)                 // Lifelog's Dropbox app key: public by design (sign-in uses PKCE, no secret)
+const DBX_FOLDER = 'Deeptimemaze-Lifelog';           // Dropbox names the app's folder after the app: Dropbox → Apps → <this> ('' = not known)                 // Lifelog's Dropbox app key: public by design (sign-in uses PKCE, no secret)
 const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'noLunch', 'shopGeo', 'photoPts'];
 const PLACE_LOCAL = ['en', 'edays', 'n', 'days'];     // worked out on each device from its own timeline
 const TEXT_KINDS = new Set(['diary', 'note']);
