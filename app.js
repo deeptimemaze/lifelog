@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 57, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 58, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -329,7 +329,7 @@ function indexItems() {
     const pri = /\blunch/i.test(tags) ? 1 : /restaurang/i.test(tags) ? 2 : /livsmedel/i.test(tags) && Math.abs(amount) <= 150 ? 3 : 0;
     if (!pri) continue;
     const key = shopKey(it.title), word = key.split(' ').find(t => t.length >= 3 && !GEN.has(t));
-    const g = S.shopGeo?.[geoKeyFor(it.title)], gp = g ? nearestPlace(g.ll, 150) : null;
+    const g = S.shopGeo?.[geoKeyFor(it.title)], gp = g?.ll ? nearestPlace(g.ll, 150) : null;
     const pids = [...new Set([gp, shopPid.get(key), ...(gp ? [] : byWord.get(word) || [])].filter(Boolean))];
     if (!pids.length) continue;
     if (!S.lunchByDay.has(it.day)) S.lunchByDay.set(it.day, []);
@@ -1225,6 +1225,7 @@ async function renderMonth(ym) {
   const byDate = new Map(recs.map(r => [r.date, r]));
   const items = dates.flatMap(d => S.byDay.get(d) || []);
   const tx = items.filter(i => i.kind === 'transaction'), bills = tx.filter(i => S.recurring.has(i.id)), other = tx.filter(i => !S.recurring.has(i.id));
+  const openTx = other.filter(i => txMapState(i, null) === 'open');
 
   // home: the place you spend most nights at
   if (!S.homeLL) { let best = null; for (const q of S.places.values()) if (!q.alias && placeCat(q) === 'home' && (!best || (q.en || 0) > (best.en || 0))) best = q; S.homeLL = best?.ll || null; }
@@ -1313,6 +1314,7 @@ async function renderMonth(ym) {
       <div><b>${fmtKm(km)}</b><span>travelled · ${tracked} days tracked</span></div>
       <div><b>${placesSeen.size}</b><span>places</span></div>
       <div><b>${fmtMoney(spend)}</b><span>spent${billSum ? ` + ${fmtMoney(billSum)} bills` : ''}</span></div>
+      ${openTx.length ? `<div><b>${openTx.length}</b><span>purchase${openTx.length > 1 ? 's' : ''} not on map · <a href="#" data-placetour="${ym}">place them ›</a></span></div>` : ''}
       ${concerts.length ? `<div><b>${concerts.length}</b><span>concert${concerts.length > 1 ? 's' : ''}</span></div>` : ''}
       ${photos ? `<div><b>${photos.toLocaleString(LANG)}</b><span>photos</span></div>` : ''}
       ${wx.length ? `<div><b>${Math.round(wx.reduce((t, w) => t + (w[0] + w[1]) / 2, 0) / wx.length)}°</b><span>average · ${wx.filter(w => w[2] >= 1).length} rainy${wx.some(w => w[3] >= 0.5) ? ` · ${wx.filter(w => w[3] >= 0.5).length} snowy` : ''} days</span></div>` : ''}
@@ -1335,7 +1337,8 @@ async function renderMonth(ym) {
     </div>`;
 }
 async function renderDay(date) {
-  S.day = date; workNear.clear();
+  endPlacing();
+  S.day = date; workNear.clear(); renderTour(date);
   if (location.hash !== '#/day/' + date) history.replaceState(null, '', '#/day/' + date);
   $('#dTitle').textContent = fmtDay(date);
   $('#dPick').value = date;
@@ -1536,9 +1539,10 @@ async function renderDay(date) {
         <div class="strip">${e.list.map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy">`).join('')}</div></div></li>`;
     }
     const it = e.it, K = kind(it.kind);
-    return `<li class="item" data-id="${it.id}"><span class="tm">${it.allDay ? '' : hm(it.t)}</span><span class="ic">${K.i}</span><div class="bd"><b>${esc(it.title || it.fname || K.l)}</b>
+    const tg = it.kind === 'transaction' ? txGeoHtml(it, rec) : '';
+    return `<li class="item${tg.includes('txgeo open') ? ' txopen' : ''}" data-id="${it.id}"><span class="tm">${it.allDay ? '' : hm(it.t)}</span><span class="ic">${K.i}</span><div class="bd"><b>${esc(it.title || it.fname || K.l)}</b>
       <div class="sub">${esc(K.l)}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
-      ${it.text ? `<p>${esc(it.text.length > 280 ? it.text.slice(0, 280) + '…' : it.text)}</p>` : ''}</div></li>`;
+      ${it.text ? `<p>${esc(it.text.length > 280 ? it.text.slice(0, 280) + '…' : it.text)}</p>` : ''}${tg}</div></li>`;
   }).join('');
   { const gs = [...new Set(vis.map(vgOf))];
     if (gs.length > 1) feed.insertAdjacentHTML('beforeend', `<li class="vkey">${Object.keys(VG_STYLE).filter(g => gs.includes(g)).map(g => `<span class="vg-${g}"><i></i>${VG_STYLE[g][2]}</span>`).join('')}<span><i class="dash"></i>worked out, not in Google</span></li>`); }
@@ -1581,6 +1585,13 @@ async function renderDay(date) {
       .bindTooltip(`${esc(placeName(v.pid))}<br><small>${hm(v.s)}–${hm(v.e)}</small>`).on('click', () => openPlace(v.pid, v)).addTo(dLayer);
     bounds.push(p.ll);
   });
+  S.txMarks = new Map();
+  for (const it of items) {
+    if (it.ll || attached.has(it) || txMapState(it, rec) !== 'placed') continue;
+    const g = S.shopGeo?.[geoKeyFor(it.title)];
+    S.txMarks.set(it.id, L.marker(geoOf(it), {icon: L.divIcon({className: 'imark', html: kind(it.kind).i, iconSize: [22, 22]})})
+      .bindTooltip(`${esc(it.title)} · ${esc(it.meta?.Amount || '')}${g?.name ? '<br><small>' + esc(g.name) + '</small>' : ''}`).on('click', () => openItem(it.id)).addTo(dLayer));
+  }
   for (const it of items) {
     if (!it.ll || attached.has(it)) continue;
     let icon;
@@ -1721,6 +1732,8 @@ function wireDay() {
     }, 600);
   });
   $('#dFeed').onclick = e => {
+    const gb = e.target.closest('button[data-gplace], button[data-gshow]');
+    if (gb) { e.stopPropagation(); return gb.dataset.gplace ? startPlacing(gb.dataset.gplace) : showOnDayMap(gb.dataset.gshow); }
     const img = e.target.closest('img[data-id], .att[data-id]'); if (img) return openItem(img.dataset.id);
     const li = e.target.closest('li'); if (!li) return;
     if (li.dataset.id) openItem(li.dataset.id);
@@ -1763,7 +1776,7 @@ async function openItem(id) {
       <select id="iVisit"><option value="">— choose a visit —</option>${[...new Map(visits.map(v => [v.pid, v])).values()].map(v => `<option value="${esc(v.pid)}">${hm(v.s < it.day ? it.day + 'T00:00' : v.s)} ${esc(placeName(v.pid))}</option>`).join('')}</select>
       ${it.kind === 'transaction' && sk ? `<label class="chk"><input type="checkbox" id="iRule" checked> Also link other purchases from “${esc(it.title)}”${it.meta?.Address ? ' (' + esc(it.meta.Address) + ')' : ''} on days I was there</label>` : ''}
       <div class="btns"><button class="primary" id="iLink">Link</button></div></div>` : '';
-  const gk = it.kind === 'transaction' ? shopKey(it.title) : '', geo = gk ? S.shopGeo?.[gk] : null, nSame = gk ? [...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === gk).length : 0;
+  const gk = it.kind === 'transaction' ? shopKey(it.title) : '', geo = gk && S.shopGeo?.[gk]?.ll ? S.shopGeo[gk] : null, nSame = gk ? [...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === gk).length : 0;
   const geoHtml = !gk || it.pid || ta0(it, rec) ? '' : `<div class="linkbox">📍 ${it.llSrc === 'manual' && it.ll ? 'You placed this purchase on the map.' : geo ? `You placed “${esc(it.title)}” on the map${geo.name ? ' at ' + esc(geo.name) : ''}, but no visit that day was near it.` : 'Lifelog doesn\'t know where this shop is.'}
       <div class="btns"><button id="gSet">${it.llSrc === 'manual' || geo ? 'Move on the map' : 'Place on the map'}</button></div></div>`;
   const dups = (S.dupsOf?.get(it.id) || []).map(id => S.items.get(id)).filter(Boolean), dupOfIt = S.items.get(S.dupOf?.get(it.id));
@@ -1852,6 +1865,30 @@ function geoKeyFor(title) {
   geoKeyCache.set(k, hit); return hit;
 }
 const geoOf = it => (it.llSrc === 'manual' && it.ll) || S.shopGeo?.[geoKeyFor(it.title)]?.ll || null;
+// where a purchase on its own (not part of a visit) stands with the map: linked to a visit, placed but with no
+// visit nearby that day, bought online or with no place (you said so, or the name says so), or not on the map yet
+const ONLINE_TX = /paypal|google|youtube|kindle|audible|storytel|viaplay|hbo|prime video|patreon|apple\.com|itunes|spotify|netflix|klarna|tradera|amazon|bandcamp|steam|microsoft|dropbox|tidal|ebay|discogs|airbnb|booking\.com|airalo|flickr|\.com\b|www\./i;
+// bank categories with no shop to stand in: parking apps, insurance, rent, loans, fees, subscriptions, transit cards
+const NOPLACE_CAT = /parkering|försäkring|trängselskatt|bostad|bredband|bankavgift|ränta|studielån|tv\/film|internettjänst|månadskort|lån\b|skatt|telefoni|fack|a-kassa|(^|\/ ?)el$/i;
+const NOPLACE_TX = /lokaltrafik|västtrafik|skånetrafiken|^sl\b|nyct|metro transit|american express|årsavgift|avgift$/i;
+function txMapState(it, rec) {
+  if (it.kind !== 'transaction' || S.recurring?.has(it.id) || S.dupOf?.has(it.id)) return null;
+  if (it.pid) return 'linked';
+  if (rec ? ta0(it, rec) : (it.trip && it.trip !== 'none') || isRideTx(it)) return 'trip';
+  if (geoOf(it)) return 'placed';
+  if (S.shopGeo?.[geoKeyFor(it.title)]?.none || it.link === 'none') return 'none';
+  if (ONLINE_TX.test(it.title)) return 'online';
+  if (NOPLACE_CAT.test(it.meta?.Category || '') || NOPLACE_CAT.test((it.tags || []).join(' ')) || NOPLACE_TX.test(it.title)) return 'noplace';
+  return S.summary?.[it.day] ? 'open' : 'notrack';       // with no timeline that day, a spot would link to nothing
+
+}
+function txGeoHtml(it, rec) {
+  const st = txMapState(it, rec), g = S.shopGeo?.[geoKeyFor(it.title)];
+  if (st === 'placed') return `<div class="txgeo"><button class="link" data-gshow="${it.id}">📍 On map${g?.name ? ' · ' + esc(g.name) : ''}</button> <small class="mute">no visit nearby that day</small></div>`;
+  if (st === 'open') return `<div class="txgeo open"><span>Not on map</span> <button data-gplace="${it.id}">Place</button></div>`;
+  if (st === 'online' || st === 'none' || st === 'noplace') return `<div class="txgeo"><small class="mute">${st === 'online' ? '🌐 Online, no place' : st === 'noplace' ? 'No place needed' : 'No place'}</small> <button class="link" data-gplace="${it.id}"><small>Place</small></button></div>`;
+  return '';
+}
 // a stop at a placed shop that Google missed, found in the GPS track: points near the shop, and either
 // several minutes there or a quiet track around it (you weren't just driving past)
 // when you usually pay at this shop (minutes of the day), or at this kind of shop if it has few timed purchases
@@ -2034,18 +2071,7 @@ function openGeoPicker({title, key, n, it, near = []}) {
     const finish = async (msg, only) => { const k = await applyGeo(only); closeModal(); route(); toast(`${msg}${k ? ` · ${k} purchase${k > 1 ? 's' : ''} linked to visits` : ' · no visit nearby on those days yet'}`); };
     $('#gSave', b).onclick = async () => {
       const one = it && (n <= 1 || b.querySelector('input[name="gScope"]:checked')?.value === 'one');
-      let ns = nearestPlace(pick, 60);
-      // no place there yet: the shop becomes one, so visits found in the GPS track have somewhere to be
-      if (!ns) {
-        const tags = [...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === shopKey(title)).flatMap(o => o.tags || []).join(' ');
-        const c = /livsmedel/i.test(tags) ? 'grocery' : /lunch|restaurang/i.test(tags) ? 'restaurant' : /kläder/i.test(tags) ? 'clothes' : /bil|drivmedel/i.test(tags) ? 'fuel' : /hemelektronik/i.test(tags) ? 'electronics' : /apotek/i.test(tags) ? 'pharmacy' : undefined;
-        const q = {id: 'own-' + Date.now().toString(36), name: title, ll: pick, cat: c, n: 0, days: [], type: 'UNKNOWN', placed: true};
-        S.places.set(q.id, q); await dbPut('places', q); computeEff(); ns = q.id;
-      }
-      if (one) { if (it.llSrc === 'manual') await unplaceGeo(o => o === it); it.ll = pick; it.llSrc = 'manual'; await saveItem(it); return finish('Location saved', o => o === it); }
-      if (S.shopGeo[key]) await unplaceGeo(o => o.llSrc !== 'manual' && geoKeyFor(o.title) === key);     // moved: start again from the new spot
-      S.shopGeo[key] = {ll: pick, name: ns ? placeName(ns) : ''}; geoKeyCache.clear(); await dbPut('meta', S.shopGeo, 'shopGeo'); indexItems();
-      finish(`“${title}” placed on the map`, o => geoKeyFor(o.title) === key);
+      const [msg, only] = await saveShopGeo({title, key, it, pick, one}); finish(msg, only);
     };
     if ($('#gClear', b)) $('#gClear', b).onclick = async () => {
       let r;
@@ -2055,6 +2081,75 @@ function openGeoPicker({title, key, n, it, near = []}) {
       toast(`Location removed${r.nv ? ` · ${r.nv} visit${r.nv > 1 ? 's' : ''} found in the GPS track removed` : ''}${r.nl ? ` · ${r.nl} purchase${r.nl > 1 ? 's' : ''} unlinked` : ''}`);
     };
   });
+}
+// a shop's spot saved: for this one purchase, or for every purchase from the shop
+async function saveShopGeo({title, key, it, pick, one}) {
+  let ns = nearestPlace(pick, 60);
+  // no place there yet: the shop becomes one, so visits found in the GPS track have somewhere to be
+  if (!ns) {
+    const tags = [...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === shopKey(title)).flatMap(o => o.tags || []).join(' ');
+    const c = /livsmedel/i.test(tags) ? 'grocery' : /lunch|restaurang/i.test(tags) ? 'restaurant' : /kläder/i.test(tags) ? 'clothes' : /bil|drivmedel/i.test(tags) ? 'fuel' : /hemelektronik/i.test(tags) ? 'electronics' : /apotek/i.test(tags) ? 'pharmacy' : undefined;
+    const q = {id: 'own-' + Date.now().toString(36), name: title, ll: pick, cat: c, n: 0, days: [], type: 'UNKNOWN', placed: true};
+    S.places.set(q.id, q); await dbPut('places', q); computeEff(); ns = q.id;
+  }
+  if (one) { if (it.llSrc === 'manual') await unplaceGeo(o => o === it); it.ll = pick; it.llSrc = 'manual'; await saveItem(it); return ['Location saved', o => o === it]; }
+  if (S.shopGeo[key]?.ll) await unplaceGeo(o => o.llSrc !== 'manual' && geoKeyFor(o.title) === key);     // moved: start again from the new spot
+  S.shopGeo[key] = {ll: pick, name: ns ? placeName(ns) : ''}; geoKeyCache.clear(); await dbPut('meta', S.shopGeo, 'shopGeo'); indexItems();
+  return [`“${title}” placed on the map`, o => geoKeyFor(o.title) === key];
+}
+
+// ---- placing a purchase straight on the day map: click the spot, or pick one of the day's stops
+let placing = null;
+function endPlacing() {
+  if (!placing) return;
+  dMap?.off('click', placing.onClick); placing.mk?.remove(); $('#dPlaceBar')?.remove(); $('#dMap')?.classList.remove('placing');
+  placing = null;
+}
+function startPlacing(id) {
+  const it = S.items.get(id); if (!it || !dMap) return;
+  endPlacing();
+  const key = shopKey(it.title), same = [...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === key), n = same.length;
+  // a chain (several addresses, or purchases linked to different places) gets "only this one" by default
+  const chain = new Set(same.map(o => o.meta?.Address).filter(Boolean)).size > 1 || new Set(same.filter(o => o.pid).map(o => rootOf(o.pid))).size > 1;
+  const stops = []; for (const v of [...(S.dayVisits || [])].sort((a, b) => a.s < b.s ? -1 : 1)) if (S.places.get(v.pid)?.ll && !stops.some(x => x.pid === v.pid)) stops.push(v);
+  const cur = geoOf(it);
+  placing = {it, key, n, pick: cur || null, mk: null};
+  const bar = document.createElement('div'); bar.id = 'dPlaceBar'; bar.className = 'placebar';
+  bar.innerHTML = `<div><b>Where did you buy “${esc(it.title)}”?</b> <span class="mute">Click the map, or pick one of the day's stops.</span></div>
+    ${stops.length ? `<div class="stops">${stops.map((v, i) => `<button data-stop="${esc(v.pid)}">${i + 1} · ${esc(placeName(v.pid))} <small class="mute">${v.s < S.day ? 'from before midnight' : hm(v.s)}</small></button>`).join('')}</div>` : ''}
+    ${n > 1 ? `<div class="scope"><label class="chk"><input type="radio" name="pScope" value="all" ${chain ? '' : 'checked'}> All ${n} purchases from “${esc(it.title)}”</label><label class="chk"><input type="radio" name="pScope" value="one" ${chain ? 'checked' : ''}> Only this one${chain ? ' <span class="mute">(it has several shops)</span>' : ''}</label></div>` : ''}
+    <div class="btns"><button class="primary" id="pSave">Save</button><button id="pNone" title="Bought online, or paid to a person: Lifelog stops asking where it is">Online / no place</button><button id="pCancel">Cancel</button></div>`;
+  $('#dMap').before(bar); $('#dMap').classList.add('placing');
+  bar.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+  const set = ll => {
+    placing.pick = [+(+ll[0]).toFixed(6), +(+ll[1]).toFixed(6)];
+    if (placing.mk) placing.mk.setLatLng(placing.pick);
+    else { placing.mk = L.marker(placing.pick, {draggable: true, zIndexOffset: 1000}).addTo(dMap); placing.mk.on('dragend', () => { const l = placing.mk.getLatLng(); set([l.lat, l.lng]); }); }
+    $$('button[data-stop]', bar).forEach(x => x.classList.toggle('on', S.places.get(x.dataset.stop)?.ll?.join() === placing.pick.join()));
+  };
+  if (cur) { set(cur); dMap.setView(cur, Math.max(dMap.getZoom(), 15)); }
+  placing.onClick = e => set([e.latlng.lat, e.latlng.lng]);
+  dMap.on('click', placing.onClick);
+  $$('button[data-stop]', bar).forEach(x => x.onclick = () => { const ll = S.places.get(x.dataset.stop).ll; set(ll); dMap.setView(ll, Math.max(dMap.getZoom(), 15)); });
+  $('#pCancel', bar).onclick = endPlacing;
+  $('#pSave', bar).onclick = async () => {
+    if (!placing.pick) { toast('Click the map where you bought it, or pick a stop'); return; }
+    const one = n <= 1 || $('input[name="pScope"]:checked', bar)?.value === 'one', {pick} = placing;
+    endPlacing();
+    const [msg, only] = await saveShopGeo({title: it.title, key, it, pick, one});
+    const k = await applyGeo(only); route();
+    toast(`${msg}${k ? ` · ${k} purchase${k > 1 ? 's' : ''} linked to visits` : ' · no visit nearby on those days yet'}`, 6000);
+  };
+  $('#pNone', bar).onclick = async () => {
+    endPlacing();
+    if (!S.shopGeo[key]?.ll) { S.shopGeo[key] = {none: true}; geoKeyCache.clear(); await dbPut('meta', S.shopGeo, 'shopGeo'); indexItems(); }
+    route(); toast(`“${it.title}” marked as online / no place${n > 1 ? ` (all ${n} purchases)` : ''}`);
+  };
+}
+function showOnDayMap(id) {
+  const it = S.items.get(id), ll = it && geoOf(it); if (!ll || !dMap) return;
+  $('#dMap').scrollIntoView({block: 'nearest', behavior: 'smooth'});
+  dMap.setView(ll, Math.max(dMap.getZoom(), 16)); S.txMarks?.get(id)?.openTooltip();
 }
 function openGeoList() {
   const groups = () => {
@@ -2071,8 +2166,8 @@ function openGeoList() {
   const draw = (b, q = '') => {
     const f = groups().filter(g => !q || g.title.toLowerCase().includes(q.toLowerCase())).slice(0, 150);
     $('#glList', b).innerHTML = f.map(g => `<tr><td><b>${esc(g.title)}</b><div class="mute"><small>${g.n} purchases · ${g.linked} linked to visits · ${g.open} not linked</small></div></td>
-      <td><small class="mute">${S.shopGeo[g.k] ? '📍 placed' + (S.shopGeo[g.k].name ? ' at ' + esc(S.shopGeo[g.k].name) : '') : ''}</small></td>
-      <td><button data-k="${esc(g.k)}" data-t="${esc(g.title)}" data-n="${g.n}">${S.shopGeo[g.k] ? 'Move' : 'Place on map'}</button></td></tr>`).join('') || '<tr><td class="mute">Nothing found.</td></tr>';
+      <td><small class="mute">${S.shopGeo[g.k]?.none ? 'online / no place' : S.shopGeo[g.k] ? '📍 placed' + (S.shopGeo[g.k].name ? ' at ' + esc(S.shopGeo[g.k].name) : '') : ''}</small></td>
+      <td><button data-k="${esc(g.k)}" data-t="${esc(g.title)}" data-n="${g.n}">${S.shopGeo[g.k]?.ll ? 'Move' : 'Place on map'}</button></td></tr>`).join('') || '<tr><td class="mute">Nothing found.</td></tr>';
   };
   modal(`<h2>📍 Shop locations</h2>
     <p class="mute"><small>Shops with purchases that aren't linked to a visit, most first. Place a shop on the map once and every purchase with that name links to your visit there, now and after future imports.</small></p>
@@ -2125,6 +2220,23 @@ function openBills() {
   });
 }
 document.addEventListener('click', e => { if (e.target.closest?.('[data-bills]')) { e.preventDefault(); openBills(); } });
+// purchases not on the map, one day at a time: started from the month page, a bar on the day page steps on
+const openTxDays = ym => [...new Set([...S.items.values()].filter(i => i.day?.startsWith(ym) && txMapState(i, null) === 'open').map(i => i.day))].sort();
+document.addEventListener('click', e => {
+  const a = e.target.closest?.('[data-placetour]'); if (!a) return;
+  e.preventDefault(); const ym = a.dataset.placetour, days = openTxDays(ym);
+  if (days.length) { S.placeTour = {ym, days}; go('#/day/' + days[0]); }
+});
+function renderTour(date) {
+  const el = $('#dTour'), T = S.placeTour; if (!el) return;
+  if (!T || !T.days.includes(date)) { el.innerHTML = ''; el.hidden = true; return; }
+  const i = T.days.indexOf(date), left = (S.byDay.get(date) || []).filter(x => txMapState(x, null) === 'open').length;
+  const month = new Date(T.ym + '-15T12:00Z').toLocaleDateString(LANG, {month: 'long', year: 'numeric'});
+  el.hidden = false;
+  el.innerHTML = `<span>📍 Placing purchases, ${esc(month)}: day ${i + 1} of ${T.days.length} · ${left ? `${left} not on map here` : 'all done here'}</span>
+    <span class="btns">${i > 0 ? `<button data-tour="${T.days[i - 1]}">‹ Previous</button>` : ''}${i < T.days.length - 1 ? `<button class="${left ? '' : 'primary'}" data-tour="${T.days[i + 1]}">Next day ›</button>` : ''}<button data-tour="">Done</button></span>`;
+  el.onclick = e => { const b = e.target.closest('button[data-tour]'); if (!b) return; if (b.dataset.tour) go('#/day/' + b.dataset.tour); else { const ym = T.ym; S.placeTour = null; go('#/month/' + ym); } };
+}
 
 async function confirmDelete(it) {
   const name = it.title || it.fname || kind(it.kind).l;

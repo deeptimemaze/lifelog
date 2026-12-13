@@ -426,3 +426,21 @@ html.dark .leaflet-bar a{background:#23282e;color:var(--ink);border-color:var(--
 html.dark .leaflet-control-attribution{background:rgba(21,24,28,.8)!important;color:var(--mute)}
 html.dark .leaflet-tooltip{background:#23282e;color:var(--ink);border-color:var(--line2)}
 html.dark .wxh .wb{background:rgba(255,255,255,.05)}
+
+/* purchases and the map: status on a purchase on its own, placing it on the day map, stepping through a month */
+.feed li.item.txopen{border-color:color-mix(in srgb,#d97706 70%,var(--line))}
+.txgeo{margin-top:.3em;font-size:.88em;display:flex;align-items:center;gap:.5em;flex-wrap:wrap}
+.txgeo.open span{color:#b45309}
+html.dark .txgeo.open span{color:#fbbf24}
+.txgeo button{padding:.1em .6em;font-size:.95em}
+button.link,.feed .txgeo button.link{background:none;border:none;padding:0;color:var(--acc);cursor:pointer}
+.placebar{border:1px solid color-mix(in srgb,#d97706 60%,var(--line));background:color-mix(in srgb,#f59e0b 12%,var(--panel));border-radius:var(--r);padding:.6em .8em;margin-bottom:.5em;font-size:.92em}
+.placebar .stops{display:flex;flex-wrap:wrap;gap:.35em;margin:.5em 0}
+.placebar .stops button{border-radius:999px;padding:.2em .7em;font-size:.92em}
+.placebar .stops button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.placebar .scope{display:flex;flex-wrap:wrap;gap:.2em 1em;margin:.3em 0}
+.placebar .btns{margin-top:.4em}
+#dMap.placing{cursor:crosshair}
+#dMap.placing .leaflet-interactive{cursor:crosshair}
+.tourbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4em;border:1px solid var(--line);background:var(--panel);border-radius:var(--r);padding:.5em .7em;margin-bottom:.5em;font-size:.92em}
+.tourbar .btns{display:flex;gap:.35em;margin:0}
