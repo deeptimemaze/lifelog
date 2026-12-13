@@ -131,7 +131,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 37, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 38, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -283,7 +283,7 @@ function indexItems() {
   const shopPid = new Map();
   for (const it of S.items.values()) if (it.kind === 'transaction' && it.pid && it.link !== 'none') shopPid.set(shopKey(it.title), it.pid);
   // places by name word, so "Ica" can be any ICA near the place you were
-  const byWord = new Map(), GEN = new Set(['restaurang', 'restaurant', 'cafe', 'the', 'bar', 'och', 'pizzeria']);
+  const byWord = new Map(), GEN = new Set(['restaurang', 'restaurant', 'cafe', 'café', 'the', 'bar', 'och', 'pizzeria', 'pizza', 'sushi', 'thai', 'grill', 'kök', 'kitchen', 'bistro', 'burger', 'kebab', 'wok', 'deli', 'livs', 'livsmedel', 'centrum', 'gourmet', 'service', 'food']);
   for (const p of S.places.values()) {
     if (p.alias) continue;
     for (const t of new Set(shopKey(p.name || p.g?.name).split(' '))) if (t.length >= 3 && !GEN.has(t)) { if (!byWord.has(t)) byWord.set(t, []); byWord.get(t).push(p.id); }
@@ -420,7 +420,7 @@ function resolveVisit0(v) {
     const raw = S.places.get(v.pid);
     if (raw && raw.id !== base && FOOD.has(placeCat(raw))) return {pid: raw.id, from: base, purpose, note: 'a lunch-time visit, kept apart from work'};
     const paid = lunchPlace(dayOf(v.s), p);
-    if (paid) return {pid: paid.pid, from: base, purpose, note: `lunch: you ${paid.pri === 3 ? 'bought food' : 'paid'} at ${placeName(paid.pid)} that day${paid.amount ? ` (${Math.round(paid.amount)} SEK)` : ''}`};
+    if (paid) return {pid: paid.pid, from: base, purpose, paidTitle: paid.title, note: `lunch: you ${paid.pri === 3 ? 'bought food' : 'paid'} at ${placeName(paid.pid)} that day${paid.amount ? ` (${Math.round(paid.amount)} SEK)` : ''}`};
     return {pid: base, purpose, lunchAtWork: true};
   }
   return {pid: base, purpose};
@@ -1329,9 +1329,18 @@ async function renderDay(date) {
         continue;
       }
     }
-    vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v], note: r.note, from: r.from, purpose: r.purpose, lunchAtWork: r.lunchAtWork});
+    vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v], note: r.note, from: r.from, purpose: r.purpose, lunchAtWork: r.lunchAtWork, paidTitle: r.paidTitle});
   }
   const lunchTx = new Map();
+  // a lunch at work shown as the shop you paid at: the purchase belongs to that visit. But if the day
+  // already has a lunch with its own purchase, the match is doubtful, so the visit stays at work.
+  for (const v of vis) {
+    if (!v.paidTitle) continue;
+    const other = vis.some(o => o !== v && o.purpose === 'lunch' && !o.paidTitle && items.some(i => i.kind === 'transaction' && i.pid && rootOf(i.pid) === o.pid));
+    const tx = items.find(i => i.kind === 'transaction' && !i.pid && i.link !== 'none' && i.title === v.paidTitle && !lunchTx.has(i));
+    if (other || !tx) { v.pid = v.from; v.note = null; v.from = null; v.paidTitle = null; v.lunchAtWork = true; continue; }
+    lunchTx.set(tx, v);
+  }
   for (let i = 0; i < vis.length; i++) {
     const v = vis[i], L1 = inferLunch(date, v, vis); if (!L1) continue;
     const before = {...v, e: L1.s, d: undefined}, after = {...v, s: L1.e, d: undefined, note: null, from: null};
