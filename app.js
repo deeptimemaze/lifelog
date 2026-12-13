@@ -131,7 +131,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 40, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 41, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -157,7 +157,8 @@ const S = {
   visitFix: {},         // "start|end|pid" -> pid   (one visit reassigned to another place)
   lunchByDay: new Map(), // date -> [pid] places where you paid for lunch but no visit was linked
   shopFix: {},          // normalised shop name -> pid  (purchases from this shop belong to visits there)
-  billFix: {},          // normalised payee -> true (always a bill) | false (never a bill); single purchases: it.bill
+  billFix: {},
+  shopGeo: {},          // shop name -> {ll, name}: where you placed it on the map (all purchases with that name)          // normalised payee -> true (always a bill) | false (never a bill); single purchases: it.bill
 };
 // Items can belong to a visit: it.pid = place, it.link = 'manual' | 'rule' | 'script' | 'none' (unlinked by you)
 const shopKey = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
@@ -323,7 +324,8 @@ function indexItems() {
     const pri = /\blunch/i.test(tags) ? 1 : /restaurang/i.test(tags) ? 2 : /livsmedel/i.test(tags) && Math.abs(amount) <= 150 ? 3 : 0;
     if (!pri) continue;
     const key = shopKey(it.title), word = key.split(' ').find(t => t.length >= 3 && !GEN.has(t));
-    const pids = [...new Set([shopPid.get(key), ...(byWord.get(word) || [])].filter(Boolean))];
+    const g = S.shopGeo?.[shopKey(it.title)], gp = g ? nearestPlace(g.ll, 150) : null;
+    const pids = [...new Set([gp, shopPid.get(key), ...(gp ? [] : byWord.get(word) || [])].filter(Boolean))];
     if (!pids.length) continue;
     if (!S.lunchByDay.has(it.day)) S.lunchByDay.set(it.day, []);
     S.lunchByDay.get(it.day).push({pids, pri, title: it.title, amount: isFinite(amount) ? Math.abs(amount) : null});
@@ -1368,7 +1370,8 @@ async function renderDay(date) {
   for (let i = 0; i < vis.length; i++) {
     const v = vis[i], L1 = inferLunch(date, v, vis); if (!L1) continue;
     const before = {...v, e: L1.s, d: undefined}, after = {...v, s: L1.e, d: undefined, note: null, from: null};
-    const lunch = {s: L1.s, e: L1.e, pid: L1.pid, raws: [], purpose: 'lunch', inferred: true, shop: L1.unknown ? L1.paid.title : null,
+    const lq = S.places.get(L1.pid), bare = !L1.unknown && lq && !lq.name && !placeCat(lq);     // a street address only: show the shop's name
+    const lunch = {s: L1.s, e: L1.e, pid: L1.pid, raws: [], purpose: 'lunch', inferred: true, shop: L1.unknown || bare ? L1.paid.title : null, shopAt: bare,
       note: `not in Google Timeline: you ${L1.paid.pri === 3 ? 'bought food' : 'paid'} at ${L1.paid.title}${L1.paid.amount ? ` (${Math.round(L1.paid.amount)} SEK)` : ''}${L1.unknown ? ', a shop Google never recorded, so the spot is unknown' : ''}; time from ${L1.endsStay ? 'the break between your work stays' : L1.before ? 'when you arrived at work' : L1.how}`};
     const parts = L1.before ? [lunch, v] : [...(L1.s > v.s ? [before] : []), lunch, ...(L1.e < v.e && !L1.endsStay ? [after] : [])];
     if (L1.endsStay && L1.e > v.e) { const nx = vis[i + 1]; if (nx && nx.s < L1.e) vis[i + 1] = {...nx, s: L1.e, d: undefined}; }
@@ -1662,12 +1665,15 @@ async function openItem(id) {
        <select id="tSel"><option value="">— choose a trip —</option>${acts.map(a => `<option value="${esc(actKey(a))}">${esc(tripLabel(a))}</option>`).join('')}</select>
        <div class="btns"><button id="tLink">Link to trip</button></div></div>`;
   const linkHtml = at ? `<div class="linkbox">📍 Part of your visit at <a href="#" id="iPlace">${esc(placeName(at.pid))}</a> <span class="mute">${hm(at.s < it.day ? it.day + 'T00:00' : at.s)}–${dayOf(at.e) > it.day ? '→' : hm(at.e)}</span>
-      <span class="mute">${it.link === 'rule' ? '(linked by your rule for this shop)' : it.link === 'script' ? '(matched by the transaction script)' : it.link === 'auto' ? '(' + esc(it.linkWhy || 'linked automatically') + ')' : !it.pid ? '(taken during the visit)' : ''}</span>
+      <span class="mute">${it.link === 'rule' ? '(linked by your rule for this shop)' : it.link === 'script' ? '(matched by the transaction script)' : it.link === 'auto' || it.link === 'geo' ? '(' + esc(it.linkWhy || 'linked automatically') + ')' : !it.pid ? '(taken during the visit)' : ''}</span>
       <div class="btns"><button id="iUnlink">Not part of this visit</button>${rule ? '<button id="iForget">Stop linking this shop automatically</button>' : ''}</div></div>`
     : visits.length ? `<div class="linkbox"><label for="iVisit">Part of a visit this day?</label>
       <select id="iVisit"><option value="">— choose a visit —</option>${[...new Map(visits.map(v => [v.pid, v])).values()].map(v => `<option value="${esc(v.pid)}">${hm(v.s < it.day ? it.day + 'T00:00' : v.s)} ${esc(placeName(v.pid))}</option>`).join('')}</select>
       ${it.kind === 'transaction' && sk ? `<label class="chk"><input type="checkbox" id="iRule" checked> Also link other purchases from “${esc(it.title)}”${it.meta?.Address ? ' (' + esc(it.meta.Address) + ')' : ''} on days I was there</label>` : ''}
       <div class="btns"><button class="primary" id="iLink">Link</button></div></div>` : '';
+  const gk = it.kind === 'transaction' ? shopKey(it.title) : '', geo = gk ? S.shopGeo?.[gk] : null, nSame = gk ? [...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === gk).length : 0;
+  const geoHtml = !gk || it.pid || ta0(it, rec) ? '' : `<div class="linkbox">📍 ${it.llSrc === 'manual' && it.ll ? 'You placed this purchase on the map.' : geo ? `You placed “${esc(it.title)}” on the map${geo.name ? ' at ' + esc(geo.name) : ''}, but no visit that day was near it.` : 'Lifelog doesn\'t know where this shop is.'}
+      <div class="btns"><button id="gSet">${it.llSrc === 'manual' || geo ? 'Move on the map' : 'Place on the map'}</button></div></div>`;
   const dups = (S.dupsOf?.get(it.id) || []).map(id => S.items.get(id)).filter(Boolean), dupOfIt = S.items.get(S.dupOf?.get(it.id));
   const dupHtml = dups.length ? `<div class="linkbox">⧉ <span class="mute"><small>Also imported as ${dups.map(d => `“${esc(d.title)}”`).join(', ')} from another file: the same day and amount, so it's counted once.</small></span><div class="btns"><button id="dSplit">They're different purchases</button></div></div>`
     : dupOfIt ? `<div class="linkbox">⧉ <span class="mute"><small>A copy of “${esc(dupOfIt.title)}” from another file, hidden from the day so it's counted once.</small></span><div class="btns"><button id="dSplit">They're different purchases</button></div></div>` : '';
@@ -1688,6 +1694,7 @@ async function openItem(id) {
       ${it.ll && !it.pid ? `<dt>Location</dt><dd>${it.ll[0].toFixed(5)}, ${it.ll[1].toFixed(5)} <span class="mute">(${it.llSrc === 'timeline' ? 'from your timeline' : it.llSrc === 'manual' ? 'set by you' : 'from file'})</span></dd>` : ''}</dl>
     ${dupHtml}
     ${ta ? '' : linkHtml}
+    ${geoHtml}
     ${tripHtml}
     ${billHtml}
     <div class="btns">
@@ -1697,6 +1704,7 @@ async function openItem(id) {
       <button class="danger" id="iDel" style="margin-left:auto">Delete</button>
     </div>`, b => {
     $('#iEdit', b).onclick = () => editItem(it);
+    if ($('#gSet', b)) $('#gSet', b).onclick = () => openGeoPicker({title: it.title, key: gk, n: nSame, it, near: visits.map(v => S.places.get(v.pid)?.ll).filter(Boolean)});
     if ($('#dSplit', b)) $('#dSplit', b).onclick = async () => { for (const d of [...dups, ...(dupOfIt ? [it] : [])]) { d.notDup = true; await dbPut('items', d); } indexItems(); closeModal(); route(); toast('Both purchases are shown'); };
     if ($('#tLink', b)) $('#tLink', b).onclick = async () => { const k = $('#tSel', b).value; if (!k) return toast('Choose a trip'); it.pid = null; delete it.link; it.trip = k; await saveItem(it); closeModal(); route(); toast('Linked to the trip'); };
     if ($('#tUnlink', b)) $('#tUnlink', b).onclick = async () => { it.trip = 'none'; await saveItem(it); closeModal(); route(); toast('Not part of the trip'); };
@@ -1727,6 +1735,114 @@ async function openItem(id) {
     $$('[data-tag]', b).forEach(a => a.onclick = () => { closeModal(); S.searchQ = '#' + a.dataset.tag; });
   });
 }
+
+// ---------------------------------------------------------------- shop locations (manual geocoding)
+const GEO_R = 120;       // a located purchase links to a visit within this many metres (never home or work)
+const ta0 = (it, rec) => rec && it.kind === 'transaction' ? tripFor(it, rec.a) : null;
+function nearestPlace(ll, max) {
+  let best = null, bd = max;
+  for (const q of S.places.values()) { if (q.alias || !q.ll) continue; const d = hav(q.ll, ll); if (d < bd) { bd = d; best = q.id; } }
+  return best ? rootOf(best) : null;
+}
+const geoOf = it => (it.llSrc === 'manual' && it.ll) || S.shopGeo?.[shopKey(it.title)]?.ll || null;
+// link located purchases to the visit nearby that day
+async function applyGeo(only) {
+  let n = 0;
+  for (const it of [...S.items.values()]) {
+    if (it.kind !== 'transaction' || it.pid || it.link === 'none' || (it.trip && it.trip !== 'none') || S.recurring?.has(it.id) || S.dupOf?.has(it.id)) continue;
+    if (only && !only(it)) continue;
+    const ll = geoOf(it); if (!ll) continue;
+    const rec = await dbGet('days', it.day); if (!rec) continue;
+    const visits = dayVisitsOf(rec);
+    const tm = it.allDay ? null : it.t;
+    const cand = visits.filter(v => { const q = S.places.get(v.pid); return !v.lunchAtWork && q && placeCat(q) !== 'home' && !isWorkPlace(q); }).map(v => ({v, d: S.places.get(v.pid)?.ll ? hav(S.places.get(v.pid).ll, ll) : 1e9})).filter(x => x.d <= GEO_R)
+      .sort((a, b) => (tm ? (a.v.s <= tm && tm <= a.v.e ? 0 : 1) - (b.v.s <= tm && tm <= b.v.e ? 0 : 1) : 0) || a.d - b.d);
+    if (!cand.length) continue;
+    linkItem(it, cand[0].v.pid, 'geo', visits); it.linkWhy = `you placed “${it.title}” on the map, ${Math.round(cand[0].d)} m from this visit`;
+    it.updated = Date.now(); await dbPut('items', it); n++;
+  }
+  indexItems();
+  return n;
+}
+let geoMap = null;
+function openGeoPicker({title, key, n, it, near = []}) {
+  const cur = it?.llSrc === 'manual' && it.ll ? it.ll : S.shopGeo?.[key]?.ll;
+  const home = S.homeLL || [...S.places.values()].find(q => placeCat(q) === 'home')?.ll || [59.33, 18.07];
+  const start = cur || (near.length ? [near.reduce((t, x) => t + x[0], 0) / near.length, near.reduce((t, x) => t + x[1], 0) / near.length] : home);
+  const named = [...new Map([...S.places.values()].filter(q => !q.alias && q.ll && (q.name || q.g?.name)).map(q => [placeName(q.id) + (q.g?.street ? ' · ' + q.g.street : ''), q])).entries()];
+  modal(`<h2>📍 Where is “${esc(title)}”?</h2>
+    <p class="mute"><small>Click the map where the shop is, or find a place you've been. Purchases are then linked to a visit within ${GEO_R} m of that spot.</small></p>
+    <div class="form"><label>Find a place</label><input id="gQ" list="gPlaces" placeholder="Type a place name you've visited"><datalist id="gPlaces">${named.slice(0, 3000).map(([k]) => `<option value="${esc(k)}">`).join('')}</datalist></div>
+    <div id="gMap" style="height:340px;margin:.6em 0;border:1px solid var(--line)"></div>
+    <p id="gNear" class="mute"><small></small></p>
+    ${it && n > 1 ? `<label class="chk"><input type="radio" name="gScope" value="all" checked> All ${n} purchases named “${esc(title)}”</label><label class="chk"><input type="radio" name="gScope" value="one"> Only this purchase</label>` : ''}
+    <div class="btns"><button class="primary" id="gSave" disabled>Save location</button>${cur ? '<button id="gClear">Remove location</button>' : ''}<button id="gCancel">Cancel</button></div>`, b => {
+    if (geoMap) { geoMap.remove(); geoMap = null; }
+    geoMap = L.map($('#gMap', b)).setView(start, cur ? 17 : 15); tiles().addTo(geoMap);
+    for (const ll of near) L.circleMarker(ll, {radius: 6, color: '#a5f3fc', weight: 1, fillOpacity: .4}).addTo(geoMap);
+    let pick = cur || null, mk = cur ? L.marker(cur, {draggable: true}).addTo(geoMap) : null;
+    const show = () => {
+      $('#gSave', b).disabled = !pick;
+      if (!pick) return;
+      const ns = [...S.places.values()].filter(q => !q.alias && q.ll && hav(q.ll, pick) <= 60 && (q.name || q.g?.name)).sort((a, c) => hav(a.ll, pick) - hav(c.ll, pick)).slice(0, 4);
+      $('#gNear', b).innerHTML = `<small>${pick[0].toFixed(5)}, ${pick[1].toFixed(5)}${ns.length ? ' · near ' + ns.map(q => esc(placeName(q.id))).join(', ') : ''}</small>`;
+    };
+    const set = ll => { pick = [+ll[0].toFixed(6), +ll[1].toFixed(6)]; if (mk) mk.setLatLng(pick); else { mk = L.marker(pick, {draggable: true}).addTo(geoMap); mk.on('dragend', () => set([mk.getLatLng().lat, mk.getLatLng().lng])); } show(); };
+    if (mk) mk.on('dragend', () => set([mk.getLatLng().lat, mk.getLatLng().lng]));
+    geoMap.on('click', e => set([e.latlng.lat, e.latlng.lng]));
+    $('#gQ', b).onchange = e => { const q = named.find(([k]) => k === e.target.value)?.[1]; if (q) { set(q.ll); geoMap.setView(q.ll, 17); } };
+    setTimeout(() => geoMap.invalidateSize(), 50); show();
+    $('#gCancel', b).onclick = closeModal;
+    const finish = async (msg, only) => { const k = await applyGeo(only); closeModal(); route(); toast(`${msg}${k ? ` · ${k} purchase${k > 1 ? 's' : ''} linked to visits` : ' · no visit nearby on those days yet'}`); };
+    $('#gSave', b).onclick = async () => {
+      const one = it && (n <= 1 || b.querySelector('input[name="gScope"]:checked')?.value === 'one');
+      const ns = nearestPlace(pick, 60);
+      if (one) { it.ll = pick; it.llSrc = 'manual'; await saveItem(it); return finish('Location saved', o => o === it); }
+      S.shopGeo[key] = {ll: pick, name: ns ? placeName(ns) : ''}; await dbPut('meta', S.shopGeo, 'shopGeo'); indexItems();
+      finish(`“${title}” placed on the map`, o => shopKey(o.title) === key);
+    };
+    if ($('#gClear', b)) $('#gClear', b).onclick = async () => {
+      if (it?.llSrc === 'manual') { it.ll = null; it.llSrc = null; await saveItem(it); }
+      else { delete S.shopGeo[key]; await dbPut('meta', S.shopGeo, 'shopGeo'); }
+      indexItems(); closeModal(); route(); toast('Location removed (links already made stay)');
+    };
+  });
+}
+function openGeoList() {
+  const groups = () => {
+    const m = new Map();
+    for (const it of S.items.values()) {
+      if (it.kind !== 'transaction' || S.recurring?.has(it.id) || S.dupOf?.has(it.id)) continue;
+      const k = shopKey(it.title); if (!k) continue;
+      const g = m.get(k) || {k, title: it.title, n: 0, open: 0, linked: 0};
+      g.n++; if (it.pid) g.linked++; else if (!it.trip || it.trip === 'none') g.open++;
+      m.set(k, g);
+    }
+    return [...m.values()].filter(g => g.open >= 2 || S.shopGeo[g.k]).sort((a, b) => (!!S.shopGeo[b.k] - !!S.shopGeo[a.k]) || b.open - a.open);
+  };
+  const draw = (b, q = '') => {
+    const f = groups().filter(g => !q || g.title.toLowerCase().includes(q.toLowerCase())).slice(0, 150);
+    $('#glList', b).innerHTML = f.map(g => `<tr><td><b>${esc(g.title)}</b><div class="mute"><small>${g.n} purchases · ${g.linked} linked to visits · ${g.open} not linked</small></div></td>
+      <td><small class="mute">${S.shopGeo[g.k] ? '📍 placed' + (S.shopGeo[g.k].name ? ' at ' + esc(S.shopGeo[g.k].name) : '') : ''}</small></td>
+      <td><button data-k="${esc(g.k)}" data-t="${esc(g.title)}" data-n="${g.n}">${S.shopGeo[g.k] ? 'Move' : 'Place on map'}</button></td></tr>`).join('') || '<tr><td class="mute">Nothing found.</td></tr>';
+  };
+  modal(`<h2>📍 Shop locations</h2>
+    <p class="mute"><small>Shops with purchases that aren't linked to a visit, most first. Place a shop on the map once and every purchase with that name links to your visit there, now and after future imports.</small></p>
+    <div class="form"><label>Find a shop</label><input id="glQ" placeholder="e.g. K-Märkt Garnisonen"></div>
+    <table class="mtable bills"><tbody id="glList"></tbody></table>`, b => {
+    draw(b);
+    $('#glQ', b).oninput = e => draw(b, e.target.value);
+    $('#glList', b).onclick = async e => {
+      const k = e.target.dataset?.k; if (!k) return;
+      // centre on where you were on the days of these purchases
+      const days = [...new Set([...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === k).map(o => o.day))].slice(-12);
+      const near = [];
+      for (const d of days) { const rec = await dbGet('days', d); if (rec) for (const v of dayVisitsOf(rec)) { const q = S.places.get(v.pid); if (q?.ll && placeCat(q) !== 'home') near.push(q.ll); } }
+      openGeoPicker({title: e.target.dataset.t, key: k, n: +e.target.dataset.n, near: near.slice(0, 40)});
+    };
+  });
+}
+document.addEventListener('click', e => { if (e.target.closest?.('[data-geolist]')) { e.preventDefault(); openGeoList(); } });
 
 // ---------------------------------------------------------------- bills manager
 function openBills() {
@@ -2745,6 +2861,8 @@ async function renderData() {
       <div class="btns"><button class="primary" id="bkOut">Export backup</button><button id="bkInBtn">Restore backup or import file…</button></div>
       <input type="file" id="bkIn" accept=".json,.lifelog" hidden><p id="bkProg" class="mute"></p></div>
 
+    <div class="card"><h3>Shop locations</h3><p>Purchases are linked to a visit when Lifelog knows where the shop is. Put shops on the map yourself, one purchase at a time or every purchase with the same name, and they link to the visit there. ${Object.keys(S.shopGeo || {}).length} shops placed by you.</p><div class="btns"><button data-geolist>Place shops on the map…</button></div></div>
+
     <div class="card"><h3>Bills & subscriptions</h3><p>Payments that come back every month are shown on the month page instead of the day. ${S.recurPayee?.size || 0} payees count as bills.</p><div class="btns"><button data-bills>Manage bills…</button></div></div>
 
     <div class="card"><h3>Storage</h3>
@@ -2801,7 +2919,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   const parts = [`{"format":"lifelog-backup","v":${BACKUP_V},"app":${APP_V},"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
   const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
-  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"billFix":${JSON.stringify(S.billFix || {})}`);
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`);
   if (opt.pp && Object.keys(S.pp || {}).length) parts.push(`,"photoPts":${JSON.stringify(S.pp)}`);
   if (opt.wx && Object.keys(S.wxDays || {}).length) {
     onProg('Packing weather…');
@@ -2856,6 +2974,7 @@ async function importBackup(file, onProg) {
   }
   if (d.shopFix) await dbPut('meta', {...S.shopFix, ...d.shopFix}, 'shopFix');
   if (d.billFix) await dbPut('meta', {...S.billFix, ...d.billFix}, 'billFix');
+  if (d.shopGeo) await dbPut('meta', {...S.shopGeo, ...d.shopGeo}, 'shopGeo');
   if (d.settings) await dbPut('meta', d.settings, 'settings');
   if (d.modeFix) await dbPut('meta', {...S.modeFix, ...d.modeFix}, 'modeFix');
   if (d.visitFix) await dbPut('meta', {...S.visitFix, ...d.visitFix}, 'visitFix');
@@ -2868,7 +2987,7 @@ async function importBackup(file, onProg) {
   }
   await loadState();
   S.phantoms = null; S.homeLL = null; S.txP = null;
-  if (d.items || d.shopFix) await applyShopRules();
+  if (d.items || d.shopFix) (await applyShopRules()) + (await applyGeo());
   const nTx = (d.items || []).filter(i => i.kind === 'transaction').length, nLinked = (d.items || []).filter(i => i.kind === 'transaction' && i.pid).length;
   const msg = [`${(d.items?.length || 0).toLocaleString(LANG)} items (${nTx.toLocaleString(LANG)} purchases, ${nLinked.toLocaleString(LANG)} linked to visits)`,
     d.days && `${d.days.length.toLocaleString(LANG)} timeline days`, d.places && `${d.places.filter(p => p.name).length} named places`,
@@ -2891,6 +3010,7 @@ async function loadState() {
   S.pp = (await dbGet('meta', 'photoPts')) || {}; computePpSum();
   S.noLunch = (await dbGet('meta', 'noLunch')) || {};
   S.billFix = (await dbGet('meta', 'billFix')) || {};
+  S.shopGeo = (await dbGet('meta', 'shopGeo')) || {};
   computeEff();
   indexItems();
 }
