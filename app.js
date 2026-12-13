@@ -131,7 +131,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 44, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 45, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -1196,6 +1196,9 @@ function ensureDayMap() {
   tiles().addTo(dMap);
   dLayer = L.layerGroup().addTo(dMap);
   dMap.setView([30, 0], 2);
+  // once you zoom or pan, redraws of the same day (lunches learned, roads snapped, weather…) keep your view
+  dMap._fitting = false; dMap._userDay = null;
+  dMap.on('zoomstart movestart', () => { if (!dMap._fitting) dMap._userDay = S.day; });
 }
 const tiles = () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'});
@@ -1518,7 +1521,8 @@ async function renderDay(date) {
 
   // map
   ensureDayMap();
-  setTimeout(() => dMap.invalidateSize(), 0);
+  setTimeout(() => { dMap._fitting = true; dMap.invalidateSize({pan: false}); dMap._fitting = false; }, 0);
+  if (dMap._userDay && dMap._userDay !== date) dMap._userDay = null;
   dLayer.clearLayers();
   const bounds = [];
   const good = S.showRaw ? rec.p : rec.p.filter((p, i) => !drift.bad.has(i));
@@ -1588,7 +1592,10 @@ async function renderDay(date) {
       .bindTooltip(`⚡ GPS drift at ${pad(Math.floor(p[2] / 60))}:${pad(p[2] % 60)} · ${why[reason]}`).addTo(dLayer);
     if (S.showRaw) bounds.push([p[0], p[1]]);
   }
-  if (bounds.length) dMap.fitBounds(L.latLngBounds(bounds).pad(0.1), {maxZoom: 15, animate: false});
+  if (bounds.length && dMap._userDay !== date) {
+    dMap._fitting = true;
+    try { dMap.fitBounds(L.latLngBounds(bounds).pad(0.1), {maxZoom: 15, animate: false}); } finally { dMap._fitting = false; }
+  }
   if (snapTodo.length && snapBusy !== 'redraw') snapDay(date, rec, snapTodo);
 
   if (S.settings.geoAuto) {
