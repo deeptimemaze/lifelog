@@ -131,7 +131,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 42, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 43, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -1424,7 +1424,7 @@ async function renderDay(date) {
     const q = S.places.get(pid), shopName = S.shopGeo?.[geoKeyFor(it.title)] ? it.title : it.title;
     const gv = {s: st.s, e: st.e, pid, raws: [], purpose: null, inferred: true, gps: true,
       shop: !q.name && !placeCat(q) ? shopName : null, shopAt: !q.name && !placeCat(q),
-      note: `not in Google Timeline: your GPS track is ${st.d} m from where you placed ${it.title}${st.n > 1 ? ` (${st.n} points)` : ''} and you paid there; time from the track`};
+      note: `not in Google Timeline: you paid at ${it.title}, and your GPS track ${st.how === 'line' ? `passes ${st.d} m from where you placed it, between two GPS points` : `is ${st.d} m from where you placed it${st.n > 1 ? ` (${st.n} points)` : ''}`}${st.brief ? '; you kept moving, so a short stop' : ''}; time from the track`};
     vis.push(gv); vis.sort((a, b) => a.s < b.s ? -1 : 1);
     lunchTx.set(it, gv);
     for (const o of items) if (o !== it && o.kind === 'transaction' && !o.pid && !lunchTx.has(o) && geoKeyFor(o.title) && geoKeyFor(o.title) === geoKeyFor(it.title)) lunchTx.set(o, gv);
@@ -1786,22 +1786,41 @@ const geoOf = it => (it.llSrc === 'manual' && it.ll) || S.shopGeo?.[geoKeyFor(it
 // several minutes there or a quiet track around it (you weren't just driving past)
 function gpsStay(date, rec, ll, it) {
   const P = [...(rec.p || [])].sort((a, b) => a[2] - b[2]);
-  const near = P.map((p, i) => hav([p[0], p[1]], ll) <= 150 ? i : -1).filter(i => i >= 0);
-  if (!near.length) return null;
-  const runs = []; for (const i of near) { const r = runs[runs.length - 1]; if (r && i === r[r.length - 1] + 1) r.push(i); else runs.push([i]); }
+  if (!P.length) return null;
   const tm = it.allDay ? null : minOfDay(it.t, date);
-  const pickRun = tm != null ? runs.map(r => ({r, d: Math.min(...r.map(i => Math.abs(P[i][2] - tm)))})).filter(x => x.d <= 45).sort((a, b) => a.d - b.d)[0]?.r
-    : runs.sort((a, b) => (P[b.at(-1)][2] - P[b[0]][2]) - (P[a.at(-1)][2] - P[a[0]][2]) || b.length - a.length)[0];
-  if (!pickRun) return null;
-  const i0 = pickRun[0], i1 = pickRun.at(-1), first = P[i0][2], last = P[i1][2];
-  const prev = i0 > 0 ? P[i0 - 1][2] : first - 30, next = i1 < P.length - 1 ? P[i1 + 1][2] : last + 30;
-  if (last - first < 4 && next - prev < 10) return null;          // driving past
-  const dur = 20, mid = (first + last) / 2;
-  let s0 = Math.max(prev + 1, Math.min(first, mid - dur / 2)), e0 = Math.min(next - 1, Math.max(last, s0 + dur));
-  if (e0 - s0 < 5) e0 = Math.min(next - 1, s0 + 5);
-  s0 = Math.max(0, Math.round(s0)); e0 = Math.min(1439, Math.round(e0)); if (e0 <= s0) return null;
+  const cands = [];
+  // 1. GPS points near the spot
+  const near = P.map((p, i) => hav([p[0], p[1]], ll) <= 150 ? i : -1).filter(i => i >= 0);
+  const runs = []; for (const i of near) { const r = runs[runs.length - 1]; if (r && i === r[r.length - 1] + 1) r.push(i); else runs.push([i]); }
+  for (const r of runs) {
+    const i0 = r[0], i1 = r.at(-1);
+    cands.push({first: P[i0][2], last: P[i1][2], prev: i0 > 0 ? P[i0 - 1][2] : P[i0][2] - 30, next: i1 < P.length - 1 ? P[i1 + 1][2] : P[i1][2] + 30,
+      n: r.length, d: Math.min(...r.map(i => hav([P[i][0], P[i][1]], ll))), how: 'points'});
+  }
+  // 2. the track passes the spot between two points (sparse GPS while moving)
+  const kx = 111320 * Math.cos(ll[0] * Math.PI / 180), ky = 110540;
+  for (let i = 0; i < P.length - 1; i++) {
+    const a = P[i], b = P[i + 1], gap = b[2] - a[2];
+    if (gap <= 0 || gap > 60 || near.includes(i) || near.includes(i + 1)) continue;
+    const ax = (a[1] - ll[1]) * kx, ay = (a[0] - ll[0]) * ky, bx = (b[1] - ll[1]) * kx, by = (b[0] - ll[0]) * ky;
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy; if (!L2 || L2 > 8000 * 8000) continue;
+    const f = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)), d = Math.hypot(ax + f * dx, ay + f * dy);
+    if (d > 100 || f <= 0 || f >= 1) continue;
+    const tp = a[2] + f * gap;
+    cands.push({first: tp, last: tp, prev: a[2], next: b[2], n: 0, d: Math.round(d), how: 'line'});
+  }
+  if (!cands.length) return null;
+  const pick = (tm != null ? cands.filter(c => Math.min(Math.abs(c.first - tm), Math.abs(c.last - tm)) <= 45).sort((a, b) => Math.abs((a.first + a.last) / 2 - tm) - Math.abs((b.first + b.last) / 2 - tm))
+    : cands.sort((a, b) => (b.how === 'points') - (a.how === 'points') || (b.next - b.prev) - (a.next - a.prev) || a.d - b.d))[0];
+  if (!pick) return null;
+  // as long as the track allows: about 20 minutes when it was quiet around the spot, a short stop when you kept moving
+  const room = pick.next - pick.prev, dur = Math.max(pick.last - pick.first, Math.min(20, room - 2));
+  const mid = (pick.first + pick.last) / 2;
+  let s0 = Math.max(pick.prev + 1, Math.min(pick.first, mid - dur / 2)), e0 = Math.min(pick.next - 1, Math.max(pick.last, s0 + dur));
+  if (e0 - s0 < 2) { s0 = Math.max(pick.prev, mid - 1); e0 = Math.min(pick.next, s0 + 2); }
+  s0 = Math.max(0, Math.round(s0)); e0 = Math.min(1439, Math.round(e0)); if (e0 <= s0) e0 = Math.min(1439, s0 + 1); if (e0 <= s0) return null;
   const t = m => `${date}T${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
-  return {s: t(s0), e: t(e0), n: pickRun.length, d: Math.round(Math.min(...pickRun.map(i => hav([P[i][0], P[i][1]], ll))))};
+  return {s: t(s0), e: t(e0), n: pick.n, d: Math.round(pick.d), how: pick.how, brief: e0 - s0 < 8};
 }
 // link located purchases to the visit nearby that day
 async function applyGeo(only) {
@@ -1854,7 +1873,14 @@ function openGeoPicker({title, key, n, it, near = []}) {
     const finish = async (msg, only) => { const k = await applyGeo(only); closeModal(); route(); toast(`${msg}${k ? ` · ${k} purchase${k > 1 ? 's' : ''} linked to visits` : ' · no visit nearby on those days yet'}`); };
     $('#gSave', b).onclick = async () => {
       const one = it && (n <= 1 || b.querySelector('input[name="gScope"]:checked')?.value === 'one');
-      const ns = nearestPlace(pick, 60);
+      let ns = nearestPlace(pick, 60);
+      // no place there yet: the shop becomes one, so visits found in the GPS track have somewhere to be
+      if (!ns) {
+        const tags = [...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === shopKey(title)).flatMap(o => o.tags || []).join(' ');
+        const c = /livsmedel/i.test(tags) ? 'grocery' : /lunch|restaurang/i.test(tags) ? 'restaurant' : /kläder/i.test(tags) ? 'clothes' : /bil|drivmedel/i.test(tags) ? 'fuel' : /hemelektronik/i.test(tags) ? 'electronics' : /apotek/i.test(tags) ? 'pharmacy' : undefined;
+        const q = {id: 'own-' + Date.now().toString(36), name: title, ll: pick, cat: c, n: 0, days: [], type: 'UNKNOWN', placed: true};
+        S.places.set(q.id, q); await dbPut('places', q); computeEff(); ns = q.id;
+      }
       if (one) { it.ll = pick; it.llSrc = 'manual'; await saveItem(it); return finish('Location saved', o => o === it); }
       S.shopGeo[key] = {ll: pick, name: ns ? placeName(ns) : ''}; geoKeyCache.clear(); await dbPut('meta', S.shopGeo, 'shopGeo'); indexItems();
       finish(`“${title}” placed on the map`, o => shopKey(o.title) === key);
