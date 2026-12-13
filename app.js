@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 48, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 49, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -1915,6 +1915,24 @@ async function applyGeo(only) {
   computeEff(); S.pat = null; await dbPut('meta', S.summary, 'summary'); indexItems();
   return n;
 }
+// a shop's location removed or moved: the visits found for it and the links that came from placing it go too
+async function unplaceGeo(match) {
+  const its = [...S.items.values()].filter(it => it.kind === 'transaction' && it.link === 'geo' && match(it)), ids = new Set(its.map(i => i.id));
+  let nv = 0;
+  for (const d of new Set(its.map(i => i.day))) {
+    const rec = await dbGet('days', d); if (!rec) continue;
+    const gone = rec.v.filter(v => v.gps && v.gps.tx?.some(id => ids.has(id))); if (!gone.length) continue;
+    rec.v = rec.v.filter(v => !gone.includes(v)); await dbPut('days', rec); S.summary[d] = summarizeDay(rec);
+    for (const gv of gone) { const q = S.places.get(gv.pid); if (!q) continue;
+      q.n = Math.max(0, (q.n || 1) - 1); if (!rec.v.some(v => v.pid === q.id)) q.days = (q.days || []).filter(x => x !== d); await dbPut('places', q); nv++; }
+  }
+  for (const it of its) {
+    if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; }
+    it.pid = null; delete it.link; delete it.linkWhy; it.t = it.day + 'T00:00'; it.allDay = true; await dbPut('items', it);
+  }
+  await dbPut('meta', S.summary, 'summary'); computeEff(); S.pat = null; indexItems();
+  return {nv, nl: its.length};
+}
 async function removeGpsVisit(date, gv) {
   const rec = await dbGet('days', date); if (!rec) return;
   rec.v = rec.v.filter(v => !(v.gps && v.s === gv.s && v.pid === gv.pid)); await dbPut('days', rec);
@@ -1963,14 +1981,17 @@ function openGeoPicker({title, key, n, it, near = []}) {
         const q = {id: 'own-' + Date.now().toString(36), name: title, ll: pick, cat: c, n: 0, days: [], type: 'UNKNOWN', placed: true};
         S.places.set(q.id, q); await dbPut('places', q); computeEff(); ns = q.id;
       }
-      if (one) { it.ll = pick; it.llSrc = 'manual'; await saveItem(it); return finish('Location saved', o => o === it); }
+      if (one) { if (it.llSrc === 'manual') await unplaceGeo(o => o === it); it.ll = pick; it.llSrc = 'manual'; await saveItem(it); return finish('Location saved', o => o === it); }
+      if (S.shopGeo[key]) await unplaceGeo(o => o.llSrc !== 'manual' && geoKeyFor(o.title) === key);     // moved: start again from the new spot
       S.shopGeo[key] = {ll: pick, name: ns ? placeName(ns) : ''}; geoKeyCache.clear(); await dbPut('meta', S.shopGeo, 'shopGeo'); indexItems();
-      finish(`“${title}” placed on the map`, o => shopKey(o.title) === key);
+      finish(`“${title}” placed on the map`, o => geoKeyFor(o.title) === key);
     };
     if ($('#gClear', b)) $('#gClear', b).onclick = async () => {
-      if (it?.llSrc === 'manual') { it.ll = null; it.llSrc = null; await saveItem(it); }
-      else { delete S.shopGeo[key]; geoKeyCache.clear(); await dbPut('meta', S.shopGeo, 'shopGeo'); }
-      indexItems(); closeModal(); route(); toast('Location removed (links already made stay)');
+      let r;
+      if (it?.llSrc === 'manual') { r = await unplaceGeo(o => o === it); it.ll = null; it.llSrc = null; await saveItem(it); }
+      else { r = await unplaceGeo(o => o.llSrc !== 'manual' && geoKeyFor(o.title) === key); delete S.shopGeo[key]; geoKeyCache.clear(); await dbPut('meta', S.shopGeo, 'shopGeo'); }
+      indexItems(); closeModal(); route();
+      toast(`Location removed${r.nv ? ` · ${r.nv} visit${r.nv > 1 ? 's' : ''} found in the GPS track removed` : ''}${r.nl ? ` · ${r.nl} purchase${r.nl > 1 ? 's' : ''} unlinked` : ''}`);
     };
   });
 }
