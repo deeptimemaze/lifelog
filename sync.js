@@ -14,7 +14,7 @@
 //   /archive/                 kept here encrypted
 
 const DBX_KEY = localStorage.getItem('lifelog-dbx-key') || 'xaelmc552g4krig';
-const DBX_FOLDER = 'Deeptimemaze-Lifelog';           // Dropbox names the app's folder after the app: Dropbox → Apps → <this> ('' = not known)                 // Lifelog's Dropbox app key: public by design (sign-in uses PKCE, no secret)
+const DBX_FOLDER = 'Deeptimemaze-Lifelog';   // Dropbox names the app's folder after the app: Dropbox → Apps → <this>
 const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'noLunch', 'shopGeo', 'photoPts'];
 const PLACE_LOCAL = ['en', 'edays', 'n', 'days'];     // worked out on each device from its own timeline
 const TEXT_KINDS = new Set(['diary', 'note']);
@@ -142,10 +142,15 @@ async function dbx(path, body, opt = {}) {
     const r = opt.content
       ? await fetch(dbxContent() + '/2/' + path, {method: 'POST', headers: {Authorization: 'Bearer ' + tok, 'Dropbox-API-Arg': apiArg(body), ...(opt.data ? {'Content-Type': 'application/octet-stream'} : {})}, body: opt.data})
       : await fetch(dbxApi() + '/2/' + path, {method: 'POST', headers: {Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-    if (r.status === 401) { SY.st.auth.exp = 0; continue; }
+    if (r.status === 401) {       // missing permission: say which; an expired sign-in: renew it once
+      const j = await r.json().catch(() => ({})), sum = j.error_summary || '';
+      if (/missing_scope/.test(sum)) throw new Error(`Lifelog's Dropbox app lacks the permission “${j.error?.required_scope || 'files.content.write'}”. On dropbox.com/developers/apps → your app → Permissions, tick files.metadata.write and files.content.write and press Submit. Then press “Disconnect” here and connect again.`);
+      if (tries) throw new Error('Dropbox did not accept Lifelog’s sign-in (' + (sum || 401) + '). Press “Disconnect” and connect again.');
+      SY.st.auth.exp = 0; continue;
+    }
     if (r.status === 429 || r.status >= 500) { await sleep(2000 * (tries + 1)); continue; }
     if (r.status === 409) { const j = await r.json().catch(() => ({})); const e = new Error(j.error_summary || 'conflict'); e.summary = j.error_summary || ''; throw e; }
-    if (!r.ok) throw new Error(`Dropbox ${path}: ${r.status}`);
+    if (!r.ok) { const t = await r.text().catch(() => ''); throw new Error(`Dropbox said ${r.status} to ${path}: ${t.slice(0, 200)}`); }
     return opt.content && !opt.data ? r : r.json();
   }
   throw new Error('Dropbox is busy. Lifelog will try again later.');
@@ -489,11 +494,11 @@ async function renderSyncCard() {
   if (!st.auth) {
     el.innerHTML = `<h3>Sync and backup</h3><p>Keep your devices in step and your data backed up, in your own Dropbox. Everything is encrypted with a passphrase only you know.</p>
       <p class="mute"><small>Lifelog gets a folder of its own (Dropbox → Apps → ${esc(DBX_FOLDER || 'the folder named after the app')}) and can’t see the rest of your Dropbox.</small></p><button class="primary" id="syConnect">Connect Dropbox</button>`;
-    $('#syConnect').onclick = () => dbxConnect();
+    $('#syConnect').onclick = () => dbxConnect().catch(e => toast(e.message, 12000));
     return;
   }
-  if (!SY.key) { el.innerHTML = `<h3>Sync and backup</h3><p>Connected to Dropbox. Enter your passphrase to start syncing.</p><button class="primary" id="syKey">Enter passphrase</button> <button id="syOff">Disconnect</button>`;
-    $('#syKey').onclick = () => syncAfterAuth(); $('#syOff').onclick = async () => { await syncDisconnect(); renderSyncCard(); }; return; }
+  if (!SY.key) { el.innerHTML = `<h3>Sync and backup</h3><p>Connected to Dropbox. Enter your passphrase to start syncing.</p>${SY.err ? `<p class="warn"><small>${esc(SY.err)}</small></p>` : ''}<button class="primary" id="syKey">Enter passphrase</button> <button id="syOff">Disconnect</button>`;
+    $('#syKey').onclick = () => syncAfterAuth().catch(e => { SY.err = e.message; toast(e.message, 12000); renderSyncCard(); }); $('#syOff').onclick = async () => { await syncDisconnect(); renderSyncCard(); }; return; }
   const waiting = await outboxCount(), others = Object.values(st.seen || {});
   el.innerHTML = `<h3>Sync and backup</h3>
     <table class="mtable"><tr><td>This device</td><td>${esc(st.devName)} <a href="#" id="syName"><small>rename</small></a></td></tr>
