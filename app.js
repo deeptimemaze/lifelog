@@ -131,7 +131,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 43, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 44, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -493,7 +493,7 @@ async function learnLunch() {
 // A lunch Google missed: a weekday work stay with a lunch purchase near work that day and no lunch
 // visit. Returns the times to cut out of the work stay, from the payment time or your habits.
 function inferLunch(date, v, vis) {
-  if (v.lunchAtWork || v.inferred || S.noLunch?.[date]) return null;
+  if (v.lunchAtWork || (v.inferred && !v.gps) || S.noLunch?.[date]) return null;
   const w = S.places.get(v.pid); if (!w?.ll) return null;
   const vm0 = minOfDay(v.s, date), vm1 = minOfDay(v.e, date);
   // a work stay: Google called it a workday, or two hours or more at a work place around midday
@@ -501,7 +501,7 @@ function inferLunch(date, v, vis) {
   const backAfter = nx0 && nx0.pid === v.pid && vm1 - vm0 >= 120 && vm1 >= 660 && vm1 <= 840 && minOfDay(nx0.s, date) - vm1 <= 90 && minOfDay(nx0.e, date) - minOfDay(nx0.s, date) >= 120;   // morning and afternoon at the same spot
   const wday = new Date(date + 'T12:00Z').getUTCDay(), longDay = wday >= 1 && wday <= 5 && placeCat(w) !== 'home' && vm1 - vm0 >= 300 && vm0 <= 690 && vm1 >= 810;   // a long weekday stay across midday
   if (v.purpose !== 'workday' && !backAfter && !longDay && !(isWorkPlace(w) && vm1 - vm0 >= 120 && vm0 <= 780 && vm1 >= 690)) return null;
-  if (vis.some(x => x.purpose === 'lunch' || x.lunchAtWork || x.inferred)) return null;
+  if (vis.some(x => x.purpose === 'lunch' || x.lunchAtWork || (x.inferred && !x.gps))) return null;
   let c = lunchPlace(date, w);
   if (c && vis.some(x => x.pid === c.pid)) return null;
   // a lunch purchase at a shop Google never recorded: still a lunch, at an unknown spot near work
@@ -1314,6 +1314,8 @@ async function renderDay(date) {
   $('#dPick').value = date;
   const rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []};
   if (S.day !== date) return;
+  if (rec.v.length || rec.p?.length) { const k = await persistGpsVisits(date, rec); if (k) { computeEff(); await dbPut('meta', S.summary, 'summary'); indexItems(); } }
+  if (S.day !== date) return;
   S.dayRec = rec;
   const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary' && !S.recurring?.has(i.id));
   const nBills = (S.byDay.get(date) || []).filter(i => S.recurring?.has(i.id)).length;
@@ -1355,8 +1357,17 @@ async function renderDay(date) {
         continue;
       }
     }
-    vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v], note: r.note, from: r.from, purpose: r.purpose, lunchAtWork: r.lunchAtWork, paidTitle: r.paidTitle});
+    vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v], note: r.note || v.gps?.note, from: r.from, purpose: r.purpose, lunchAtWork: r.lunchAtWork, paidTitle: r.paidTitle, inferred: !!v.gps, gps: v.gps,
+      shop: v.gps && !S.places.get(pid)?.name && !placeCat(S.places.get(pid)) ? S.items.get(v.gps.tx?.[0])?.title : null, shopAt: !!v.gps && !S.places.get(pid)?.name && !placeCat(S.places.get(pid))});
   }
+  for (const g of vis.filter(v => v.gps)) {
+    const gl = S.places.get(g.pid)?.ll;
+    for (const v of vis.filter(v => v !== g && !v.gps && v.s < g.e && g.s < v.e)) {
+      const q = S.places.get(v.pid); if (gl && q?.ll && hav(q.ll, gl) < 1000) continue;
+      const i = vis.indexOf(v); vis.splice(i, 1, ...[v.s < g.s ? {...v, e: g.s, d: undefined} : null, v.e > g.e ? {...v, s: g.e, d: undefined, note: null, from: null} : null].filter(Boolean));
+    }
+  }
+  vis.sort((a, b) => a.s < b.s ? -1 : 1);
   const lunchTx = new Map();
   // a lunch at work shown as the shop you paid at: the purchase belongs to that visit. But if the day
   // already has a lunch with its own purchase, the match is doubtful, so the visit stays at work.
@@ -1415,19 +1426,6 @@ async function renderDay(date) {
     const near = vis.filter(v => { const q = S.places.get(v.pid); return q?.ll && !v.lunchAtWork && placeCat(q) !== 'home' && !isWorkPlace(q) && hav(q.ll, ll) <= GEO_R; })
       .sort((a, b) => tm ? (a.s <= tm && tm <= a.e ? 0 : 1) - (b.s <= tm && tm <= b.e ? 0 : 1) : 0);
     if (near.length) { lunchTx.set(it, near[0]); continue; }
-    const st = gpsStay(date, rec, ll, it); if (!st) continue;
-    const ov = vis.filter(v => v.s < st.e && st.s < v.e && minsBetween(v.s < st.s ? st.s : v.s, v.e < st.e ? v.e : st.e) > 5);
-    // Google has you elsewhere at that time: believe the GPS only if that place is far from the shop, and split that stay
-    if (ov.some(v => { const q = S.places.get(v.pid); return !q?.ll || hav(q.ll, ll) < 1000; })) continue;
-    for (const v of ov) { const i = vis.indexOf(v); vis.splice(i, 1, ...[v.s < st.s ? {...v, e: st.s, d: undefined} : null, v.e > st.e ? {...v, s: st.e, d: undefined, note: null, from: null} : null].filter(Boolean)); }
-    const pid = nearestPlace(ll, 150); if (!pid) continue;
-    const q = S.places.get(pid), shopName = S.shopGeo?.[geoKeyFor(it.title)] ? it.title : it.title;
-    const gv = {s: st.s, e: st.e, pid, raws: [], purpose: null, inferred: true, gps: true,
-      shop: !q.name && !placeCat(q) ? shopName : null, shopAt: !q.name && !placeCat(q),
-      note: `not in Google Timeline: you paid at ${it.title}, and your GPS track ${st.how === 'line' ? `passes ${st.d} m from where you placed it, between two GPS points` : `is ${st.d} m from where you placed it${st.n > 1 ? ` (${st.n} points)` : ''}`}${st.brief ? '; you kept moving, so a short stop' : ''}; time from the track`};
-    vis.push(gv); vis.sort((a, b) => a.s < b.s ? -1 : 1);
-    lunchTx.set(it, gv);
-    for (const o of items) if (o !== it && o.kind === 'transaction' && !o.pid && !lunchTx.has(o) && geoKeyFor(o.title) && geoKeyFor(o.title) === geoKeyFor(it.title)) lunchTx.set(o, gv);
   }
   S.dayVisits = vis;
   const entries = [];
@@ -1766,7 +1764,7 @@ function nearestPlace(ll, max) {
   for (const q of S.places.values()) { if (q.alias || !q.ll) continue; const d = hav(q.ll, ll); if (d < bd) { bd = d; best = q.id; } }
   return best ? rootOf(best) : null;
 }
-// a placed shop also covers its name variants: "ICA Kvantum Bea" = "ICA KVANTUM BEA LIVSME ENSKEDE" (word by word, at least two words)
+// a placed shop also covers its name variants: "ICA Kvantum Bea" = "ICA KVANTUM BEA LIVSME ENSKEDE" (each word of the placed name, at least two)
 const geoKeyCache = new Map();
 function geoKeyFor(title) {
   const k = shopKey(title); if (!k) return null;
@@ -1775,8 +1773,8 @@ function geoKeyFor(title) {
   const pw = k.split(' ');
   let hit = null;
   for (const gk of Object.keys(S.shopGeo || {})) {
-    const gw = gk.split(' '), m = Math.min(gw.length, pw.length);
-    if (m < 2) continue;
+    const gw = gk.split(' '), m = gw.length;
+    if (m < 2 || pw.length < m) continue;      // every word of the placed name: "ICA Kvantum" alone could be any ICA Kvantum
     if (gw.slice(0, m).every((w, i) => pw[i] === w || (pw[i].length >= 3 && w.length >= 3 && (pw[i].startsWith(w) || w.startsWith(pw[i]))))) { hit = gk; break; }
   }
   geoKeyCache.set(k, hit); return hit;
@@ -1822,25 +1820,51 @@ function gpsStay(date, rec, ll, it) {
   const t = m => `${date}T${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
   return {s: t(s0), e: t(e0), n: pick.n, d: Math.round(pick.d), how: pick.how, brief: e0 - s0 < 8};
 }
-// link located purchases to the visit nearby that day
-async function applyGeo(only) {
-  let n = 0;
-  for (const it of [...S.items.values()]) {
-    if (it.kind !== 'transaction' || it.pid || it.link === 'none' || (it.trip && it.trip !== 'none') || S.recurring?.has(it.id) || S.dupOf?.has(it.id)) continue;
-    if (only && !only(it)) continue;
-    const ll = geoOf(it); if (!ll) continue;
-    const rec = await dbGet('days', it.day); if (!rec) continue;
-    const visits = dayVisitsOf(rec);
-    const tm = it.allDay ? null : it.t;
-    const cand = visits.filter(v => { const q = S.places.get(v.pid); return !v.lunchAtWork && q && placeCat(q) !== 'home' && !isWorkPlace(q); }).map(v => ({v, d: S.places.get(v.pid)?.ll ? hav(S.places.get(v.pid).ll, ll) : 1e9})).filter(x => x.d <= GEO_R)
-      .sort((a, b) => (tm ? (a.v.s <= tm && tm <= a.v.e ? 0 : 1) - (b.v.s <= tm && tm <= b.v.e ? 0 : 1) : 0) || a.d - b.d);
-    if (!cand.length) continue;
-    linkItem(it, cand[0].v.pid, 'geo', visits); it.linkWhy = `you placed “${it.title}” on the map, ${Math.round(cand[0].d)} m from this visit`;
-    it.updated = Date.now(); await dbPut('items', it); n++;
+// Located purchases: link to Google's visit nearby, or save a visit found in the GPS track
+// (stored in the day like Google's own visits, marked gps, so it counts everywhere)
+async function persistGpsVisits(date, rec, only) {
+  const its = (S.byDay.get(date) || []).filter(it => it.kind === 'transaction' && !it.pid && it.link !== 'none' && !(it.trip && it.trip !== 'none') && !S.recurring?.has(it.id) && !S.dupOf?.has(it.id) && geoOf(it) && (!only || only(it)));
+  if (!its.length || !rec?.v) return 0;
+  let n = 0, dayChanged = false;
+  for (const it of its) {
+    if (it.pid) continue;                    // linked together with an earlier purchase
+    const ll = geoOf(it), visits = dayVisitsOf(rec), tm = it.allDay ? null : it.t;
+    const cand = visits.filter(v => { const q = S.places.get(v.pid); return !v.lunchAtWork && q?.ll && placeCat(q) !== 'home' && !isWorkPlace(q) && hav(q.ll, ll) <= GEO_R; })
+      .sort((a, b) => (tm ? (a.s <= tm && tm <= a.e ? 0 : 1) - (b.s <= tm && tm <= b.e ? 0 : 1) : 0) || hav(S.places.get(a.pid).ll, ll) - hav(S.places.get(b.pid).ll, ll));
+    if (cand.length) {
+      linkItem(it, cand[0].pid, 'geo', visits); it.linkWhy = `you placed “${it.title}” on the map, ${Math.round(hav(S.places.get(cand[0].pid).ll, ll))} m from this visit`;
+      it.updated = Date.now(); await dbPut('items', it); n++; continue;
+    }
+    const st = gpsStay(date, rec, ll, it); if (!st) continue;
+    const ov = visits.filter(v => v.s < st.e && st.s < v.e && minsBetween(v.s < st.s ? st.s : v.s, v.e < st.e ? v.e : st.e) > 5);
+    if (ov.some(v => { const q = S.places.get(v.pid); return !q?.ll || hav(q.ll, ll) < 1000; })) continue;    // Google has you near there anyway, or the place is unknown
+    const pid = nearestPlace(ll, 150); if (!pid) continue;
+    const note = `not in Google Timeline: you paid at ${it.title}, and your GPS track ${st.how === 'line' ? `passes ${st.d} m from where you placed it, between two GPS points` : `is ${st.d} m from where you placed it${st.n > 1 ? ` (${st.n} points)` : ''}`}${st.brief ? '; you kept moving, so a short stop' : ''}; time from the track`;
+    const gv = {s: st.s, e: st.e, pid, d: minsBetween(st.s, st.e), gps: {note, tx: [], at: Date.now()}};
+    rec.v.push(gv); rec.v.sort((a, b) => a.s < b.s ? -1 : 1); dayChanged = true;
+    const q = S.places.get(pid); q.n = (q.n || 0) + 1; q.days = [...new Set([...(q.days || []), date])].sort(); await dbPut('places', q);
+    for (const o of its) if (!o.pid && (o === it || (geoOf(o) && hav(geoOf(o), ll) < 30))) {
+      linkItem(o, pid, 'geo', dayVisitsOf(rec)); o.linkWhy = note; o.updated = Date.now(); await dbPut('items', o); gv.gps.tx.push(o.id); n++;
+    }
   }
-  indexItems();
+  if (dayChanged) { await dbPut('days', rec); S.summary[date] = summarizeDay(rec); }
   return n;
 }
+async function applyGeo(only) {
+  const days = [...new Set([...S.items.values()].filter(it => it.kind === 'transaction' && !it.pid && it.link !== 'none' && geoOf(it) && (!only || only(it))).map(it => it.day))].sort();
+  let n = 0;
+  for (const d of days) { const rec = await dbGet('days', d); if (rec) n += await persistGpsVisits(d, rec, only); }
+  computeEff(); S.pat = null; await dbPut('meta', S.summary, 'summary'); indexItems();
+  return n;
+}
+async function removeGpsVisit(date, gv) {
+  const rec = await dbGet('days', date); if (!rec) return;
+  rec.v = rec.v.filter(v => !(v.gps && v.s === gv.s && v.pid === gv.pid)); await dbPut('days', rec);
+  const q = S.places.get(gv.pid); if (q) { q.n = Math.max(0, (q.n || 1) - 1); if (!rec.v.some(v => rootOf(v.pid) === rootOf(q.id))) q.days = (q.days || []).filter(d => d !== date); await dbPut('places', q); }
+  for (const id of gv.gps?.tx || []) { const it = S.items.get(id); if (!it) continue; it.pid = null; it.link = 'none'; it.linkWhy = 'you removed the visit found in the GPS track'; it.t = it.day + 'T00:00'; it.allDay = true; await dbPut('items', it); }
+  S.summary[date] = summarizeDay(rec); await dbPut('meta', S.summary, 'summary'); computeEff(); S.pat = null; indexItems();
+}
+
 let geoMap = null;
 function openGeoPicker({title, key, n, it, near = []}) {
   const cur = it?.llSrc === 'manual' && it.ll ? it.ll : S.shopGeo?.[key]?.ll;
@@ -2003,7 +2027,7 @@ function editItem(it) {
 
 async function openPlace(pid, ctx) {
   pid = rootOf(pid);
-  const inf = ctx?.inferred ? ctx : null; if (inf) ctx = null;
+  const inf = ctx?.inferred && !ctx.gps ? ctx : null; if (inf) ctx = null;
   const p = S.places.get(pid); if (!p) return;
   const days = [...(p.edays || p.days || [])].reverse();
   const auto = p.g?.cat || nameCat(p.name || p.g?.name) || null, autoSrc = p.g?.cat ? 'from map lookup' : 'guessed from the name';
@@ -2013,6 +2037,7 @@ async function openPlace(pid, ctx) {
   const near = [...ranked].sort((a, b) => a.d - b.d);
   modal(`<div class="mute"><small>${placeIcon(pid)} ${esc(PTYPE[p.type] || 'Place')} · ${p.en ?? p.n ?? 0} visits</small></div>
     <h2>${esc(placeName(pid))}</h2>
+    ${ctx?.raws?.some(x => x.gps) ? `<div class="warnbox"><small>📡 This visit isn't in Google Timeline. Lifelog found it in your GPS track, because you paid at a shop you placed on the map: ${esc(ctx.raws.find(x => x.gps).gps.note.replace(/^not in Google Timeline: /, ''))}.</small><div class="btns"><button id="plGpsDel">Remove this visit</button></div></div>` : ''}
     ${p.g?.display ? `<p class="mute"><small>${esc(p.g.display)}</small></p>` : ''}
     <div class="form"><label>Your name</label><input id="plName" value="${esc(p.name || '')}" placeholder="${esc(p.g?.name || 'e.g. Grandma\'s house')}">
       <label>Category</label><input id="plCat" list="catList" value="${esc(p.cat ? (CATS[p.cat]?.l || p.cat) : '')}" placeholder="${auto ? esc(cat(auto).l) + ' (' + autoSrc + ')' : 'Pick below or type your own'}">
@@ -2075,6 +2100,7 @@ async function openPlace(pid, ctx) {
     if ($('#plNoLunch', b)) $('#plNoLunch', b).onclick = async () => { S.noLunch[dayOf(inf.s)] = 1; await dbPut('meta', S.noLunch, 'noLunch'); closeModal(); route(); };
     const uv = $('#plUndoVisit', b);
     if (uv) uv.onclick = async () => { await reassignVisits(ctx.raws, null); closeModal(); route(); };
+    if ($('#plGpsDel', b)) $('#plGpsDel', b).onclick = async () => { await removeGpsVisit(dayOf(ctx.s), ctx.raws.find(x => x.gps)); closeModal(); route(); toast('Visit removed; the purchase is no longer linked'); };
     if ($('#plBranch', b)) $('#plBranch', b).onclick = async () => {
       const far = movedHere.filter(x => { const o = S.places.get(rootOf(x.pid)); return o?.ll && hav(o.ll, p.ll) > 500; });
       const o = S.places.get(rootOf(far[0].pid));
@@ -3103,6 +3129,9 @@ async function boot() {
   await loadState();
   setTimeout(() => findPhantoms().catch(console.error), 2500);
   setTimeout(() => updateWeatherQuietly(), 6000);
+  // shops placed before visits from the GPS track were saved: save them once
+  setTimeout(async () => { if (!Object.keys(S.shopGeo).length || (await dbGet('meta', 'gpsVisitsV')) >= 44) return;
+    const n = await applyGeo(); await dbPut('meta', 44, 'gpsVisitsV'); if (n) { toast(`${n} purchase${n > 1 ? 's' : ''} at shops you placed linked to visits`); route(); } }, 4500);
   setTimeout(() => learnLunch().then(() => { if ($('#v-day').classList.contains('on') && S.day) renderDay(S.day); }).catch(console.error), 3500);
   wireDay();
   $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' || e.target.closest('.mclose')) closeModal(); });
