@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 49, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 50, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -1163,9 +1163,12 @@ async function renderOverview() {
   const recent = [...S.items.values()].filter(i => i.kind !== 'diary').sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 8)
     .map(i => `<li><a href="#/day/${i.day}">${kind(i.kind).i} <b>${esc(i.title || i.fname || kind(i.kind).l)}</b> <span class="mute"><small>${fmtDay(i.day, {day: 'numeric', month: 'short', year: 'numeric'})}</small></span></a></li>`).join('');
 
+  const ykm = new Map(); for (const [d, x] of Object.entries(S.summary)) ykm.set(d.slice(0, 4), (ykm.get(d.slice(0, 4)) || 0) + (x?.km || 0));
+  const ymx = Math.max(0, ...ykm.values());
+  const perYear = [...ykm].sort((a, b) => b[0] - a[0]).map(([y, m]) => `<a href="#/month/${y}-01">${y}</a><i style="width:${ymx ? (m / ymx * 100).toFixed(1) : 0}%"></i><span>${fmtKm(m)}</span>`).join('');
   el.innerHTML = `
     <div class="totals">
-      <div><b>${(y1 - y0 + 1)}</b><span class="mute">years</span></div>
+      <div title="From your earliest dated item to today"><b>${(y1 - y0 + 1)}</b><span class="mute">years · since ${y0}</span></div>
       <div><b>${totDays.toLocaleString(LANG)}</b><span class="mute">days tracked</span></div>
       <div><b>${fmtKm(totKm)}</b><span class="mute">travelled</span></div>
       <div><b>${S.places.size.toLocaleString(LANG)}</b><span class="mute">places</span></div>
@@ -1180,6 +1183,7 @@ async function renderOverview() {
     <div class="ovgrid">
       <div id="ovYears" class="${['drift', 'temp', 'rain', 'snow'].includes(metric) ? metric : ''}">${years}</div>
       <div class="side">
+        ${perYear ? `<div class="card"><h3>Distance per year</h3><div class="ybars">${perYear}</div><p class="mute" style="margin:.6em 0 0"><small>From Google Timeline, your corrections included. Click a year to see its months.</small></p></div>` : ''}
         ${metric === 'drift' ? driftCard() : ''}
         ${totDays ? `<div class="card"><h3>Transport check</h3><p class="mute" style="margin:.2em 0 .6em"><small>Find trips where Google probably got the transport mode wrong, like a flight inside a city or walking at car speed.</small></p><a href="#/review"><button>Review transport modes →</button></a></div>` : ''}
         ${otd ? `<div class="card"><h3>On this day</h3><ol>${otd}</ol></div>` : ''}
@@ -1289,6 +1293,16 @@ async function renderMonth(ym) {
   const fd = d => fmtDay(d, {weekday: 'short', day: 'numeric', month: 'short'});
   const dl = d => `<a href="#/day/${d}">${esc(fd(d))}</a>`;
   const card = (h, body) => body ? `<div class="card"><h3>${h}</h3>${body}</div>` : '';
+  // per-day charts: distance (Google Timeline) and spending (bank files, bills left out)
+  const dayKm = dates.map(d => (S.summary[d]?.km || 0) / 1000);
+  const daySpend = dates.map(d => other.filter(i => i.day === d).reduce((t, i) => t + amountOf(i), 0));
+  const bars = (vals, fmt, what) => { const mx = Math.max(...vals, 0);
+    return `<div class="bars">${vals.map((v, i) => { const d = dates[i], wd = new Date(d + 'T12:00Z').getUTCDay();
+      return `<a href="#/day/${d}" class="${wd === 0 || wd === 6 ? 'we' : ''}${v ? '' : ' none'}" title="${esc(fd(d))} · ${v ? fmt(v) : 'no ' + what}"><i style="height:${mx ? (v / mx * 100).toFixed(1) : 0}%"></i></a>`; }).join('')}</div>
+      <div class="bx">${dates.map(d => `<span>${+d.slice(8) === 1 || +d.slice(8) % 5 === 0 ? +d.slice(8) : ''}</span>`).join('')}</div>`; };
+  const chart = (h, vals, fmt, what, note) => `<div class="card"><div class="chead"><h3>${h}</h3><small>max ${fmt(Math.max(...vals, 0))} · total ${fmt(vals.reduce((t, v) => t + v, 0))}</small></div>${bars(vals, fmt, what)}<p class="mute" style="margin:.5em 0 0"><small>${note}</small></p></div>`;
+  const barTd = (v, mx) => `<td class="bar"><i style="width:${mx ? (v / mx * 100).toFixed(1) : 0}%"></i></td>`;
+  const lunchMax = Math.max(0, ...[...lunchBy.values()].map(o => o.n)), tagMax = Math.max(0, ...tagSum.values());
 
   el.innerHTML = `<div class="dayhead"><a href="#/month/${shift(-1)}"><button class="icon" aria-label="Previous month">‹</button></a><div class="dtitle"><h1>${esc(title)}</h1></div><a href="#/month/${shift(1)}"><button class="icon" aria-label="Next month">›</button></a></div>
     <div class="totals mstats">
@@ -1301,17 +1315,21 @@ async function renderMonth(ym) {
       ${photos ? `<div><b>${photos.toLocaleString(LANG)}</b><span>photos</span></div>` : ''}
       ${wx.length ? `<div><b>${Math.round(wx.reduce((t, w) => t + (w[0] + w[1]) / 2, 0) / wx.length)}°</b><span>average · ${wx.filter(w => w[2] >= 1).length} rainy${wx.some(w => w[3] >= 0.5) ? ` · ${wx.filter(w => w[3] >= 0.5).length} snowy` : ''} days</span></div>` : ''}
     </div>
+    <div class="charts">
+      ${chart('Distance per day', dayKm, v => (v < 10 ? v.toFixed(1) : Math.round(v)) + ' km', 'trips', 'From Google Timeline. Lighter bars are weekends; click a bar to open the day.')}
+      ${chart('Spending per day', daySpend, fmtMoney, 'purchases', 'Purchases from your bank files. Monthly bills and double-imported purchases are left out.')}
+    </div>
     <div class="mgrid">
-    ${card('✈️ Travel', trips.length || flights ? `${trips.length ? `<ol class="mlist">${trips.map(t => `<li><b>${esc(t.label)}</b> <span class="mute">· ${t.s === t.e ? dl(t.s) : `${dl(t.s)} – ${dl(t.e)} · ${t.days.length} days`} · up to ${fmtKm(t.dist)} from home</span></li>`).join('')}</ol>` : '<p class="mute">No trips away from home.</p>'}${flights ? `<p class="mute"><small>${flights} flight${flights > 1 ? 's' : ''}</small></p>` : ''}` : '')}
-    ${card('🎤 Concerts', concerts.length ? `<ol class="mlist">${concerts.map(c => `<li><b>${esc(c.title)}</b> <span class="mute">· ${dl(c.day)}${c.pid ? ' · ' + esc(placeName(c.pid)) : ''}</span></li>`).join('')}</ol>` : '')}
-    ${card('🍽 Lunches', lunches.length ? `<p>${lunches.length} lunches on ${workDays.length} working days${lunchSum ? `, ${fmtMoney(lunchSum)} in all, about ${fmtMoney(lunchSum / Math.max(1, lunches.filter(l => l.amount).length))} each` : ''}.</p>
-      <table class="mtable">${[...lunchBy.values()].sort((a, b) => b.n - a.n).map(o => `<tr><td>${o.pid ? placeIcon(o.pid) : '💳'} ${esc(o.name)}</td><td>${o.n}×</td><td>${o.sum ? fmtMoney(o.sum) : ''}</td></tr>`).join('')}</table>
+    ${card('Travel', trips.length || flights ? `${trips.length ? `<ol class="mlist">${trips.map(t => `<li><b>${esc(t.label)}</b> <span class="mute">· ${t.s === t.e ? dl(t.s) : `${dl(t.s)} – ${dl(t.e)} · ${t.days.length} days`} · up to ${fmtKm(t.dist)} from home</span></li>`).join('')}</ol>` : '<p class="mute">No trips away from home.</p>'}${flights ? `<p class="mute"><small>${flights} flight${flights > 1 ? 's' : ''}</small></p>` : ''}` : '')}
+    ${card('Concerts', concerts.length ? `<ol class="mlist">${concerts.map(c => `<li><b>${esc(c.title)}</b> <span class="mute">· ${dl(c.day)}${c.pid ? ' · ' + esc(placeName(c.pid)) : ''}</span></li>`).join('')}</ol>` : '')}
+    ${card('Lunches', lunches.length ? `<p>${lunches.length} lunches on ${workDays.length} working days${lunchSum ? `, ${fmtMoney(lunchSum)} in all, about ${fmtMoney(lunchSum / Math.max(1, lunches.filter(l => l.amount).length))} each` : ''}.</p>
+      <table class="mtable">${[...lunchBy.values()].sort((a, b) => b.n - a.n).map(o => `<tr><td>${o.pid ? placeIcon(o.pid) : '💳'} ${esc(o.name)}</td>${barTd(o.n, lunchMax)}<td>${o.n}×</td><td>${o.sum ? fmtMoney(o.sum) : ''}</td></tr>`).join('')}</table>
       <p class="mute"><small>From lunch-time visits Google recorded, lunches worked out from purchases, and lunch purchases without a visit.</small></p>` : '')}
-    ${card('⭐ Special restaurants', special.length ? `<ol class="mlist">${special.map(x => `<li>${placeIcon(x.pid)} <b>${esc(placeName(x.pid))}</b> <span class="mute">· ${dl(x.d)}${x.first ? ' · first visit' : ''} · ${S.places.get(x.pid).en} visit${S.places.get(x.pid).en > 1 ? 's' : ''} in all</span></li>`).join('')}</ol>` : '')}
-    ${card('💸 Purchases that stand out', outliers.length ? `<ol class="mlist">${outliers.map(x => `<li><b>${esc(x.i.title)}</b> ${fmtMoney(x.a)} <span class="mute">· ${dl(x.i.day)} · ${esc((x.i.tags || [])[0] || '')}${x.st.med ? ` · you usually spend about ${fmtMoney(x.st.med)}` : ''}</span></li>`).join('')}</ol>` : '')}
-    ${card('🧾 Monthly bills', bills.length ? `<table class="mtable">${bills.sort((a, b) => amountOf(b) - amountOf(a)).map(i => `<tr><td>${esc(i.title)} <span class="mute"><small>${esc((i.tags || [])[0] || '')}</small></span></td><td><a href="#/day/${i.day}">${i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}<tr><td><b>Total</b></td><td></td><td><b>${fmtMoney(billSum)}</b></td></tr></table>
+    ${card('Special restaurants', special.length ? `<ol class="mlist">${special.map(x => `<li>${placeIcon(x.pid)} <b>${esc(placeName(x.pid))}</b> <span class="mute">· ${dl(x.d)}${x.first ? ' · first visit' : ''} · ${S.places.get(x.pid).en} visit${S.places.get(x.pid).en > 1 ? 's' : ''} in all</span></li>`).join('')}</ol>` : '')}
+    ${card('Purchases that stand out', outliers.length ? `<ol class="mlist">${outliers.map(x => `<li><b>${esc(x.i.title)}</b> ${fmtMoney(x.a)} <span class="mute">· ${dl(x.i.day)} · ${esc((x.i.tags || [])[0] || '')}${x.st.med ? ` · you usually spend about ${fmtMoney(x.st.med)}` : ''}</span></li>`).join('')}</ol>` : '')}
+    ${card('Monthly bills', bills.length ? `<table class="mtable">${bills.sort((a, b) => amountOf(b) - amountOf(a)).map(i => `<tr><td>${esc(i.title)} <span class="mute"><small>${esc((i.tags || [])[0] || '')}</small></span></td><td><a href="#/day/${i.day}">${i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}<tr><td><b>Total</b></td><td></td><td><b>${fmtMoney(billSum)}</b></td></tr></table>
       <p class="mute"><small>Payments that come back every month at about the same amount. They're shown here instead of on the day they were paid.</small> <button data-bills>Manage bills…</button></p>` : `<p class="mute"><small>No bills this month.</small> <button data-bills>Manage bills…</button></p>`)}
-    ${card('🛍 Spending by category', tagSum.size ? `<table class="mtable">${[...tagSum].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([t, v]) => `<tr><td>${esc(t)}</td><td></td><td>${fmtMoney(v)}</td></tr>`).join('')}</table>` : '')}
+    ${card('Spending by category', tagSum.size ? `<table class="mtable">${[...tagSum].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([t, v]) => `<tr><td>${esc(t)}</td>${barTd(v, tagMax)}<td>${fmtMoney(v)}</td></tr>`).join('')}</table><p class="mute"><small>Bank categories of this month's purchases, bills left out.</small></p>` : '')}
     </div>`;
 }
 async function renderDay(date) {
@@ -1334,7 +1352,7 @@ async function renderDay(date) {
   // stats
   const s = S.summary[date];
   const drift = analyzeDrift(rec);
-  $('#dStats').innerHTML = s ? [`<span>${fmtKm(s.km)}</span>`, `<span>${s.v} places</span>`,
+  $('#dStats').innerHTML = s ? [
     ...Object.entries(s.modes).sort((a, b) => b[1] - a[1]).map(([m, v]) => `<span title="${esc(mode(m).l)}">${mode(m).i} ${fmtKm(v)}</span>`)].join('') : '';
   if (drift.n) $('#dStats').insertAdjacentHTML('beforeend', `<span class="driftchip" title="${drift.n} GPS points jumped away from your real position, up to ${fmtKm(drift.maxErr)} off">⚡ GPS drift: ${fmtKm(drift.fake)} of fake movement</span>
     <label class="rawtoggle"><input type="checkbox" id="dRaw" ${S.showRaw ? 'checked' : ''}> raw GPS</label>`);
@@ -1435,6 +1453,7 @@ async function renderDay(date) {
     if (near.length) { lunchTx.set(it, near[0]); continue; }
   }
   S.dayVisits = vis;
+  renderDayVisuals(date, rec, vis, hidden, items);
   const entries = [];
   vis.forEach((v, vi) => entries.push({t: v.s < date ? date + 'T00:00' : v.s, type: 'visit', v, vi}));
   for (const a of rec.a) if (!hidden.has(a)) entries.push({t: a.s, type: 'act', a});
@@ -1606,6 +1625,42 @@ async function renderDay(date) {
     geo.onEach = p => { if (p && S.day === date && seen.has(p.id)) { /* refresh names */ $$('#dFeed li[data-pid]').forEach(li => { if (li.dataset.pid === p.id) { $('b', li).textContent = placeName(p.id); } }); } };
     queueGeo([...seen]);
   }
+}
+// the day at a glance: headline numbers, and a 24-hour strip of where you were and how you moved
+function renderDayVisuals(date, rec, vis, hidden, items) {
+  const s = S.summary[date], acts = rec.a.filter(a => !hidden.has(a));
+  const span = (a, b) => Math.max(0, minOfDay(b, date) - minOfDay(a, date));
+  const moving = acts.reduce((t, a) => t + span(a.s, a.e), 0);
+  const out = vis.filter(v => placeCat(S.places.get(v.pid)) !== 'home').reduce((t, v) => t + span(v.s, v.e), 0);
+  const tx = items.filter(i => i.kind === 'transaction'), spent = tx.reduce((t, i) => t + amountOf(i), 0);
+  const photos = items.filter(i => i.kind === 'photo').length + (S.ppSum?.[date]?.n || 0);
+  const tile = (v, l, src) => `<div title="${esc(src)}"><b>${v}</b><span>${l}</span></div>`;
+  $('#dKpi').innerHTML = (s || tx.length || photos) ? [
+    tile(s ? fmtKm(s.km) : '–', 'distance', 'Sum of the day’s trips in Google Timeline (your corrections included)'),
+    tile(new Set(vis.map(v => v.pid)).size, 'places', 'Distinct places in the day’s timeline below, including visits worked out from purchases'),
+    tile(moving ? fmtDur(moving) : '–', 'moving', 'Time in trips (walking, driving, transit…) between 00:00 and 24:00'),
+    tile(out ? fmtDur(out) : '–', 'away from home', 'Time at places other than home between 00:00 and 24:00'),
+    tile(tx.length ? fmtMoney(spent) : '–', `spent · ${tx.length} purchase${tx.length === 1 ? '' : 's'}`, 'Purchases from your bank files on this day; monthly bills and double-imported purchases are not counted'),
+    ...(photos ? [tile(photos, 'photos', 'Photos added to Lifelog plus photo locations from your library')] : []),
+  ].join('') : '';
+  const pct = m => (m / 14.4).toFixed(3) + '%';
+  const seg = (m0, m1, col, tip, attr, cls = '') => `<i class="${cls}" style="left:${pct(m0)};width:${pct(Math.max(m1 - m0, 1))};background:${col}" title="${esc(tip)}" ${attr}></i>`;
+  const vrow = vis.map((v, vi) => {
+    const [h, sat] = VG_STYLE[vgOf(v)] || [210, 6], m0 = minOfDay(v.s, date), m1 = minOfDay(v.e, date);
+    const name = v.shop || (v.lunchAtWork ? 'Lunch break' : placeName(v.pid));
+    return seg(m0, m1, `hsl(${h} ${sat}% 48%)`, `${hm(v.s < date ? date + 'T00:00' : v.s)}–${hm(dayOf(v.e) > date ? date + 'T23:59' : v.e)} · ${name}${v.inferred ? ' · worked out, not in Google Timeline' : ''}`, `data-vi="${vi}"`, v.inferred ? 'inf' : '');
+  }).join('');
+  const arow = acts.map(a => { const M = mode(effMode(a)); return seg(minOfDay(a.s, date), minOfDay(a.e, date), M.c, `${hm(a.s)}–${hm(a.e)} · ${M.l} · ${fmtKm(effDist(a))}`, `data-ai="${rec.a.indexOf(a)}"`); }).join('');
+  const now = date === todayStr() ? `<span class="now" style="left:${pct(new Date().getHours() * 60 + new Date().getMinutes())}"></span>` : '';
+  $('#dStrip').hidden = !vis.length && !acts.length;
+  $('#dStrip').innerHTML = `<div class="lbl"><span>Places</span><div class="row">${vrow}${now}</div></div>
+    <div class="lbl"><span>Travel</span><div class="row">${arow}${now}</div></div>
+    <div class="axis">${[0, 3, 6, 9, 12, 15, 18, 21, 24].map(h => `<span style="left:${(h / 24 * 100).toFixed(2)}%">${pad(h % 24 === 0 && h ? 24 : h)}</span>`).join('')}</div>`;
+  $('#dStrip').onclick = e => {
+    const x = e.target.closest('i[data-vi],i[data-ai]'); if (!x) return;
+    const li = x.dataset.vi != null ? $(`#dFeed li.visit[data-vi="${x.dataset.vi}"]`) : $(`#dFeed li.act[data-ai="${x.dataset.ai}"]`); if (!li) return;
+    li.scrollIntoView({behavior: 'smooth', block: 'center'}); li.classList.add('flash'); setTimeout(() => li.classList.remove('flash'), 1400);
+  };
 }
 async function renderDayWeather(date, rec) {
   const el = $('#dWx'); el.innerHTML = '';
@@ -3231,8 +3286,8 @@ async function boot() {
   window.addEventListener('hashchange', route);
   route();
   // status line in the header
-  const hud = () => { const n = new Date(); $('#hud').innerHTML = `<b>●</b> V${APP_V} · LOCAL ${n.toTimeString().slice(0, 8)} · ${Object.keys(S.summary).length.toLocaleString(LANG)} DAYS · ${[...S.places.values()].filter(p => !p.alias).length.toLocaleString(LANG)} PLACES · ${S.items.size.toLocaleString(LANG)} RECORDS`; };
-  hud(); setInterval(hud, 1000);
+  const hud = () => { $('#hud').textContent = `${Object.keys(S.summary).length.toLocaleString(LANG)} days · ${[...S.places.values()].filter(p => !p.alias).length.toLocaleString(LANG)} places · ${S.items.size.toLocaleString(LANG)} items · v${APP_V}`; };
+  hud(); setInterval(hud, 60000);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     // an open page keeps running its old code: look for a new version when you come back to it, and say so
     const had = !!navigator.serviceWorker.controller;

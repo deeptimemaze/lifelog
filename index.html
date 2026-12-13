@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Lifelog</title>
-<meta name="theme-color" content="#05090e">
+<meta name="theme-color" content="#ffffff">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Lifelog">
 <link rel="manifest" href="manifest.json">
@@ -36,8 +36,10 @@
       <div class="dtitle"><h1 id="dTitle"></h1><input type="date" id="dPick" aria-label="Pick date"><span id="dMonth" class="mlink"></span></div>
       <button class="icon" id="dNext" aria-label="Next day">›</button>
     </div>
+    <div id="dKpi" class="totals"></div>
+    <div id="dStrip" class="s24"></div>
     <div class="daybody">
-      <div class="mapcol"><div id="dMap" class="map"></div><div id="dStats" class="stats"></div><div id="dWx" class="wxstrip"></div></div>
+      <div class="mapcol"><div id="dStats" class="stats"></div><div id="dMap" class="map"></div><div id="dWx" class="wxstrip"></div></div>
       <div class="feedcol">
         <textarea id="dDiary" placeholder="Diary — write about this day…" rows="3"></textarea>
         <div class="addrow">
