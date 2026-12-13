@@ -131,7 +131,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 41, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 42, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -1407,6 +1407,28 @@ async function renderDay(date) {
     if (!it.allDay && Math.abs(minOfDay(it.t, date) - minOfDay(dayLunch.s, date)) > 90) continue;
     lunchTx.set(it, dayLunch);
   }
+  // placed shops: purchases join Google's visit there, or a stop found in the GPS track
+  for (const it of items) {
+    if (it.kind !== 'transaction' || it.pid || it.link === 'none' || lunchTx.has(it) || (it.trip && it.trip !== 'none') || S.recurring?.has(it.id)) continue;
+    const ll = geoOf(it); if (!ll) continue;
+    const tm = it.allDay ? null : it.t;
+    const near = vis.filter(v => { const q = S.places.get(v.pid); return q?.ll && !v.lunchAtWork && placeCat(q) !== 'home' && !isWorkPlace(q) && hav(q.ll, ll) <= GEO_R; })
+      .sort((a, b) => tm ? (a.s <= tm && tm <= a.e ? 0 : 1) - (b.s <= tm && tm <= b.e ? 0 : 1) : 0);
+    if (near.length) { lunchTx.set(it, near[0]); continue; }
+    const st = gpsStay(date, rec, ll, it); if (!st) continue;
+    const ov = vis.filter(v => v.s < st.e && st.s < v.e && minsBetween(v.s < st.s ? st.s : v.s, v.e < st.e ? v.e : st.e) > 5);
+    // Google has you elsewhere at that time: believe the GPS only if that place is far from the shop, and split that stay
+    if (ov.some(v => { const q = S.places.get(v.pid); return !q?.ll || hav(q.ll, ll) < 1000; })) continue;
+    for (const v of ov) { const i = vis.indexOf(v); vis.splice(i, 1, ...[v.s < st.s ? {...v, e: st.s, d: undefined} : null, v.e > st.e ? {...v, s: st.e, d: undefined, note: null, from: null} : null].filter(Boolean)); }
+    const pid = nearestPlace(ll, 150); if (!pid) continue;
+    const q = S.places.get(pid), shopName = S.shopGeo?.[geoKeyFor(it.title)] ? it.title : it.title;
+    const gv = {s: st.s, e: st.e, pid, raws: [], purpose: null, inferred: true, gps: true,
+      shop: !q.name && !placeCat(q) ? shopName : null, shopAt: !q.name && !placeCat(q),
+      note: `not in Google Timeline: your GPS track is ${st.d} m from where you placed ${it.title}${st.n > 1 ? ` (${st.n} points)` : ''} and you paid there; time from the track`};
+    vis.push(gv); vis.sort((a, b) => a.s < b.s ? -1 : 1);
+    lunchTx.set(it, gv);
+    for (const o of items) if (o !== it && o.kind === 'transaction' && !o.pid && !lunchTx.has(o) && geoKeyFor(o.title) && geoKeyFor(o.title) === geoKeyFor(it.title)) lunchTx.set(o, gv);
+  }
   S.dayVisits = vis;
   const entries = [];
   vis.forEach((v, vi) => entries.push({t: v.s < date ? date + 'T00:00' : v.s, type: 'visit', v, vi}));
@@ -1744,7 +1766,43 @@ function nearestPlace(ll, max) {
   for (const q of S.places.values()) { if (q.alias || !q.ll) continue; const d = hav(q.ll, ll); if (d < bd) { bd = d; best = q.id; } }
   return best ? rootOf(best) : null;
 }
-const geoOf = it => (it.llSrc === 'manual' && it.ll) || S.shopGeo?.[shopKey(it.title)]?.ll || null;
+// a placed shop also covers its name variants: "ICA Kvantum Bea" = "ICA KVANTUM BEA LIVSME ENSKEDE" (word by word, at least two words)
+const geoKeyCache = new Map();
+function geoKeyFor(title) {
+  const k = shopKey(title); if (!k) return null;
+  if (S.shopGeo?.[k]) return k;
+  const c = geoKeyCache.get(k); if (c !== undefined && S.shopGeo?.[c]) return c; if (c === null && geoKeyCache.size) return null;
+  const pw = k.split(' ');
+  let hit = null;
+  for (const gk of Object.keys(S.shopGeo || {})) {
+    const gw = gk.split(' '), m = Math.min(gw.length, pw.length);
+    if (m < 2) continue;
+    if (gw.slice(0, m).every((w, i) => pw[i] === w || (pw[i].length >= 3 && w.length >= 3 && (pw[i].startsWith(w) || w.startsWith(pw[i]))))) { hit = gk; break; }
+  }
+  geoKeyCache.set(k, hit); return hit;
+}
+const geoOf = it => (it.llSrc === 'manual' && it.ll) || S.shopGeo?.[geoKeyFor(it.title)]?.ll || null;
+// a stop at a placed shop that Google missed, found in the GPS track: points near the shop, and either
+// several minutes there or a quiet track around it (you weren't just driving past)
+function gpsStay(date, rec, ll, it) {
+  const P = [...(rec.p || [])].sort((a, b) => a[2] - b[2]);
+  const near = P.map((p, i) => hav([p[0], p[1]], ll) <= 150 ? i : -1).filter(i => i >= 0);
+  if (!near.length) return null;
+  const runs = []; for (const i of near) { const r = runs[runs.length - 1]; if (r && i === r[r.length - 1] + 1) r.push(i); else runs.push([i]); }
+  const tm = it.allDay ? null : minOfDay(it.t, date);
+  const pickRun = tm != null ? runs.map(r => ({r, d: Math.min(...r.map(i => Math.abs(P[i][2] - tm)))})).filter(x => x.d <= 45).sort((a, b) => a.d - b.d)[0]?.r
+    : runs.sort((a, b) => (P[b.at(-1)][2] - P[b[0]][2]) - (P[a.at(-1)][2] - P[a[0]][2]) || b.length - a.length)[0];
+  if (!pickRun) return null;
+  const i0 = pickRun[0], i1 = pickRun.at(-1), first = P[i0][2], last = P[i1][2];
+  const prev = i0 > 0 ? P[i0 - 1][2] : first - 30, next = i1 < P.length - 1 ? P[i1 + 1][2] : last + 30;
+  if (last - first < 4 && next - prev < 10) return null;          // driving past
+  const dur = 20, mid = (first + last) / 2;
+  let s0 = Math.max(prev + 1, Math.min(first, mid - dur / 2)), e0 = Math.min(next - 1, Math.max(last, s0 + dur));
+  if (e0 - s0 < 5) e0 = Math.min(next - 1, s0 + 5);
+  s0 = Math.max(0, Math.round(s0)); e0 = Math.min(1439, Math.round(e0)); if (e0 <= s0) return null;
+  const t = m => `${date}T${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+  return {s: t(s0), e: t(e0), n: pickRun.length, d: Math.round(Math.min(...pickRun.map(i => hav([P[i][0], P[i][1]], ll))))};
+}
 // link located purchases to the visit nearby that day
 async function applyGeo(only) {
   let n = 0;
@@ -1798,12 +1856,12 @@ function openGeoPicker({title, key, n, it, near = []}) {
       const one = it && (n <= 1 || b.querySelector('input[name="gScope"]:checked')?.value === 'one');
       const ns = nearestPlace(pick, 60);
       if (one) { it.ll = pick; it.llSrc = 'manual'; await saveItem(it); return finish('Location saved', o => o === it); }
-      S.shopGeo[key] = {ll: pick, name: ns ? placeName(ns) : ''}; await dbPut('meta', S.shopGeo, 'shopGeo'); indexItems();
+      S.shopGeo[key] = {ll: pick, name: ns ? placeName(ns) : ''}; geoKeyCache.clear(); await dbPut('meta', S.shopGeo, 'shopGeo'); indexItems();
       finish(`“${title}” placed on the map`, o => shopKey(o.title) === key);
     };
     if ($('#gClear', b)) $('#gClear', b).onclick = async () => {
       if (it?.llSrc === 'manual') { it.ll = null; it.llSrc = null; await saveItem(it); }
-      else { delete S.shopGeo[key]; await dbPut('meta', S.shopGeo, 'shopGeo'); }
+      else { delete S.shopGeo[key]; geoKeyCache.clear(); await dbPut('meta', S.shopGeo, 'shopGeo'); }
       indexItems(); closeModal(); route(); toast('Location removed (links already made stay)');
     };
   });
@@ -1813,7 +1871,7 @@ function openGeoList() {
     const m = new Map();
     for (const it of S.items.values()) {
       if (it.kind !== 'transaction' || S.recurring?.has(it.id) || S.dupOf?.has(it.id)) continue;
-      const k = shopKey(it.title); if (!k) continue;
+      const k = geoKeyFor(it.title) || shopKey(it.title); if (!k) continue;
       const g = m.get(k) || {k, title: it.title, n: 0, open: 0, linked: 0};
       g.n++; if (it.pid) g.linked++; else if (!it.trip || it.trip === 'none') g.open++;
       m.set(k, g);
@@ -3010,7 +3068,7 @@ async function loadState() {
   S.pp = (await dbGet('meta', 'photoPts')) || {}; computePpSum();
   S.noLunch = (await dbGet('meta', 'noLunch')) || {};
   S.billFix = (await dbGet('meta', 'billFix')) || {};
-  S.shopGeo = (await dbGet('meta', 'shopGeo')) || {};
+  S.shopGeo = (await dbGet('meta', 'shopGeo')) || {}; geoKeyCache.clear();
   computeEff();
   indexItems();
 }
