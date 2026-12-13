@@ -131,7 +131,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 35, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 36, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -157,6 +157,7 @@ const S = {
   visitFix: {},         // "start|end|pid" -> pid   (one visit reassigned to another place)
   lunchByDay: new Map(), // date -> [pid] places where you paid for lunch but no visit was linked
   shopFix: {},          // normalised shop name -> pid  (purchases from this shop belong to visits there)
+  billFix: {},          // normalised payee -> true (always a bill) | false (never a bill); single purchases: it.bill
 };
 // Items can belong to a visit: it.pid = place, it.link = 'manual' | 'rule' | 'script' | 'none' (unlinked by you)
 const shopKey = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
@@ -226,14 +227,21 @@ const fmtMoney = n => Math.round(n).toLocaleString(LANG) + ' kr';
 const BILL_TAGS = /bostad|internet|tv\/film|telefoni|fack|bredband|bankavgift|lån|försäkring|skatt/i;
 const NOT_BILL_TAGS = /^(lunch|livsmedel|restaurang|restarurang|kläder|hemelektronik|hem\/hushåll)/i;
 function findRecurring() {
-  const by = new Map();
+  const by = new Map(), BF = S.billFix || {};
+  S.recurring = new Set(); S.recurPayee = new Map();
+  const mine = new Map();
   for (const it of S.items.values()) {
-    if (it.kind !== 'transaction' || it.pid || (it.tags || []).some(t => NOT_BILL_TAGS.test(t))) continue;
+    if (it.kind !== 'transaction') continue;
     const k = shopKey(it.title); if (!k) continue;
+    // your choices first: this purchase, then this payee
+    if (it.bill === true || (BF[k] === true && it.bill !== false)) { S.recurring.add(it.id); if (!mine.has(k)) mine.set(k, []); mine.get(k).push(it); continue; }
+    if (it.bill === false || BF[k] === false) continue;
+    if (it.pid || (it.tags || []).some(t => NOT_BILL_TAGS.test(t))) continue;
     if (!by.has(k)) by.set(k, []); by.get(k).push(it);
   }
-  S.recurring = new Set(); S.recurPayee = new Map();
+  for (const [k, list] of mine) S.recurPayee.set(k, {title: list[0].title, med: median(list.map(amountOf)), months: new Set(list.map(i => i.day.slice(0, 7))).size, mine: BF[k] === true ? 'payee' : 'some'});
   for (const [k, list] of by) {
+    if (S.recurPayee.has(k)) continue;
     const months = new Map(); for (const it of list) { const m = it.day.slice(0, 7); months.set(m, (months.get(m) || 0) + 1); }
     if (months.size < 3) continue;
     const bill = list.some(it => (it.tags || []).some(t => BILL_TAGS.test(t)));
@@ -1252,7 +1260,7 @@ async function renderMonth(ym) {
     ${card('⭐ Special restaurants', special.length ? `<ol class="mlist">${special.map(x => `<li>${placeIcon(x.pid)} <b>${esc(placeName(x.pid))}</b> <span class="mute">· ${dl(x.d)}${x.first ? ' · first visit' : ''} · ${S.places.get(x.pid).en} visit${S.places.get(x.pid).en > 1 ? 's' : ''} in all</span></li>`).join('')}</ol>` : '')}
     ${card('💸 Purchases that stand out', outliers.length ? `<ol class="mlist">${outliers.map(x => `<li><b>${esc(x.i.title)}</b> ${fmtMoney(x.a)} <span class="mute">· ${dl(x.i.day)} · ${esc((x.i.tags || [])[0] || '')}${x.st.med ? ` · you usually spend about ${fmtMoney(x.st.med)}` : ''}</span></li>`).join('')}</ol>` : '')}
     ${card('🧾 Monthly bills', bills.length ? `<table class="mtable">${bills.sort((a, b) => amountOf(b) - amountOf(a)).map(i => `<tr><td>${esc(i.title)} <span class="mute"><small>${esc((i.tags || [])[0] || '')}</small></span></td><td><a href="#/day/${i.day}">${i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}<tr><td><b>Total</b></td><td></td><td><b>${fmtMoney(billSum)}</b></td></tr></table>
-      <p class="mute"><small>Payments that come back every month at about the same amount. They're shown here instead of on the day they were paid.</small></p>` : '')}
+      <p class="mute"><small>Payments that come back every month at about the same amount. They're shown here instead of on the day they were paid.</small> <button data-bills>Manage bills…</button></p>` : `<p class="mute"><small>No bills this month.</small> <button data-bills>Manage bills…</button></p>`)}
     ${card('🛍 Spending by category', tagSum.size ? `<table class="mtable">${[...tagSum].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([t, v]) => `<tr><td>${esc(t)}</td><td></td><td>${fmtMoney(v)}</td></tr>`).join('')}</table>` : '')}
     </div>`;
 }
@@ -1597,6 +1605,12 @@ async function openItem(id) {
       <select id="iVisit"><option value="">— choose a visit —</option>${[...new Map(visits.map(v => [v.pid, v])).values()].map(v => `<option value="${esc(v.pid)}">${hm(v.s < it.day ? it.day + 'T00:00' : v.s)} ${esc(placeName(v.pid))}</option>`).join('')}</select>
       ${it.kind === 'transaction' && sk ? `<label class="chk"><input type="checkbox" id="iRule" checked> Also link other purchases from “${esc(it.title)}”${it.meta?.Address ? ' (' + esc(it.meta.Address) + ')' : ''} on days I was there</label>` : ''}
       <div class="btns"><button class="primary" id="iLink">Link</button></div></div>` : '';
+  const bk = it.kind === 'transaction' ? shopKey(it.title) : '', isBill = S.recurring?.has(it.id), bfx = S.billFix?.[bk];
+  const billHtml = !bk ? '' : isBill
+    ? `<div class="linkbox">🧾 <b>Counted as a bill</b> <span class="mute"><small>${it.bill === true ? '(you marked this purchase)' : bfx === true ? '(you marked this payee)' : '(found automatically: it comes back every month)'} · shown on the month page, not on the day</small></span>
+       <div class="btns"><button id="bNoPayee">Not a bill: no purchase from “${esc(it.title)}”</button><button id="bNoOne">Not a bill: only this one</button></div></div>`
+    : `<div class="linkbox">🧾 <span class="mute"><small>Shown on the day.${bfx === false ? ' You marked this payee as never a bill.' : it.bill === false ? ' You marked this purchase as not a bill.' : ''}</small></span>
+       <div class="btns"><button id="bYesPayee">A bill: every purchase from “${esc(it.title)}”</button><button id="bYesOne">A bill: only this one</button>${bfx === false || it.bill === false ? '<button id="bAuto">Let Lifelog decide again</button>' : ''}</div></div>`;
   modal(`
     ${view ? `<img class="big" src="${view}" alt="">` : ''}
     <div class="mute"><small>${K.i} ${esc(K.l)} · ${fmtDay(it.day)} ${it.allDay ? '' : hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}</small></div>
@@ -1607,6 +1621,7 @@ async function openItem(id) {
     <dl class="meta">${metaRows}${it.fname ? `<dt>File</dt><dd>${esc(it.fname)}${it.size ? ' · ' + (it.size / 1e6).toFixed(1) + ' MB' : ''}${!it.blob && it.kind !== 'photo' ? ' (not stored)' : ''}</dd>` : ''}
       ${it.ll && !it.pid ? `<dt>Location</dt><dd>${it.ll[0].toFixed(5)}, ${it.ll[1].toFixed(5)} <span class="mute">(${it.llSrc === 'timeline' ? 'from your timeline' : it.llSrc === 'manual' ? 'set by you' : 'from file'})</span></dd>` : ''}</dl>
     ${linkHtml}
+    ${billHtml}
     <div class="btns">
       <button class="primary" id="iEdit">Edit</button>
       ${file ? `<a href="${file}" target="_blank" rel="noopener"><button>Open file</button></a><a href="${file}" download="${esc(it.fname || 'file')}"><button>Download</button></a>` : ''}
@@ -1614,6 +1629,16 @@ async function openItem(id) {
       <button class="danger" id="iDel" style="margin-left:auto">Delete</button>
     </div>`, b => {
     $('#iEdit', b).onclick = () => editItem(it);
+    const setBill = async (payee, val, msg) => {
+      if (payee) { if (val == null) delete S.billFix[bk]; else S.billFix[bk] = val; await dbPut('meta', S.billFix, 'billFix'); if (val != null) for (const o of S.items.values()) if (o.kind === 'transaction' && shopKey(o.title) === bk && o.bill != null) { delete o.bill; await dbPut('items', o); } }
+      if (!payee || val == null) { if (val == null) delete it.bill; else it.bill = val; await dbPut('items', it); }
+      indexItems(); closeModal(); route(); toast(msg);
+    };
+    if ($('#bNoPayee', b)) $('#bNoPayee', b).onclick = () => setBill(true, false, `Purchases from “${it.title}” are shown on their day again`);
+    if ($('#bNoOne', b)) $('#bNoOne', b).onclick = () => setBill(false, false, 'This purchase is shown on its day again');
+    if ($('#bYesPayee', b)) $('#bYesPayee', b).onclick = () => setBill(true, true, `Purchases from “${it.title}” now count as bills, on the month page`);
+    if ($('#bYesOne', b)) $('#bYesOne', b).onclick = () => setBill(false, true, 'This purchase now counts as a bill, on the month page');
+    if ($('#bAuto', b)) $('#bAuto', b).onclick = async () => { delete S.billFix[bk]; await dbPut('meta', S.billFix, 'billFix'); await setBill(false, null, 'Lifelog decides again whether this is a bill'); };
     $('#iDay', b).onclick = () => { closeModal(); go('#/day/' + it.day); };
     $('#iDel', b).onclick = () => confirmDelete(it);
     if ($('#iPlace', b)) $('#iPlace', b).onclick = e => { e.preventDefault(); openPlace(at.pid); };
@@ -1630,6 +1655,40 @@ async function openItem(id) {
     $$('[data-tag]', b).forEach(a => a.onclick = () => { closeModal(); S.searchQ = '#' + a.dataset.tag; });
   });
 }
+
+// ---------------------------------------------------------------- bills manager
+function openBills() {
+  const rows = () => {
+    const BF = S.billFix || {}, keys = new Set([...S.recurPayee.keys(), ...Object.keys(BF)]);
+    const info = k => { const list = [...S.items.values()].filter(i => i.kind === 'transaction' && shopKey(i.title) === k);
+      return {title: list[0]?.title || k, n: list.length, med: median(list.map(amountOf)), last: list.map(i => i.day).sort().at(-1) || ''}; };
+    return [...keys].map(k => ({k, ...info(k), on: S.recurPayee.has(k), fx: BF[k]})).sort((a, b) => (b.on - a.on) || (b.last > a.last ? 1 : -1));
+  };
+  const draw = (b, q = '') => {
+    const f = q ? rows().filter(r => r.title.toLowerCase().includes(q.toLowerCase())) : rows();
+    $('#blList', b).innerHTML = f.map(r => `<tr class="${r.on ? '' : 'off'}"><td><b>${esc(r.title)}</b><div class="mute"><small>${r.n} payments · usually ${fmtMoney(r.med)} · last ${r.last}</small></div></td>
+      <td><small class="mute">${r.fx === true ? 'added by you' : r.fx === false ? 'turned off by you' : r.on ? 'found automatically' : ''}</small></td>
+      <td><button data-k="${esc(r.k)}" data-v="${r.on ? 'off' : 'on'}">${r.on ? 'Not a bill' : 'Make it a bill'}</button>${r.fx != null ? ` <button data-k="${esc(r.k)}" data-v="auto" title="Let Lifelog decide">↺</button>` : ''}</td></tr>`).join('') || '<tr><td class="mute">Nothing found.</td></tr>';
+  };
+  const payees = [...new Set([...S.items.values()].filter(i => i.kind === 'transaction').map(i => i.title))].sort();
+  modal(`<h2>🧾 Bills & subscriptions</h2>
+    <p class="mute"><small>Bills are shown on the month page instead of in the day's timeline. Lifelog finds payments that come back every month at about the same amount; here you can turn any payee on or off. You can also do it from a single purchase: open it in the day view.</small></p>
+    <div class="form"><label>Find or add a payee</label><input id="blQ" list="blPayees" placeholder="e.g. Telia, Netflix, Hyresgästföreningen"><datalist id="blPayees">${payees.map(t => `<option value="${esc(t)}">`).join('')}</datalist></div>
+    <div class="btns"><button id="blAdd">Make this payee a bill</button></div>
+    <table class="mtable bills"><tbody id="blList"></tbody></table>`, b => {
+    draw(b);
+    $('#blQ', b).oninput = e => draw(b, e.target.value);
+    $('#blAdd', b).onclick = async () => { const t = $('#blQ', b).value.trim(); if (!t) return toast('Type a payee'); S.billFix[shopKey(t)] = true; await dbPut('meta', S.billFix, 'billFix'); indexItems(); toast(`“${t}” now counts as a bill`); $('#blQ', b).value = ''; draw(b); route(); };
+    $('#blList', b).onclick = async e => {
+      const k = e.target.dataset?.k; if (!k) return;
+      const v = e.target.dataset.v;
+      if (v === 'auto') delete S.billFix[k]; else S.billFix[k] = v === 'on';
+      for (const o of S.items.values()) if (o.kind === 'transaction' && o.bill != null && shopKey(o.title) === k) { delete o.bill; await dbPut('items', o); }
+      await dbPut('meta', S.billFix, 'billFix'); indexItems(); draw(b, $('#blQ', b).value); route();
+    };
+  });
+}
+document.addEventListener('click', e => { if (e.target.closest?.('[data-bills]')) { e.preventDefault(); openBills(); } });
 
 async function confirmDelete(it) {
   const name = it.title || it.fname || kind(it.kind).l;
@@ -2608,6 +2667,8 @@ async function renderData() {
       <div class="btns"><button class="primary" id="bkOut">Export backup</button><button id="bkInBtn">Restore backup or import file…</button></div>
       <input type="file" id="bkIn" accept=".json,.lifelog" hidden><p id="bkProg" class="mute"></p></div>
 
+    <div class="card"><h3>Bills & subscriptions</h3><p>Payments that come back every month are shown on the month page instead of the day. ${S.recurPayee?.size || 0} payees count as bills.</p><div class="btns"><button data-bills>Manage bills…</button></div></div>
+
     <div class="card"><h3>Storage</h3>
       <p>${est ? `Using ${(est.usage / 1e6).toFixed(0)} MB of ${(est.quota / 1e9).toFixed(1)} GB available.` : ''} ${persisted ? '✓ Protected from automatic cleanup.' : ''}</p>
       ${persisted ? '' : '<p class="mute"><small>Browsers may clear site data that is not used for a while. Ask for protection, and on iPhone add Lifelog to your Home Screen.</small></p><button id="persist">Protect my data</button>'}
@@ -2662,7 +2723,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   const parts = [`{"format":"lifelog-backup","v":${BACKUP_V},"app":${APP_V},"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
   const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
-  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`);
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"billFix":${JSON.stringify(S.billFix || {})}`);
   if (opt.pp && Object.keys(S.pp || {}).length) parts.push(`,"photoPts":${JSON.stringify(S.pp)}`);
   if (opt.wx && Object.keys(S.wxDays || {}).length) {
     onProg('Packing weather…');
@@ -2716,6 +2777,7 @@ async function importBackup(file, onProg) {
     await dbPutMany('items', keep);
   }
   if (d.shopFix) await dbPut('meta', {...S.shopFix, ...d.shopFix}, 'shopFix');
+  if (d.billFix) await dbPut('meta', {...S.billFix, ...d.billFix}, 'billFix');
   if (d.settings) await dbPut('meta', d.settings, 'settings');
   if (d.modeFix) await dbPut('meta', {...S.modeFix, ...d.modeFix}, 'modeFix');
   if (d.visitFix) await dbPut('meta', {...S.visitFix, ...d.visitFix}, 'visitFix');
@@ -2750,6 +2812,7 @@ async function loadState() {
   S.wxDays = (await dbGet('meta', 'wxDays')) || {};
   S.pp = (await dbGet('meta', 'photoPts')) || {}; computePpSum();
   S.noLunch = (await dbGet('meta', 'noLunch')) || {};
+  S.billFix = (await dbGet('meta', 'billFix')) || {};
   computeEff();
   indexItems();
 }

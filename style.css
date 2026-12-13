@@ -383,3 +383,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--acc)}
 .vkey span{display:inline-flex;align-items:center;gap:.4em}
 .vkey i{width:10px;height:10px;border-radius:2px;background:hsl(var(--vh,210) var(--vs,6%) 50%);box-shadow:inset 0 0 0 1px hsl(var(--vh,210) var(--vs,6%) 70%)}
 .vkey i.dash{background:none;box-shadow:none;border:1px dashed var(--mute)}
+.mtable.bills{width:100%;margin-top:.8em}
+.mtable.bills td{vertical-align:top;padding:.35em .4em;border-bottom:1px solid var(--line)}
+.mtable.bills tr.off b{color:var(--mute);font-weight:500}
+.mtable.bills button{padding:.2em .6em;font-size:.85em;white-space:nowrap}
