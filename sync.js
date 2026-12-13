@@ -437,6 +437,7 @@ async function recountPlaces(days) {        // visits per place, counted as an i
 // ---- Inbox: files you drop into Dropbox → Apps → Lifelog → Inbox are imported once, by whichever device sees them first
 async function syncInbox() {
   const own = `/inbox/.importing-${SY.st.dev}`;
+  if (!SY.st.inboxMade) { await dbx('files/create_folder_v2', {path: '/Inbox'}).catch(() => {}); SY.st.inboxMade = 1; await sSave(); }
   const files = [...await dbxList(own), ...await dbxList('/Inbox')];
   let n = 0;
   for (const f of files) {
@@ -469,7 +470,7 @@ async function importInboxFile(file) {
     if (/semanticSegments|timelineObjects|"locations"|"startTime"|"visit"|"activity"/.test(head)) { const d = await importTimelineText(await file.text(), () => {}); return `timeline: ${d.toLocaleString(LANG)} days`; }
     return null;
   }
-  const bank = /\.(csv|tsv|txt|xlsx)$/.test(n) ? await importBankFile(file) : null;
+  const bank = BANK_FILE.test(n) ? await importBankFiles([file]) : null;
   if (bank) return bank;
   if (!/\.(csv|ics|eml)$/.test(n)) return null;      // the Inbox takes data, not loose documents
   const c = await analyzeFiles([file], null);
@@ -506,7 +507,7 @@ async function renderSyncCard() {
     <tr><td>Edits waiting to upload</td><td>${waiting.toLocaleString(LANG)}</td></tr>
     ${others.map(o => `<tr><td>${esc(o.name)}</td><td>last edit ${ago(o.at)}</td></tr>`).join('')}</table>
     ${SY.err ? `<p class="warn"><small>${esc(SY.err)}</small></p>` : ''}
-    <p class="mute"><small>To add new data, put the file in <b>Dropbox → Apps → ${esc(DBX_FOLDER || 'your Lifelog folder')} → Inbox</b>: a Google Timeline export, a bank export, photo locations, a setlist.fm list. The next device that syncs imports it and keeps an encrypted copy in “archive”. A full backup is made daily (30 days, then monthly for a year).</small></p>
+    <p class="mute"><small>To add new data, put the file in <b>Dropbox → Apps → ${esc(DBX_FOLDER || 'your Lifelog folder')} → Inbox</b>: a Google Timeline export, a bank export (.xlsx, .csv, or an American Express PDF invoice), photo locations, a setlist.fm list. The next device that syncs imports it and keeps an encrypted copy in “archive”. A full backup is made daily (30 days, then monthly for a year).</small></p>
     ${SY.log.length ? `<ol class="mlist">${SY.log.slice(0, 5).map(l => `<li><small>${esc(l.name)} · ${esc(l.msg)}</small></li>`).join('')}</ol>` : ''}
     <div class="btns"><button class="primary" id="syNow">Sync now</button><button id="syOff">Disconnect this device</button></div>`;
   $('#syNow').onclick = () => syncNow('button');
@@ -515,7 +516,7 @@ async function renderSyncCard() {
 }
 const fmtAgo = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : new Date(t).toLocaleDateString(LANG, {day: 'numeric', month: 'short'}); };
 
-// ---------------------------------------------------------------- bank exports (.csv, .xlsx)
+// ---------------------------------------------------------------- bank exports (.csv, .xlsx, Amex .pdf)
 // Finds the date, text and amount columns by their names (Swedish or English), adds only rows Lifelog
 // doesn't have yet (same day and amount as a purchase already there counts as the same), then links them
 // to visits the usual way: your shop rules and the shops you placed on the map.
@@ -562,7 +563,7 @@ function readCsv(text) {
 }
 const BANK_COLS = {
   date: /^(transaktionsdatum|transaktionsdag|datum|bokföringsdatum|bokföringsdag|bokförd|reskontradatum|valutadatum|date|transaction date|booking date|posted)$/,
-  text: /^(text|beskrivning|specifikation|transaktion|transaktionstext|mottagare|motpart|meddelande|rubrik|namn|description|details|merchant|payee|name)$/,
+  text: /^(text|inköpsställe|beskrivning|specifikation|transaktion|transaktionstext|mottagare|motpart|meddelande|rubrik|namn|description|details|merchant|payee|name)$/,
   amount: /^(belopp|belopp i sek|summa|amount|belopp sek)$/,
   out: /^(uttag|debet|debit|utgående)$/, in: /^(insättning|kredit|credit|ingående)$/,
 };
@@ -579,9 +580,59 @@ function bankAmount(v) {
   if (/,\d{1,2}$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); else s = s.replace(/,/g, '');
   const n = parseFloat(s); return isNaN(n) ? null : n;
 }
+// Statements as PDF: American Express (Sweden) monthly invoices. The text is read straight from the PDF
+// (no OCR): every line that starts with a transaction date and a processing date, and ends with an amount.
+async function pdfRuns(buf) {
+  const u = new Uint8Array(buf), raw = new TextDecoder('latin1').decode(u), pages = [];
+  const inflate = async b => new TextDecoder('latin1').decode(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+  for (const m of raw.matchAll(/stream(\r\n|\r|\n)/g)) {
+    const dict = raw.slice(Math.max(0, m.index - 400), m.index), d = dict.slice(dict.lastIndexOf('obj') + 3);
+    if (!/FlateDecode/.test(d) || /Length1|\/Image|\/XRef|\/ObjStm|\/Metadata/.test(d)) continue;
+    const st = m.index + m[0].length, len = d.match(/\/Length\s+(\d+)(?!\s+\d+\s+R)/);
+    let end = len ? st + +len[1] : raw.indexOf('endstream', st); if (end < st) continue;
+    if (!len) while (end > st && /[\r\n]/.test(raw[end - 1])) end--;
+    let txt; try { txt = await inflate(u.subarray(st, end)); } catch (e) { continue; }
+    if (!/\bBT\b/.test(txt) || !/T[Jj]\b/.test(txt)) continue;
+    const runs = []; let x = 0, y = 0, f = '';
+    const str = t => t.replace(/\\([nrtbf()\\]|[0-7]{1,3})/g, (q, c) => /\d/.test(c) ? String.fromCharCode(parseInt(c, 8)) : ({n: '\n', r: '', t: '\t', b: '', f: ''})[c] ?? c);
+    const hex = h => { h = h.replace(/\s/g, ''); let o = ''; for (let i = 0; i < h.length; i += 2) o += String.fromCharCode(parseInt(h.substr(i, 2).padEnd(2, '0'), 16)); return o; };
+    const re = /\/([^\s/\[\]()<>]+)\s+[\d.]+\s+Tf|([\d.\-]+)\s+([\d.\-]+)\s+T[dD]|[\d.\-]+\s+[\d.\-]+\s+[\d.\-]+\s+[\d.\-]+\s+([\d.\-]+)\s+([\d.\-]+)\s+Tm|\[((?:\((?:\\.|[^\\)])*\)|<[\da-fA-F\s]*>|[^\]])*)\]\s*TJ|\(((?:\\.|[^\\)])*)\)\s*Tj|<([\da-fA-F\s]*)>\s*Tj/g;
+    for (const q of txt.matchAll(re)) {
+      if (q[1]) f = q[1];
+      else if (q[2] != null) { x += +q[2]; y += +q[3]; }
+      else if (q[4] != null) { x = +q[4]; y = +q[5]; }
+      else {
+        const t = q[6] != null ? [...q[6].matchAll(/\(((?:\\.|[^\\)])*)\)|<([\da-fA-F\s]*)>/g)].map(z => z[1] != null ? str(z[1]) : hex(z[2])).join('') : q[7] != null ? str(q[7]) : hex(q[8]);
+        if (t.trim()) runs.push({x, y, f, t});
+      }
+    }
+    pages.push(runs);
+  }
+  return pages;
+}
+async function readAmexPdf(buf) {
+  const pages = await pdfRuns(buf);
+  if (!pages.some(r => r.some(z => /American Express|americanexpress/i.test(z.t)))) return null;
+  const DT = '(\\d\\d) ?\\. ?(\\d\\d) ?\\. ?(\\d\\d)', TX = new RegExp(`^${DT} ${DT} (.+?) (-?[\\d.]+,\\d\\d)$`);
+  const rows = [['Transaktionsdatum', 'Text', 'Belopp', 'Details', 'Card']];
+  for (const runs of pages) for (const col of [runs.filter(r => r.x < 276), runs.filter(r => r.x >= 276)]) {
+    const lines = [];
+    for (const r of col.sort((a, b) => b.y - a.y || a.x - b.x)) { const l = lines.find(l => Math.abs(l.y - r.y) < 1.6); if (l) l.r.push(r); else lines.push({y: r.y, r: [r]}); }
+    let cur = null, py = 0;
+    for (const l of lines.sort((a, b) => b.y - a.y)) {
+      const near = py - l.y < 12; py = l.y;
+      const t = l.r.sort((a, b) => a.x - b.x).map(r => r.t.trim()).join(' ').replace(/\s+/g, ' '), m = t.match(TX);
+      if (m) { cur = ['20' + m[3] + '-' + m[2] + '-' + m[1], m[7], m[8][0] === '-' ? m[8].slice(1) : '-' + m[8], '', 'American Express']; rows.push(cur); continue; }    // the invoice shows purchases as plus
+      if (cur && near && cur[3].split(' · ').length < 3 && /^[\w\s*#\/.,:&'+\-()åäöÅÄÖéüÉÜ]{2,40}$/.test(t) && !/^(CR|Summa|Nya köp|Transaktions|datum)/.test(t)) cur[3] = cur[3] ? cur[3] + ' · ' + t : t;
+      else if (cur && !/^CR$/.test(t)) cur = null;
+    }
+  }
+  return rows.length > 1 ? rows : null;
+}
 async function bankRows(file) {
   const n = file.name.toLowerCase();
   if (n.endsWith('.xlsx')) return readXlsx(await file.arrayBuffer());
+  if (n.endsWith('.pdf')) return readAmexPdf(await file.arrayBuffer());
   if (/\.(csv|txt|tsv)$/.test(n)) {
     const buf = await file.arrayBuffer(); let t = new TextDecoder('utf-8').decode(buf);
     if (t.includes('�')) t = new TextDecoder('windows-1252').decode(buf);       // older Swedish bank exports
@@ -589,7 +640,11 @@ async function bankRows(file) {
   }
   return null;
 }
-async function importBankFile(file, dry) {
+const BANK_FILE = /\.(csv|txt|tsv|xlsx|pdf)$/i;
+// money going out is what Lifelog shows as purchases; these are not purchases: the card bill's monthly total
+// (the card file has each purchase), moving money between your own accounts, and paying the card bill
+const BANK_SKIP = /^(periodens köp|överf(öring)? (mobil|internet|egna)|överföring egna|från lön|betalning mottagen|inbetalning|betalning,? tack)/i;
+async function bankFileRows(file) {
   const rows = await bankRows(file); if (!rows) return null;
   let h = -1, C = {};
   for (let i = 0; i < Math.min(rows.length, 25) && h < 0; i++) {
@@ -597,52 +652,74 @@ async function importBankFile(file, dry) {
     if (c.date !== undefined && c.text !== undefined && (c.amount !== undefined || c.out !== undefined)) { h = i; C = c; }
   }
   if (h < 0) return null;
-  const head = rows[h].map(x => String(x ?? '').trim());
-  // purchases already in Lifelog, by day and amount: a bank row matches one on the same day, or within 2 days
-  // when the shop's first word is the same too (banks and card statements can date a purchase differently)
-  const have = new Map(), w1 = t => shopKey(t).split(' ')[0];
-  for (const it of S.items.values()) if (it.kind === 'transaction') { const a = amountOf(it); if (a) { const k = it.day + '|' + a.toFixed(2); if (!have.has(k)) have.set(k, []); have.get(k).push(w1(it.title)); } }
-  const taken = (day, amt, title) => {
-    const at = d => have.get(d + '|' + Math.abs(amt).toFixed(2)) || [];
-    let l = at(day); if (l.length) { l.splice(Math.max(0, l.indexOf(w1(title))), 1); return true; }
-    for (const o of [-1, 1, -2, 2]) { l = at(addDays(day, o)); const i = l.indexOf(w1(title)); if (i >= 0) { l.splice(i, 1); return true; } }
-    return false;
-  };
-  const seen = new Map(), out = [];
+  const head = rows[h].map(x => String(x ?? '').trim()), out = [];
+  let skipped = 0;
   for (const r of rows.slice(h + 1)) {
     const day = bankDate(r[C.date]), title = String(r[C.text] ?? '').trim().replace(/\s+/g, ' ');
     let amt = C.amount !== undefined ? bankAmount(r[C.amount]) : null;
     if (amt == null && C.out !== undefined) { const o = bankAmount(r[C.out]), i = C.in !== undefined ? bankAmount(r[C.in]) : null; amt = o ? -Math.abs(o) : i ? Math.abs(i) : null; }
     if (!day || amt == null || !title) continue;
-    const k = day + '|' + Math.abs(amt).toFixed(2), occ = (seen.get(k + title) || 0) + 1; seen.set(k + title, occ);
-    if (taken(day, amt, title)) continue;       // already there
-    const id = 'bank-' + fnv(`${day}|${title}|${amt.toFixed(2)}|${occ}`).toString(36);
-    if (S.items.has(id)) continue;
-    const amount = `${Math.abs(amt).toLocaleString('en', {minimumFractionDigits: 2, maximumFractionDigits: 2}).replace(/,/g, ' ')} SEK`;
-    const extra = Object.fromEntries(head.map((x, j) => [x, r[j]]).filter(([x, v], j) => x && v !== '' && v != null && ![C.date, C.text, C.amount, C.out, C.in].includes(j)).slice(0, 6).map(([x, v]) => [x, String(v)]));
-    out.push({id, kind: 'transaction', title, text: (amt > 0 ? '+' : '') + amount, tags: amt > 0 ? ['Income'] : [], url: '', src: 'bank', created: Date.now(), updated: Date.now(),
-      meta: {Amount: (amt > 0 ? '+' : '') + amount, From: file.name, ...extra}, t: day + 'T00:00', day, ll: null, llSrc: null, allDay: true});
+    if (amt >= 0 || BANK_SKIP.test(title)) { skipped++; continue; }
+    const extra = Object.fromEntries(head.map((x, j) => [x, r[j]]).filter(([x, v], j) => x && v !== '' && v != null && ![C.date, C.text, C.amount, C.out, C.in].includes(j) && !/^(saldo|balance|reskontradatum|valuta)$/i.test(x)).slice(0, 6).map(([x, v]) => [x, String(v)]));
+    out.push({day, title, amt, extra});
   }
-  if (dry) return {rows: rows.length - h - 1, add: out};
-  if (!out.length) return 'bank file: nothing new';
-  await dbPutMany('items', out);
-  for (const it of out) S.items.set(it.id, it);
-  indexItems(); await applyShopRules(); await applyGeo();
-  const days = [...new Set(out.map(i => i.day))].sort();
-  return `${out.length} new transaction${out.length > 1 ? 's' : ''} · ${days[0]}${days.length > 1 ? ' – ' + days[days.length - 1] : ''}`;
+  return {rows: out, skipped};
 }
-// a bank file picked or dropped by hand: show what's new before adding it
-async function bankFileDialog(file) {
-  if (!/\.(csv|txt|tsv|xlsx)$/i.test(file.name)) return false;
-  let r; try { r = await importBankFile(file, true); } catch (e) { console.warn(e); return false; }
+// one or more bank files: rows Lifelog already has are left out (same day and amount as a purchase already
+// there, or within 2 days when the shop's first word is the same too: banks and card statements can date a
+// purchase differently), and so are rows of a file whose twin was in an earlier file
+async function importBankFiles(files, dry) {
+  const have = new Map(), w1 = t => shopKey(t).split(' ')[0];
+  // rows from the files being added now must match by shop too: two cards can both have a 149 kr purchase that day
+  const put = (day, a, t, now) => { const k = day + '|' + Math.abs(a).toFixed(2); if (!have.has(k)) have.set(k, []); have.get(k).push(now ? '\u0001' + w1(t) : w1(t)); };
+  for (const it of S.items.values()) if (it.kind === 'transaction') { const a = amountOf(it); if (a) put(it.day, a, it.title); }
+  const taken = (day, amt, title) => {
+    const at = d => have.get(d + '|' + Math.abs(amt).toFixed(2)) || [];
+    const w = w1(title); let l = at(day), i = l.findIndex(x => x === w || x === '\u0001' + w);
+    if (i < 0) i = l.findIndex(x => x[0] !== '\u0001');
+    if (i >= 0) { l.splice(i, 1); return true; }
+    for (const o of [-1, 1, -2, 2]) { l = at(addDays(day, o)); i = l.findIndex(x => x === w || x === '\u0001' + w); if (i >= 0) { l.splice(i, 1); return true; } }
+    return false;
+  };
+  const add = [], ids = new Set(); let rows = 0, skipped = 0, read = 0;
+  for (const file of files) {
+    const r = await bankFileRows(file); if (!r) continue;
+    read++; rows += r.rows.length + r.skipped; skipped += r.skipped;
+    const seen = new Map(), mine = [];
+    for (const {day, title, amt, extra} of r.rows) {
+      const k = day + '|' + Math.abs(amt).toFixed(2), occ = (seen.get(k + title) || 0) + 1; seen.set(k + title, occ);
+      if (taken(day, amt, title)) continue;       // already there
+      const id = 'bank-' + fnv(`${day}|${title}|${amt.toFixed(2)}|${occ}`).toString(36);
+      if (S.items.has(id) || ids.has(id)) continue;
+      ids.add(id); mine.push([day, amt, title]);
+      const amount = `${Math.abs(amt).toLocaleString('en', {minimumFractionDigits: 2, maximumFractionDigits: 2}).replace(/,/g, ' ')} SEK`;
+      add.push({id, kind: 'transaction', title, text: amount, tags: [], url: '', src: 'bank', created: Date.now(), updated: Date.now(),
+        meta: {Amount: amount, From: file.name, ...extra}, t: day + 'T00:00', day, ll: null, llSrc: null, allDay: true});
+    }
+    for (const m of mine) put(...m, true);
+  }
+  if (!read) return null;
+  if (dry) return {rows, skipped, add};
+  if (!add.length) return 'bank file: nothing new';
+  await dbPutMany('items', add);
+  for (const it of add) S.items.set(it.id, it);
+  indexItems(); await applyShopRules(); await applyGeo();
+  const days = [...new Set(add.map(i => i.day))].sort();
+  return `${add.length} new purchase${add.length > 1 ? 's' : ''} · ${days[0]}${days.length > 1 ? ' – ' + days[days.length - 1] : ''}`;
+}
+// bank files picked or dropped by hand: show what's new before adding it
+async function bankFileDialog(files) {
+  if (!files.length || !files.every(f => BANK_FILE.test(f.name))) return false;
+  let r; try { r = await importBankFiles(files, true); } catch (e) { console.warn(e); return false; }
   if (!r) return false;
   $('#toast').hidden = true;
-  const days = [...new Set(r.add.map(i => i.day))].sort(), sum = r.add.reduce((t, i) => t + (i.tags.includes('Income') ? 0 : amountOf(i) || 0), 0);
-  modal(`<h2>Bank file</h2><p>${esc(file.name)}: ${r.rows.toLocaleString(LANG)} rows, <b>${r.add.length.toLocaleString(LANG)} new</b>${r.add.length ? ` (${days[0]} – ${days[days.length - 1]})` : ''}.${r.rows > r.add.length ? ` The other ${(r.rows - r.add.length).toLocaleString(LANG)} are already in Lifelog.` : ''}</p>
-    ${r.add.length ? `<table class="mtable">${r.add.slice(0, 8).map(i => `<tr><td>${i.day}</td><td>${esc(i.title)}</td><td class="num">${esc(i.text)}</td></tr>`).join('')}${r.add.length > 8 ? `<tr><td colspan="3" class="mute">and ${r.add.length - 8} more · ${Math.round(sum).toLocaleString(LANG)} SEK spent in all</td></tr>` : ''}</table>` : ''}
+  const days = [...new Set(r.add.map(i => i.day))].sort(), sum = r.add.reduce((t, i) => t + (amountOf(i) || 0), 0), have = r.rows - r.add.length - r.skipped;
+  const name = files.length === 1 ? esc(files[0].name) : `${files.length} files`;
+  modal(`<h2>Bank file${files.length > 1 ? 's' : ''}</h2><p>${name}: ${r.rows.toLocaleString(LANG)} rows, <b>${r.add.length.toLocaleString(LANG)} new</b>${r.add.length ? ` (${days[0]} – ${days[days.length - 1]})` : ''}.${have > 0 ? ` ${have.toLocaleString(LANG)} are already in Lifelog.` : ''}${r.skipped ? ` ${r.skipped.toLocaleString(LANG)} are money coming in, card-bill payments or transfers between your own accounts, and are left out.` : ''}</p>
+    ${r.add.length ? `<table class="mtable">${r.add.slice(0, 8).map(i => `<tr><td>${i.day}</td><td>${esc(i.title)}</td><td class="num">${esc(i.text)}</td></tr>`).join('')}${r.add.length > 8 ? `<tr><td colspan="3" class="mute">and ${r.add.length - 8} more · ${Math.round(sum).toLocaleString(LANG)} SEK in all</td></tr>` : ''}</table>` : ''}
     <div class="btns">${r.add.length ? `<button class="primary" id="bfOk">Add ${r.add.length} purchase${r.add.length > 1 ? 's' : ''}</button>` : ''}<button id="bfNo">${r.add.length ? 'Cancel' : 'Close'}</button></div>`, b => {
     $('#bfNo', b).onclick = closeModal;
-    if ($('#bfOk', b)) $('#bfOk', b).onclick = async () => { $('#bfOk', b).disabled = true; const msg = await importBankFile(file); closeModal(); toast(msg, 6000); route(); };
+    if ($('#bfOk', b)) $('#bfOk', b).onclick = async () => { $('#bfOk', b).disabled = true; const msg = await importBankFiles(files); closeModal(); toast(msg, 6000); route(); };
   });
   return true;
 }

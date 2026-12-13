@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 54, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 55, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -2393,7 +2393,7 @@ function pickFiles(ctxDay) {
   inp.onchange = async () => {
     const files = [...inp.files]; if (!files.length) return;
     toast(`Reading ${files.length} file(s)…`, 0);
-    if (files.length === 1 && await bankFileDialog(files[0])) return;
+    if (await bankFileDialog(files)) return;
     const cands = await analyzeFiles(files, ctxDay);
     $('#toast').hidden = true;
     if (cands.length) reviewImport(cands);
@@ -3304,7 +3304,7 @@ async function boot() {
     if (files.length === 1 && /\.json$/i.test(files[0].name) && files[0].size > 1e6 && confirm('Import this as Google Timeline data?')) {
       toast('Importing timeline…', 0); await importTimelineText(await files[0].text(), m => toast(m, 0)); toast('Timeline imported'); return go('#/overview');
     }
-    if (files.length === 1 && await bankFileDialog(files[0])) return;
+    if (await bankFileDialog(files)) return;
     const c = await analyzeFiles(files, $('#v-day').classList.contains('on') ? S.day : null); if (c.length) reviewImport(c);
   });
   window.addEventListener('hashchange', route);
