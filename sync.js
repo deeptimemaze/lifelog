@@ -269,7 +269,7 @@ async function syncNow(why) {
     SY.st.lastSync = Date.now(); SY.err = ''; await sSave();
   } catch (e) { SY.err = e.message; console.warn('sync', e); }
   finally { SY.busy = false; syncHud(); }
-  if (changed) { await loadState(); await recomputeSummaries(); computeEff(); indexItems(); await applyGeo(); route(); window.hudRefresh?.(); }
+  if (changed) { await loadState(); await cleanBankNames(); await recomputeSummaries(); computeEff(); indexItems(); await applyGeo(); route(); window.hudRefresh?.(); }
 }
 
 // first time on this device: start Dropbox from it, or fill it from Dropbox, or both
@@ -701,11 +701,67 @@ async function importBankFiles(files, dry) {
   if (!read) return null;
   if (dry) return {rows, skipped, add};
   if (!add.length) return 'bank file: nothing new';
+  const idx = bankShopIndex(); for (const it of add) cleanBankItem(it, idx);
   await dbPutMany('items', add);
   for (const it of add) S.items.set(it.id, it);
   indexItems(); await applyShopRules(); await applyGeo();
   const days = [...new Set(add.map(i => i.day))].sort();
   return `${add.length} new purchase${add.length > 1 ? 's' : ''} · ${days[0]}${days.length > 1 ? ' – ' + days[days.length - 1] : ''}`;
+}
+// Card files name a shop the way the card terminal does: in capitals, cut at 20 characters, with the town
+// tacked on and å/ä/ö written as "A." or "O." (WKB GA.RDET, CIRCLE K SKONDAL NYN). Older purchases, from the
+// bank's app, have the clean name, address and category. A new row takes those from the older shop whose name
+// it starts with (and the branch whose address fits the rest best), so the shop rules, places on the map,
+// lunches and bills you set up for that shop work for it too. The bank's own text is kept as "Bank text".
+const rawShop = t => shopKey(String(t).replace(/([AO])\.(?=[A-Z])/g, '$1')).split(' ').filter(Boolean);
+function bankShopIndex() {
+  const by = new Map();      // first word of the name -> branches: name + address
+  for (const it of S.items.values()) {
+    if (it.kind !== 'transaction' || it.src === 'bank' || !it.title) continue;
+    const tk = shopKey(it.title).split(' ').filter(Boolean); if (!tk.length) continue;
+    let l = by.get(tk[0]); if (!l) by.set(tk[0], l = new Map());
+    const k = it.title + '|' + (it.meta?.Address || ''), e = l.get(k);
+    if (e) { e.n++; if (it.day > e.src.day) e.src = it; }
+    else l.set(k, {tk, at: shopKey(it.meta?.Address || '').split(' ').filter(w => w.length > 1), n: 1, src: it});
+  }
+  return by;
+}
+function matchBankShop(title, idx) {
+  const r = rawShop(title), l = r.length && idx.get(r[0]); if (!l) return null;
+  let best = null;
+  for (const e of l.values()) {
+    const t = e.tk; let ok = true;
+    for (let i = 0; i < t.length && ok; i++) {
+      if (i >= r.length) ok = title.length >= 18;                           // the terminal cut the name short
+      else if (r[i] !== t[i]) ok = i === r.length - 1 && r[i].length > 1 && t[i].startsWith(r[i]);
+    }
+    if (!ok) continue;
+    const rest = r.slice(t.length).filter(w => w.length > 1);
+    const fit = rest.filter(w => e.at.some(a => a.startsWith(w) || (w.length > 3 && w.startsWith(a)))).length;
+    // the very same text first (a rule you made may hang on it), then names from the bank's app (they have a
+    // category), then the longest name, the best-fitting address and the branch you use most
+    const score = (t.join(' ') === r.join(' ') ? 1e5 : 0) + ((e.src.tags || []).length || e.src.meta?.Category ? 1e4 : 0) + t.length * 100 + fit * 10 + Math.min(e.n, 9);
+    if (!best || score > best.score) best = {e, fit, score, branches: [...l.values()].filter(o => o.tk.join(' ') === t.join(' ')).length};
+  }
+  return best;
+}
+function cleanBankItem(it, idx) {
+  if (it.kind !== 'transaction' || it.src !== 'bank' || it.meta?.['Bank text']) return false;
+  const m = matchBankShop(it.title, idx); if (!m) return false;
+  const o = m.e.src;
+  it.meta = {...it.meta, 'Bank text': it.title}; it.title = o.title;     // same text: keeps it, adds the category
+  if (o.meta?.Address && (m.fit || m.branches === 1)) it.meta.Address = o.meta.Address;      // not a guessed branch
+  for (const k of ['Category', 'Country']) if (o.meta?.[k] && !it.meta[k]) it.meta[k] = o.meta[k];
+  it.tags = [...new Set([...(o.tags || []), ...(it.tags || [])])];
+  it.updated = Date.now();
+  return true;
+}
+async function cleanBankNames() {
+  const idx = bankShopIndex(), ch = [];
+  for (const it of S.items.values()) if (cleanBankItem(it, idx)) ch.push(it);
+  if (!ch.length) return 0;
+  await dbPutMany('items', ch); indexItems(); await applyShopRules(); await applyGeo();
+  return ch.length;
 }
 // bank files picked or dropped by hand: show what's new before adding it
 async function bankFileDialog(files) {

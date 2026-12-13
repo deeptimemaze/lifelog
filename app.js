@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 55, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 56, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -3283,6 +3283,7 @@ async function loadState() {
 async function boot() {
   await openDB();
   await loadState();
+  cleanBankNames().then(n => { if (n) { toast(`${n} bank purchase${n > 1 ? 's' : ''} now named as before, with their category and address`, 6000); route(); } }).catch(console.error);
   syncStart().catch(e => console.warn('sync', e));
   setTimeout(() => findPhantoms().catch(console.error), 2500);
   setTimeout(() => updateWeatherQuietly(), 6000);
