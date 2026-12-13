@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 50, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 51, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -1692,6 +1692,10 @@ async function renderDayWeather(date, rec) {
       <span class="wi">${h % 3 === 0 ? wxIcon(x.c) : ''}</span><span class="wt">${h % 3 === 0 ? Math.round(x.t) + '°' : ''}</span>
       <span class="wb"><i style="height:${Math.min(100, x.p / 3 * 100)}%"></i></span><span class="wl">${h % 6 === 0 ? pad(h) : ''}</span></div>` : '<div class="wxh"></div>').join('')}</div>`;
 }
+document.addEventListener('change', async e => {
+  if (e.target.name !== 'theme') return;
+  S.settings.theme = e.target.value; await dbPut('meta', S.settings, 'settings'); applyTheme();
+});
 function wireDay() {
   $('#dPrev').onclick = () => go('#/day/' + addDays(S.day, -1));
   $('#dNext').onclick = () => go('#/day/' + addDays(S.day, 1));
@@ -3056,12 +3060,24 @@ function renderSearch() {
 }
 
 // ---------------------------------------------------------------- data view
+// light or dark: 'auto' follows the device, or your choice on the Data page
+const darkQ = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const t = S.settings.theme || 'auto', dk = t === 'dark' || (t === 'auto' && darkQ.matches);
+  try { localStorage.setItem('lifelog-theme', t); } catch (e) {}
+  document.documentElement.classList.toggle('dark', dk);
+  document.querySelector('meta[name=theme-color]').content = dk ? '#1e2227' : '#ffffff';
+}
+darkQ.addEventListener?.('change', () => applyTheme());
 async function renderData() {
   const info = await dbGet('meta', 'timelineInfo');
   const est = navigator.storage?.estimate ? await navigator.storage.estimate() : null;
   const persisted = navigator.storage?.persisted ? await navigator.storage.persisted() : false;
   const named = [...S.places.values()].filter(p => p.g).length;
   $('#v-data').innerHTML = `<div class="datagrid">
+    <div class="card"><h3>Appearance</h3>
+      <p class="mute"><small>Light or dark. “Same as device” switches with your phone or computer.</small></p>
+      ${[['auto', 'Same as device'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<label><input type="radio" name="theme" value="${v}" ${(S.settings.theme || 'auto') === v ? 'checked' : ''}> ${l}</label>`).join('')}</div>
     <div class="card"><h3>Google Timeline</h3>
       <p>${info ? `Imported ${new Date(info.at).toLocaleString(LANG)}: ${info.visits.toLocaleString(LANG)} visits, ${info.acts.toLocaleString(LANG)} trips, ${info.pts.toLocaleString(LANG)} GPS points.` : 'Not imported yet.'}</p>
       <p class="mute"><small>Export on your phone: Settings → Location → Timeline → Export (Android), or Google Maps → Your Timeline → ⋯ → Location & privacy settings → Export (iPhone). Old Google Takeout files (Semantic Location History, Records.json) also work. Re-importing replaces the timeline but keeps your place names and items.</small></p>
@@ -3243,7 +3259,7 @@ async function importBackup(file, onProg) {
 // ---------------------------------------------------------------- boot
 async function loadState() {
   S.summary = (await dbGet('meta', 'summary')) || {};
-  S.settings = {geoAuto: false, ...((await dbGet('meta', 'settings')) || {})};
+  S.settings = {geoAuto: false, ...((await dbGet('meta', 'settings')) || {})}; applyTheme();
   S.places = new Map((await dbAll('places')).map(p => [p.id, p]));
   S.items = new Map((await dbAll('items')).map(i => [i.id, i]));
   S.trips = await dbAll('trips');

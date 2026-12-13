@@ -382,3 +382,47 @@ input[type=checkbox],input[type=radio]{accent-color:var(--acc)}
   .charts{grid-template-columns:1fr}
   .s24 .lbl{grid-template-columns:3.6em 1fr}.s24 .axis{margin-left:4.1em}
 }
+
+/* =====================================================================
+   THEME: business intelligence, dark. Same layout and rules, dark surfaces.
+   ===================================================================== */
+html.dark{
+  color-scheme:dark;
+  --bg:#15181c; --panel:#1e2227; --ink:#e4e7eb; --mute:#98a2ae; --line:#2d3239; --line2:#3b424b;
+  --acc:#5b9cf0; --acc2:#4f8fd6; --warn:#e3a04f; --hot:#ef6b5b;
+  --h0:#252a30; --h1:#1c3550; --h2:#214c77; --h3:#2b67a3; --h4:#4a8bd0; --h5:#93c2f1;
+}
+html.dark button,html.dark label.btn,html.dark input,html.dark select,html.dark textarea{background:#23282e;color:var(--ink)}
+html.dark button.primary,html.dark .metric button.on,html.dark .chips button.on,html.dark .catchips button.on,html.dark .modechips button.on,html.dark #pCats button.on{background:var(--acc);border-color:var(--acc);color:#0d1520}
+html.dark #top{background:var(--panel)}
+html.dark .feed>li:hover,html.dark .feed li.item,html.dark .stats span{background:var(--panel)}
+html.dark .stats .rawtoggle{background:none}
+html.dark .att{background:#1f2f45;border-color:#2e4a6e}
+html.dark .warnbox{background:#2e2416;border-color:#6b4f27}
+html.dark #toast{background:#e4e7eb;color:#15181c}
+html.dark .mbox{box-shadow:0 12px 40px rgba(0,0,0,.6)}
+html.dark #modal{background:rgba(0,0,0,.55)}
+html.dark .cal i.today{outline-color:#fff}
+/* visit groups on dark: light text, darker badges */
+html.dark .feed>li.visit{background:hsl(var(--vh) var(--vs) 50% / .1);border-left-color:hsl(var(--vh) var(--vs) 58%)}
+html.dark .feed>li.visit:hover{background:hsl(var(--vh) var(--vs) 50% / .18)}
+html.dark .feed>li.visit .ic{background:#15181c;box-shadow:inset 0 0 0 1px hsl(var(--vh) var(--vs) 60% / .6)}
+html.dark .feed>li.visit .bd>b{color:hsl(var(--vh) calc(var(--vs) * .8) 80%)}
+html.dark .feed>li.vg-home{background:hsl(220 12% 50% / .06)}
+html.dark .vkey i{background:hsl(var(--vh,210) var(--vs,6%) 58%)}
+/* charts and strip */
+html.dark .s24 .row{background:#262b31}
+html.dark .s24 .row i:hover{outline-color:#fff}
+html.dark .bars a.we i{background:#35587f}
+/* calendars: low values dark, high values bright */
+html.dark .drift .cal i.l1,html.dark .legend.drift .cal i.l1{background:#3a2118}html.dark .drift .cal i.l2,html.dark .legend.drift .cal i.l2{background:#66301b}html.dark .drift .cal i.l3,html.dark .legend.drift .cal i.l3{background:#9e4220}html.dark .drift .cal i.l4,html.dark .legend.drift .cal i.l4{background:#d9632e}html.dark .drift .cal i.l5,html.dark .legend.drift .cal i.l5{background:#f5a26b}
+html.dark .rain .cal i.l1{background:#17304d}html.dark .rain .cal i.l2{background:#1d4a78}html.dark .rain .cal i.l3{background:#2a69a8}html.dark .rain .cal i.l4{background:#4b8fd6}html.dark .rain .cal i.l5{background:#9cc8f5}
+html.dark .snow .cal i.l1{background:#22264a}html.dark .snow .cal i.l2{background:#323a7a}html.dark .snow .cal i.l3{background:#4c56ad}html.dark .snow .cal i.l4{background:#7883d9}html.dark .snow .cal i.l5{background:#c1c7fb}
+html.dark .cal i.ph{background:#4a3c73}
+/* maps: the same quiet base, dark */
+html.dark .map,html.dark #pMap,html.dark .leaflet-container{background:#1b1f24}
+html.dark .leaflet-tile-pane{filter:grayscale(1) invert(1) brightness(.82) contrast(.88)}
+html.dark .leaflet-bar a{background:#23282e;color:var(--ink);border-color:var(--line2)}
+html.dark .leaflet-control-attribution{background:rgba(21,24,28,.8)!important;color:var(--mute)}
+html.dark .leaflet-tooltip{background:#23282e;color:var(--ink);border-color:var(--line2)}
+html.dark .wxh .wb{background:rgba(255,255,255,.05)}

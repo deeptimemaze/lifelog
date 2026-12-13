@@ -12,6 +12,10 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="style.css">
+<script>/* light or dark before the first paint: your choice, else the device's setting */
+(function(){var t='auto';try{t=localStorage.getItem('lifelog-theme')||'auto'}catch(e){}
+var dk=t==='dark'||(t==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);
+document.documentElement.classList.toggle('dark',dk);document.querySelector('meta[name=theme-color]').content=dk?'#1e2227':'#ffffff';})();</script>
 </head>
 <body>
 <header id="top">
