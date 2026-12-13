@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 56, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 57, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -2674,6 +2674,7 @@ function clusterPhotos(pts, date) {          // photos taken close together, in 
 }
 function computePpSum() {
   S.ppSum = {};
+  S.ppCl = null;
   for (const [d, pts] of Object.entries(S.pp || {})) S.ppSum[d] = {n: pts.length, c: clusterPhotos(pts, d).length};
 }
 function photoStays(date, rec) {
@@ -2995,14 +2996,24 @@ async function renderCleanup() {
 }
 
 // ---------------------------------------------------------------- places view
-let pMap, pLayer;
+let pMap, pLayer, phLayer;
 function renderPlaces() {
-  if (!pMap) { pMap = L.map('pMap', {preferCanvas: true}); tiles().addTo(pMap); pLayer = L.layerGroup().addTo(pMap); }
+  if (!pMap) { pMap = L.map('pMap', {preferCanvas: true}); tiles().addTo(pMap); pLayer = L.layerGroup().addTo(pMap); phLayer = L.layerGroup().addTo(pMap); }
   setTimeout(() => pMap.invalidateSize(), 0);
   const list = [...S.places.values()].filter(p => !p.alias && p.en).sort((a, b) => b.en - a.en);
   const sugg = mergeSuggestions().length;
   const nph = S.phantomIds?.size || 0;
-  $('#pTools').innerHTML = `<a href="#/cleanup"><button>🧹 Clean up places${sugg || nph ? ` (${[nph ? nph + ' at the wrong spot' : '', sugg ? sugg + ' suggestions' : ''].filter(Boolean).join(', ')})` : ''}</button></a>`;
+  const hasPh = Object.keys(S.pp || {}).length > 0, phOn = hasPh && S.settings.ppMap;
+  $('#pTools').innerHTML = `<a href="#/cleanup"><button>🧹 Clean up places${sugg || nph ? ` (${[nph ? nph + ' at the wrong spot' : '', sugg ? sugg + ' suggestions' : ''].filter(Boolean).join(', ')})` : ''}</button></a>`
+    + (hasPh ? ` <button id="pPh" class="${phOn ? 'on' : ''}" title="Show where your photos were taken: one purple dot for each group of photos taken close together">📷 Photos${phOn ? ' · on' : ''}</button>` : '');
+  if (hasPh) $('#pPh').onclick = async () => { S.settings.ppMap = !S.settings.ppMap; await dbPut('meta', S.settings, 'settings'); renderPlaces(); };
+  // your photos, one purple dot per group (taken close together in place and time); a click opens that day
+  phLayer.clearLayers();
+  if (phOn) {
+    if (!S.ppCl) { S.ppCl = []; for (const [d, pts] of Object.entries(S.pp)) for (const c of clusterPhotos(pts, d)) S.ppCl.push({d, ll: c.ll, n: c.pts.length}); }
+    for (const c of S.ppCl) L.circleMarker(c.ll, {radius: 2.5 + Math.min(4, Math.sqrt(c.n) / 2), weight: .8, color: '#fff', opacity: .7, fillColor: '#a855f7', fillOpacity: .85})
+      .bindTooltip(`📷 ${c.n} photo${c.n > 1 ? 's' : ''} · ${esc(fmtDay(c.d, {day: 'numeric', month: 'short', year: 'numeric'}))}`).on('click', () => go('#/day/' + c.d)).addTo(phLayer);
+  }
   pLayer.clearLayers();
   const max = list[0]?.en || 1, b = [];
   for (const p of list) {
