@@ -131,7 +131,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 34, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 35, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 const dbPut = (s, v, k) => rq(os(s, 'readwrite').put(v, k));
 const dbDel = (s, k) => rq(os(s, 'readwrite').delete(k));
 const dbClear = s => rq(os(s, 'readwrite').clear());
@@ -372,7 +372,18 @@ function nearWork(pid) {   // your most-visited work place within 600 m
 }
 // The place a visit counts as, with the reason when the time-of-day check changed it.
 // Your own per-visit choices always win.
+// a midday grocery visit is only lunch when what you paid there that day was under 150 kr
+const GROCERY_LUNCH_MAX = 150;
+function groceryLunch(pid, v) {
+  const tot = (S.byDay.get(dayOf(v.s)) || []).filter(i => i.kind === 'transaction' && i.pid && rootOf(i.pid) === pid).reduce((t, i) => t + amountOf(i), 0);
+  return tot > 0 && tot < GROCERY_LUNCH_MAX;
+}
 function resolveVisit(v) {
+  const r = resolveVisit0(v);
+  if (r.purpose === 'lunch' && !r.lunchAtWork && !r.note && placeCat(S.places.get(r.pid)) === 'grocery' && !groceryLunch(r.pid, v)) r.purpose = 'errand';
+  return r;
+}
+function resolveVisit0(v) {
   const fix = S.visitFix[visitKey(v)];
   if (fix) return {pid: rootOf(fix), purpose: visitPurpose(v)};
   const base = rootOf(v.pid), p = S.places.get(base), purpose = visitPurpose(v);
