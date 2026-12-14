@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 58, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 59, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -290,6 +290,9 @@ function findDuplicates() {
     if (!by.has(k)) by.set(k, []); by.get(k).push(it);
   }
   const score = it => (it.pid ? 4 : 0) + (it.trip ? 4 : 0) + (it.tags?.length ? 2 : 0) + (it.bill != null ? 1 : 0);
+  const mark = (it, prim) => { S.dupOf.set(it.id, prim.id); if (!S.dupsOf.has(prim.id)) S.dupsOf.set(prim.id, []); S.dupsOf.get(prim.id).push(it.id); };
+  // copies you said were the same purchase
+  for (const it of S.items.values()) { const p = it.kind === 'transaction' && it.dupOfId && S.items.get(it.dupOfId); if (p && p !== it && !p.dupOfId) mark(it, p); }
   for (const list of by.values()) {
     if (list.length < 2 || new Set(list.map(txFamily)).size < 2) continue;
     // one copy per file: pair each file's copies with the best copy from the other files
@@ -297,8 +300,19 @@ function findDuplicates() {
     const main = [...fams.values()].sort((a, b) => Math.max(...b.map(score)) - Math.max(...a.map(score)) || b.length - a.length)[0];
     for (const [f, its] of fams) {
       if (its === main) continue;
-      its.forEach((it, i) => { const prim = main[i]; if (!prim) return; S.dupOf.set(it.id, prim.id); if (!S.dupsOf.has(prim.id)) S.dupsOf.set(prim.id, []); S.dupsOf.get(prim.id).push(it.id); });
+      its.forEach((it, i) => { const prim = main[i]; if (!prim || S.dupOf.has(it.id) || S.dupOf.has(prim.id)) return; mark(it, prim); });
     }
+  }
+  // an older card record with its amount in the name ("ICA KVANTUM SICKLA 0201 NACKA 286,41"), sometimes an
+  // öre off from the clean copy of the same purchase, even within one file
+  const w1 = t => shopKey(t).split(' ')[0];
+  for (const it of S.items.values()) {
+    if (it.kind !== 'transaction' || it.notDup || S.dupOf.has(it.id) || S.dupsOf.has(it.id)) continue;
+    const m = /(\d+)[,.](\d\d)$/.exec(it.title || ''); if (!m) continue;
+    const a = +(m[1] + '.' + m[2]); if (Math.abs(amountOf(it) - a) > 0.021) continue;
+    const prim = [...S.items.values()].find(o => o !== it && o.kind === 'transaction' && o.day === it.day && !o.notDup && !S.dupOf.has(o.id)
+      && !/\d[,.]\d\d$/.test(o.title || '') && Math.abs(amountOf(o) - a) <= 0.021 && w1(o.title) === w1(it.title));
+    if (prim) mark(it, prim);
   }
 }
 function indexItems() {
@@ -1780,8 +1794,11 @@ async function openItem(id) {
   const geoHtml = !gk || it.pid || ta0(it, rec) ? '' : `<div class="linkbox">📍 ${it.llSrc === 'manual' && it.ll ? 'You placed this purchase on the map.' : geo ? `You placed “${esc(it.title)}” on the map${geo.name ? ' at ' + esc(geo.name) : ''}, but no visit that day was near it.` : 'Lifelog doesn\'t know where this shop is.'}
       <div class="btns"><button id="gSet">${it.llSrc === 'manual' || geo ? 'Move on the map' : 'Place on the map'}</button></div></div>`;
   const dups = (S.dupsOf?.get(it.id) || []).map(id => S.items.get(id)).filter(Boolean), dupOfIt = S.items.get(S.dupOf?.get(it.id));
-  const dupHtml = dups.length ? `<div class="linkbox">⧉ <span class="mute"><small>Also imported as ${dups.map(d => `“${esc(d.title)}”`).join(', ')} from another file: the same day and amount, so it's counted once.</small></span><div class="btns"><button id="dSplit">They're different purchases</button></div></div>`
-    : dupOfIt ? `<div class="linkbox">⧉ <span class="mute"><small>A copy of “${esc(dupOfIt.title)}” from another file, hidden from the day so it's counted once.</small></span><div class="btns"><button id="dSplit">They're different purchases</button></div></div>` : '';
+  // other purchases that day at (nearly) the same amount: offered as the same purchase imported twice
+  const twins = it.kind !== 'transaction' || dups.length || dupOfIt ? [] : (S.byDay.get(it.day) || []).filter(o => o !== it && o.kind === 'transaction' && Math.abs(amountOf(o) - amountOf(it)) <= Math.max(1, amountOf(it) * 0.01));
+  const dupHtml = dups.length ? `<div class="linkbox">⧉ <span class="mute"><small>Also imported as ${dups.map(d => `“${esc(d.title)}” (${esc(d.meta?.Amount || '')})`).join(', ')}: the same purchase, so it's counted once.</small></span><div class="btns"><button id="dSplit">They're different purchases</button></div></div>`
+    : dupOfIt ? `<div class="linkbox">⧉ <span class="mute"><small>A copy of “${esc(dupOfIt.title)}” (${esc(dupOfIt.meta?.Amount || '')}), hidden from the day so it's counted once.</small></span><div class="btns"><button id="dSplit">They're different purchases</button></div></div>`
+    : twins.length ? `<div class="linkbox">⧉ <span class="mute"><small>Imported twice? The same day, at about the same amount:</small></span><div class="btns">${twins.map(o => `<button data-twin="${esc(o.id)}">Same as “${esc(o.title)}” · ${esc(o.meta?.Amount || '')}</button>`).join('')}</div></div>` : '';
   const bk = it.kind === 'transaction' ? shopKey(it.title) : '', isBill = S.recurring?.has(it.id), bfx = S.billFix?.[bk];
   const billHtml = !bk ? '' : isBill
     ? `<div class="linkbox">🧾 <b>Counted as a bill</b> <span class="mute"><small>${it.bill === true ? '(you marked this purchase)' : bfx === true ? '(you marked this payee)' : '(found automatically: it comes back every month)'} · shown on the month page, not on the day</small></span>
@@ -1810,7 +1827,14 @@ async function openItem(id) {
     </div>`, b => {
     $('#iEdit', b).onclick = () => editItem(it);
     if ($('#gSet', b)) $('#gSet', b).onclick = () => openGeoPicker({title: it.title, key: gk, n: nSame, it, near: visits.map(v => S.places.get(v.pid)?.ll).filter(Boolean)});
-    if ($('#dSplit', b)) $('#dSplit', b).onclick = async () => { for (const d of [...dups, ...(dupOfIt ? [it] : [])]) { d.notDup = true; await dbPut('items', d); } indexItems(); closeModal(); route(); toast('Both purchases are shown'); };
+    if ($('#dSplit', b)) $('#dSplit', b).onclick = async () => { for (const d of [it, ...dups, ...(dupOfIt ? [dupOfIt] : [])]) { d.notDup = true; delete d.dupOfId; await dbPut('items', d); } indexItems(); closeModal(); route(); toast('Both purchases are shown'); };
+    // the copy with less to it (no place, no address, a raw bank name) is the one hidden
+    $$('button[data-twin]', b).forEach(x => x.onclick = async () => {
+      const o = S.items.get(x.dataset.twin), rich = t => (t.pid ? 4 : 0) + (t.meta?.Address ? 2 : 0) + (t.tags?.length ? 1 : 0) - (/\d[,.]\d\d$/.test(t.title) || t.title === t.title.toUpperCase() ? 2 : 0);
+      const [keep, hide] = rich(o) > rich(it) ? [o, it] : [it, o];
+      hide.dupOfId = keep.id; delete hide.notDup; delete keep.notDup; delete keep.dupOfId; await dbPut('items', hide); await dbPut('items', keep);
+      indexItems(); closeModal(); route(); toast(`Counted once: “${keep.title}” is kept, “${hide.title}” is hidden`);
+    });
     if ($('#tLink', b)) $('#tLink', b).onclick = async () => { const k = $('#tSel', b).value; if (!k) return toast('Choose a trip'); it.pid = null; delete it.link; it.trip = k; await saveItem(it); closeModal(); route(); toast('Linked to the trip'); };
     if ($('#tUnlink', b)) $('#tUnlink', b).onclick = async () => { it.trip = 'none'; await saveItem(it); closeModal(); route(); toast('Not part of the trip'); };
     if ($('#tTaxi', b)) $('#tTaxi', b).onclick = async () => { it.trip = actKey(ta.a); await saveItem(it); await setModes([{rec, a: ta.a, m: 'IN_TAXI'}]); closeModal(); route(); toast('The trip is now a taxi ride'); };
