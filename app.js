@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 61, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 62, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1169,7 +1169,7 @@ function dayQuality(rec, date) {
   let missing = 0;
   for (let i = 0, g0 = null; i <= end; i++) {
     if (i < end && !cov[i]) { missing++; if (g0 == null) g0 = i; continue; }
-    if (g0 != null && i - g0 >= 45) add('cover', Math.min(40, Math.round((i - g0) / 20)), g0, `No location ${mm(g0)}–${mm(Math.min(i, 1439))} (${fmtDur(i - g0)})`);
+    if (g0 != null && i - g0 >= 45) add('cover', Math.round((i - g0) / 15), g0, `No location ${mm(g0)}–${mm(Math.min(i, 1439))} (${fmtDur(i - g0)})`);
     g0 = null;
   }
   // trips that can't be right, and jumps or overlaps between visits
@@ -1197,7 +1197,8 @@ function dayQuality(rec, date) {
     if (it.kind !== 'transaction' || S.dupOf?.has(it.id) || S.recurring?.has(it.id) || (it.trip && it.trip !== 'none') || it.link === 'none') continue;
     if (it.pid) { ok.pay++; continue; }
     const st = txMapState(it); if (st === 'online' || st === 'noplace' || st === 'none') continue;
-    const g = geoOf(it), h = !g && H.shop.get(itemShopKey(it)), ll = g || h?.ll; if (!ll) continue;
+    const g = geoOf(it), h = !g && H.shop.get(itemShopKey(it)), ll = g || h?.ll;
+    if (!ll) { if (st === 'open') add('pay', 5, 1440, `${it.title} (${fmtMoney(amountOf(it))}) isn't on the map or linked to a visit, so the timeline can't confirm it`); continue; }
     const d = near(ll);
     if (d <= 1500) ok.pay++; else add('pay', 10, 1440, `Paid at ${it.title}${h ? ` (always at ${placeName(nearestPlace(ll, 300) || '') || 'one spot'} before)` : ''}, but the timeline is never closer than ${fmtKm(d)}`);
   }
@@ -1217,7 +1218,9 @@ function dayQuality(rec, date) {
     const alt = [...hab].filter(([pid, n]) => pid !== v.pid && n >= Math.max(15, tot * 0.1) && S.places.get(pid)?.ll && hav(S.places.get(pid).ll, q.ll) < 300).sort((a, b) => b[1] - a[1])[0];
     if (alt) add('habit', 3, m0, `${hm(v.s)} ${placeName(v.pid)}: rare for you, but you're often at ${placeName(alt[0])} ${Math.round(hav(S.places.get(alt[0]).ll, q.ll))} m away at this time`);
   }
-  const pen = Math.min(100, iss.reduce((t, x) => t + x.pen, 0));
+  // a missing day weighs up to 90; purchases Lifelog can't place up to 20
+  const sum = g => iss.filter(x => x.g === g).reduce((t, x) => t + x.pen, 0), open = iss.filter(x => x.g === 'pay' && x.pen === 5).length;
+  const pen = Math.min(100, Math.min(90, sum('cover')) + Math.min(20, open * 5) + iss.filter(x => x.g !== 'cover' && !(x.g === 'pay' && x.pen === 5)).reduce((t, x) => t + x.pen, 0));
   return {score: 100 - pen, iss: iss.sort((a, b) => a.m - b.m), ok, missing};
 }
 
