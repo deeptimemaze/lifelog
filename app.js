@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 69, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 70, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1558,7 +1558,7 @@ function dayTheme(date, rec, items) {
   const adj = {sun: w && w[0] >= 26 ? 'hot sunny' : 'sunny', cloud: 'grey', rain: 'rainy', snow: 'snowy', fog: 'foggy', storm: 'stormy', none: ''}[wx] + (w && w[0] <= -8 && wx !== 'snow' ? (wx === 'none' ? '' : ', ') + 'freezing' : '');
   // where: minutes per country and city
   const span = v => Math.max(0, minOfDay(v.e, date) - minOfDay(v.s, date));
-  const cc = new Map(), city = new Map(); let homeM = 0, workM = 0, far = 0;
+  const cc = new Map(), city = new Map(), awayTowns = []; let homeM = 0, workM = 0, far = 0;
   const homes = homePlaces(), homeCC = homes.map(h => h.g?.cc).find(Boolean) || 'SE';
   for (const v of vis) {
     const q = S.places.get(v.pid), m = span(v); if (!q) continue;
@@ -1567,6 +1567,8 @@ function dayTheme(date, rec, items) {
     if (q.g?.cc) cc.set(q.g.cc, (cc.get(q.g.cc) || 0) + m);
     if (q.g?.city && placeCat(q) !== 'home') city.set(q.g.city, (city.get(q.g.city) || 0) + m);
     if (q.ll && homes.length) far = Math.max(far, Math.min(...homes.map(h => hav(h.ll, q.ll))) / 1000);
+    // towns well away from home (50 km or more), in the order you got there
+    if (q.g?.city && q.ll && homes.length && Math.min(...homes.map(h => hav(h.ll, q.ll))) >= 50000 && m >= 10 && !awayTowns.includes(q.g.city)) awayTowns.push(q.g.city);
   }
   const topCC = [...cc].sort((a, b) => b[1] - a[1])[0]?.[0], abroad = !!topCC && topCC !== homeCC;
   const topCity = [...city].sort((a, b) => b[1] - a[1])[0]?.[0];
@@ -1601,13 +1603,16 @@ function dayTheme(date, rec, items) {
   // the title
   const A = t => (/^[aeiou]/i.test(t) ? 'An ' : 'A ') + t, sp = x => x ? x + ' ' : '';
   const homeCity = homes.map(h => h.g?.city).find(Boolean), where = topCity || country;
+  const towns = !abroad && awayTowns.filter(c => c !== homeCity).length ? awayTowns.filter(c => c !== homeCity) : null;
+  const inTowns = towns ? ' in ' + (towns.length > 2 ? towns.slice(0, -1).join(', ') + ' and ' + towns.at(-1) : towns.join(' and ')) : '';
   let title;
   if (concert) title = `${concert.title.split(' (')[0]} live`;
   else if (flight) title = abroad && where ? `Flying to ${where}` : 'A travel day';
-  else if (thriftKeys.size >= 3) title = A('thrift-store hunt');
-  else if (recShops.size >= 3) title = A('record hunt');
+  else if (thriftKeys.size >= 3) title = A('thrift-store hunt' + inTowns);
+  else if (recShops.size >= 3) title = A('record hunt' + inTowns);
   else if (hol) title = A(sp(adj) + hol);
   else if (abroad) title = A(`${sp(adj)}${work ? 'workday' : 'holiday day'} in ${where}`);
+  else if (towns && !work) title = A(`${sp(adj)}${weekend ? wdName : 'day'}${inTowns}`);
   else if (far >= 150 && where) title = A(`${sp(adj)}${weekend ? wdName : 'day'} in ${where}`);
   else if (work) title = (motifs.length ? A(sp(adj) + 'workday') : 'An ordinary ' + sp(adj) + 'workday');
   else if (atHome) title = A(`${sp(adj)}${weekend ? wdName : 'day'} at home`);
@@ -1623,6 +1628,7 @@ function dayTheme(date, rec, items) {
   }
   if (abroad && country && !(title.includes(country))) sub.push(where === country ? country : `${where}, ${country}`);
   if (work) sub.push(`${fmtDur(workM)} at work`);
+  if (work && towns) sub.push('out to ' + towns.join(', '));
   const lunch = (rec?.v || []).map(x => ({x, q: S.places.get(rootOf(x.pid))})).find(({x, q}) => q && resolveVisit(x).purpose === 'lunch' && placeCat(q) !== 'home' && !isWorkPlace(q) && !x.back);
   if (work && lunch) sub.push(`lunch at ${placeName(lunch.q.id)}`);
   if (motifs.includes('thrift')) sub.push(`${thriftKeys.size} second-hand shops${thriftTx.length ? ' · ' + fmtMoney(sum(thriftTx)) : ''}`);
