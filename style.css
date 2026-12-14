@@ -623,3 +623,7 @@ html.dark .dayhead.m-concert{--sky1:#1a0f2e;--sky2:#4a1f52;--tink:#fbf0ff}
 /* receipts counted on their own */
 button.mini { font-size: .78em; padding: .1em .5em; margin-left: .2em; }
 .rcpt .rgap { margin: .4em 0; padding: .4em .6em; border: 1px dashed var(--line); border-radius: 8px; display: flex; gap: .6em; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+/* money back: a minus in your spreadsheet */
+:root{--mc-back:#3b8f5a}
+.money .mtot .k-back{border-color:var(--mc-back)}.money .mtot .k-back b{color:var(--mc-back)}
+.mcard.c-back{border-left:3px solid var(--mc-back)}

@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 79, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 80, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -270,6 +270,9 @@ async function applyShopRules(only) {
   return n;
 }
 // Money helpers: amounts are stored as text like "2 897.00 SEK"
+const isNeg = it => /-\s*\d/.test(it?.meta?.Amount || '');
+const isBack = it => it?.kind === 'transaction' && isNeg(it) && !it.costFix;      // a refund, or money paid back to you
+const sAmt = it => isBack(it) ? -amountOf(it) : amountOf(it);
 const amountOf = it => { const n = parseFloat(String(it?.meta?.Amount || '').replace(/[^\d.,-]/g, '').replace(',', '.')); return isFinite(n) ? Math.abs(n) : 0; };
 const fmtMoney = n => Math.round(n).toLocaleString(LANG) + ' kr';
 // Bills and subscriptions: the same payee in many months, about once a month, at a steady amount.
@@ -310,7 +313,7 @@ function findRecurring() {
   for (const it of S.items.values()) if (it.kind === 'transaction' && !S.dupOf?.has(it.id)) {
     const k = moneyKind(it); S.money.set(it.id, k);
     // car costs at a place (fuel at the station, parking at a visit) stay in the timeline; those paid in an app don't
-    if (k === 'car' ? placelessTx(it) || (S.recurring.has(it.id) && !it.pid) : k !== 'place') S.offDay.add(it.id);
+    if (k === 'car' ? placelessTx(it) || (S.recurring.has(it.id) && !it.pid) : k !== 'place' && k !== 'back') S.offDay.add(it.id);
   }
 }
 // Paying the American Express bill: the purchases on the card are already counted one by one
@@ -338,6 +341,7 @@ const CAR_SUBS = [['Parking', /parkering|park\b|park(?=[^a-z])|easy ?park|betala
 const carSub = it => { const c = (it.meta?.Category || '').replace(/^bil\s*\/?\s*/i, ''); return (c && CAR_SUBS.find(([, re]) => re.test(c)) || CAR_SUBS.find(([, re]) => re.test(it.title)) || ['Other'])[0]; };
 const CASH_TX = it => /kontantuttag|automatuttag/i.test(catText(it)) || /^(automatuttag|bankomat|uttag)\b/i.test(it.title || '');
 function moneyKind(it) {
+  if (isBack(it)) return 'back';
   if (CARD_BILL(it) || CASH_TX(it)) return 'transfer';
   if (isCarTx(it)) return 'car';
   if (S.recurring.has(it.id)) return NOT_FIXED(it) && !it.pid ? 'noplace' : 'bill';
@@ -350,7 +354,7 @@ function findDuplicates() {
   const by = new Map();
   for (const it of S.items.values()) {
     if (it.kind !== 'transaction' || it.notDup) continue;
-    const k = it.day + '|' + amountOf(it).toFixed(2); if (!amountOf(it)) continue;
+    const k = it.day + '|' + (isNeg(it) ? '-' : '') + amountOf(it).toFixed(2); if (!amountOf(it)) continue;
     if (!by.has(k)) by.set(k, []); by.get(k).push(it);
   }
   const score = it => (it.pid ? 4 : 0) + (it.trip ? 4 : 0) + (it.tags?.length ? 2 : 0) + (it.bill != null ? 1 : 0);
@@ -512,7 +516,7 @@ function nearWork(pid) {   // your most-visited work place within 600 m
 // a midday grocery visit is only lunch when what you paid there that day was under 150 kr
 const GROCERY_LUNCH_MAX = 150;
 function groceryLunch(pid, v) {
-  const tot = (S.byDay.get(dayOf(v.s)) || []).filter(i => i.kind === 'transaction' && i.pid && rootOf(i.pid) === pid).reduce((t, i) => t + amountOf(i), 0);
+  const tot = (S.byDay.get(dayOf(v.s)) || []).filter(i => i.kind === 'transaction' && i.pid && rootOf(i.pid) === pid).reduce((t, i) => t + sAmt(i), 0);
   return tot > 0 && tot < GROCERY_LUNCH_MAX;
 }
 function resolveVisit(v) {
@@ -1549,7 +1553,7 @@ document.addEventListener('click', e => { const b = e.target.closest?.('[data-ta
 document.addEventListener('change', e => { const s = e.target.closest?.('select[data-tagset]'); if (s && s.value) setTxTag(s.dataset.tagset, s.value);
   const w = e.target.closest?.('select[data-forwho]'); if (w) setForWho(w.dataset.forwho, w.value);
  });
-function moneySection(ym, {other, bills, noplace, transfers, cars = [], tx}) {
+function moneySection(ym, {other, bills, noplace, transfers, cars = [], back = [], tx}) {
   if (!tx.length) return '';
   const sum = a => a.reduce((t, i) => t + amountOf(i), 0);
   const rows = (map, col, total) => { const mx = Math.max(0, ...map.values());
@@ -1574,6 +1578,7 @@ function moneySection(ym, {other, bills, noplace, transfers, cars = [], tx}) {
       ${cars.length ? `<div class="k-car"><b>${fmtMoney(sum(cars))}</b><span>car · ${cars.length}</span></div>` : ''}
       <div class="k-bill"><b>${fmtMoney(sum(bills))}</b><span>bills · ${bills.length}</span></div>
       <div class="k-np"><b>${fmtMoney(sum(noplace))}</b><span>paid without a place · ${noplace.length}</span></div>
+      ${back.length ? `<div class="k-back"><b>−${fmtMoney(sum(back))}</b><span>money back · ${back.length} · net ${fmtMoney(sum(other) + sum(cars) + sum(bills) + sum(noplace) - sum(back))}</span></div>` : ''}
       ${transfers.length ? `<div class="k-tr"><b>${fmtMoney(sum(transfers))}</b><span>not counted · card bill and cash</span></div>` : ''}
     </div>
     <div class="mgrid">
@@ -1584,6 +1589,8 @@ function moneySection(ym, {other, bills, noplace, transfers, cars = [], tx}) {
     ${bills.length ? card('c-bill', 'Bills and subscriptions', 'fixed costs, once a month', sum(bills), `<table class="mtable">${rows(billBy, 'var(--mc-bill)')}</table>${list(bills)}`, `Payments that come back every month. <button data-bills>Manage bills…</button>`) : ''}
     ${noplace.length ? card('c-np', 'Paid without a place', 'kept out of the timeline', sum(noplace), `<table class="mtable">${rows(npBy, 'var(--mc-np)')}</table>${list(noplace)}`,
       `${[...npWho].sort((a, b) => (npBy.get(b[0]) || 0) - (npBy.get(a[0]) || 0)).slice(0, 2).map(([, w]) => [...w].slice(0, 3).join(', ')).join(' · ')}. Not bills, just not tied to a place. On the day page they shrink to one line.`) : ''}
+    ${back.length ? card('c-back', 'Money back', 'refunds and money paid back to you', sum(back), `<table class="mtable small">${[...back].sort((a, b) => amountOf(b) - amountOf(a)).map(i => `<tr><td>${esc(i.title)}</td><td><a href="#/day/${i.day}">${+i.day.slice(8)}</a></td><td>−${fmtMoney(amountOf(i))}</td></tr>`).join('')}</table>`,
+      `A minus in your spreadsheet: subtracted from what you spent, so the month's net is ${fmtMoney(sum(other) + sum(cars) + sum(bills) + sum(noplace) - sum(back))}. If a minus was a slip, open the purchase and mark it a cost.`) : ''}
     ${transfers.length ? card('c-tr', 'Not counted', 'card bill and cash withdrawals', sum(transfers), `<table class="mtable small">${transfers.map(i => `<tr><td>${esc(i.title)}</td><td><a href="#/day/${i.day}">${+i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}</table>`,
       `Cash is counted when you take it out of the account, not as spending. What you paid with the card is already counted purchase by purchase, so the bill isn't counted again. Your bank files list ${fmtMoney(sum(amexPrev))} of American Express purchases in ${new Date(prev + '-15T12:00').toLocaleDateString(LANG, {month: 'long'})}${sum(amexPrev) < sum(transfers) * 0.5 ? ': less than the bill, so some card purchases may be missing from your bank files' : ''}.`) : ''}
     ${untagged.length ? card('c-tag', 'Needs a category', `${untagged.length} purchase${untagged.length > 1 ? 's' : ''}`, 0, `<table class="mtable small tagfix">${untagged.sort((a, b) => a.day < b.day ? -1 : 1).map(i => { const g = suggestTag(i);
@@ -1603,7 +1610,7 @@ async function renderMonth(ym) {
   const byDate = new Map(recs.map(r => [r.date, r]));
   const items = dates.flatMap(d => S.byDay.get(d) || []);
   const tx = items.filter(i => i.kind === 'transaction'), kindOf = i => S.money?.get(i.id) || 'place', bills = tx.filter(i => kindOf(i) === 'bill'), other = tx.filter(i => kindOf(i) === 'place'),
-    noplace = tx.filter(i => kindOf(i) === 'noplace'), transfers = tx.filter(i => kindOf(i) === 'transfer'), cars = tx.filter(i => kindOf(i) === 'car');
+    noplace = tx.filter(i => kindOf(i) === 'noplace'), transfers = tx.filter(i => kindOf(i) === 'transfer'), cars = tx.filter(i => kindOf(i) === 'car'), back = tx.filter(i => kindOf(i) === 'back');
   const openTx = other.filter(i => txMapState(i, null) === 'open');
 
   // home: the place you spend most nights at
@@ -1670,7 +1677,7 @@ async function renderMonth(ym) {
   const wx = dates.map(d => S.wxDays?.[d]?.d).filter(Boolean);
   const spend = other.reduce((t, i) => t + amountOf(i), 0), billSum = bills.reduce((t, i) => t + amountOf(i), 0), npSum = noplace.reduce((t, i) => t + amountOf(i), 0) + cars.reduce((t, i) => t + amountOf(i), 0);
   // money: four groups, each its own colour and its own breakdown
-  const moneyHtml = moneySection(ym, {other, bills, noplace, transfers, cars, tx});
+  const moneyHtml = moneySection(ym, {other, bills, noplace, transfers, cars, back, tx});
   const lunchSum = lunches.reduce((t, l) => t + l.amount, 0);
   const lunchBy = new Map(); for (const l of lunches) { const k = l.pid || l.name; const o = lunchBy.get(k) || {name: l.name, pid: l.pid, n: 0, sum: 0}; o.n++; o.sum += l.amount; lunchBy.set(k, o); }
   const tagSum = new Map(); for (const i of other) { const t = (i.tags || [])[0] || 'Other'; tagSum.set(t, (tagSum.get(t) || 0) + amountOf(i)); }
@@ -2216,7 +2223,7 @@ function renderDayVisuals(date, rec, vis, hidden, items) {
   const span = (a, b) => Math.max(0, minOfDay(b, date) - minOfDay(a, date));
   const moving = acts.reduce((t, a) => t + span(a.s, a.e), 0);
   const out = vis.filter(v => placeCat(S.places.get(v.pid)) !== 'home').reduce((t, v) => t + span(v.s, v.e), 0);
-  const tx = items.filter(i => i.kind === 'transaction'), spent = tx.reduce((t, i) => t + amountOf(i), 0);
+  const tx = items.filter(i => i.kind === 'transaction'), spent = tx.filter(i => S.money?.get(i.id) !== 'transfer' && !S.dupOf?.has(i.id)).reduce((t, i) => t + sAmt(i), 0);
   const photos = items.filter(i => i.kind === 'photo').length + (S.ppSum?.[date]?.n || 0);
   const pr = S.dayTheme?.prime || ['km', 'spent'], tile = (v, l, src, k) => `<div title="${esc(src)}"${pr.includes(k) ? ' class="prime"' : ''}><b>${v}</b><span>${l}</span></div>`;
   $('#dKpi').innerHTML = (s || tx.length || photos) ? [
@@ -2224,7 +2231,7 @@ function renderDayVisuals(date, rec, vis, hidden, items) {
     tile(new Set(vis.map(v => v.pid)).size, 'places', 'Distinct places in the day’s timeline below, including visits worked out from purchases', 'places'),
     tile(moving ? fmtDur(moving) : '–', 'moving', 'Time in trips (walking, driving, transit…) between 00:00 and 24:00', 'moving'),
     tile(out ? fmtDur(out) : '–', 'away from home', 'Time at places other than home between 00:00 and 24:00', 'away'),
-    tile(tx.length ? fmtMoney(spent) : '–', `spent · ${tx.length} purchase${tx.length === 1 ? '' : 's'}`, 'Purchases from your bank files on this day; monthly bills and double-imported purchases are not counted', 'spent'),
+    tile(tx.length ? fmtMoney(Math.abs(spent)) : '–', `${spent < 0 ? 'back' : 'spent'} · ${tx.length} purchase${tx.length === 1 ? '' : 's'}`, 'Purchases from your spreadsheet, bank files and receipts on this day, less refunds and money paid back to you (a minus in your spreadsheet); card bills, cash withdrawals and double-imported purchases are not counted', 'spent'),
     ...(photos ? [tile(photos, 'photos', 'Photos added to Lifelog plus photo locations from your library', 'photos')] : []),
     ...(s ? [`<div id="dQual" class="qtile" title="How well the day's sources agree. Click for details"><b>…</b><span>data quality</span></div>`] : []),
   ].join('') : '';
@@ -2379,7 +2386,9 @@ async function openItem(id) {
     : twins.length ? `<div class="linkbox">⧉ <span class="mute"><small>Imported twice? The same day, at about the same amount:</small></span><div class="btns">${twins.map(o => `<button data-twin="${esc(o.id)}">Same as “${esc(o.title)}” · ${esc(o.meta?.Amount || '')}</button>`).join('')}</div></div>` : '';
   const bk = it.kind === 'transaction' ? shopKey(it.title) : '', isBill = S.recurring?.has(it.id), bfx = S.billFix?.[bk];
   const mk = S.money?.get(it.id);
-  const billHtml = !bk ? '' : mk === 'transfer' ? `<div class="linkbox">💳 <b>Not counted</b> <span class="mute"><small>· paying the card bill: what you bought with the card is already counted purchase by purchase</small></span></div>`
+  const backHtml = it.kind === 'transaction' && isNeg(it) ? `<div class="linkbox">↩︎ <b>${isBack(it) ? 'Money back' : 'Counted as a cost'}</b> <span class="mute"><small>· ${isBack(it) ? 'a minus in your spreadsheet: a refund or money paid back to you, subtracted on the month page' : 'you marked it a cost: the minus was a slip'}</small></span>
+    <div class="btns"><button data-costfix="${esc(it.id)}">${isBack(it) ? 'It was a cost: the minus is a slip' : 'It was money back'}</button></div></div>` : '';
+  const billHtml = !bk || mk === 'back' ? backHtml : mk === 'transfer' ? `<div class="linkbox">💳 <b>Not counted</b> <span class="mute"><small>· paying the card bill: what you bought with the card is already counted purchase by purchase</small></span></div>`
     : mk === 'car' ? `<div class="linkbox">🚗 <b>Car cost</b> <span class="mute"><small>· ${esc(carSub(it).toLowerCase())} · counted under Car on the month page${S.offDay.has(it.id) ? ', one line on the day' : ''}${isBill ? ' · comes back every month, but parking and car costs are never bills' : ''}</small></span></div>`
     : mk === 'noplace' ? `<div class="linkbox">🌐 <b>Paid without a place</b> <span class="mute"><small>· kept out of the day's timeline (one line on the day), counted on the month page${isBill ? ' · comes back every month, but it is shopping or parking, not a fixed cost' : ''}</small></span></div>` : isBill
     ? `<div class="linkbox">🧾 <b>Counted as a bill</b> <span class="mute"><small>${it.bill === true ? '(you marked this purchase)' : bfx === true ? '(you marked this payee)' : '(found automatically: it comes back every month)'} · shown on the month page, not on the day</small></span>
@@ -3352,12 +3361,23 @@ function matchReceipts() {
   S.rcptByTx = new Map(); const taken = new Set();
   const all = [...S.rcpt.values()].sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1));
   for (const r of all) { const it = r.tx && S.items.get(r.tx);
-    if (it && !ownTx(it) && !taken.has(it.id) && rcptAmt(r, it)) { taken.add(it.id); S.rcptByTx.set(it.id, r); } else r.tx = null; }
+    if (it && !ownTx(it) && !taken.has(it.id) && rcptAmt(r, it)) { taken.add(it.id); S.rcptByTx.set(it.id, r); } else r.tx = null; delete r.round; }
   for (const r of all) if (!r.tx) {
     let hit = null;
     for (let k = 0; k <= 4 && !hit; k++) hit = (S.byDay.get(addDays(r.date, k)) || []).find(it => it.kind === 'transaction' && !ownTx(it) && !taken.has(it.id) && !S.rcptByTx.has(it.id) && chainOf(r).tx.test(it.title || '') && rcptAmt(r, it));
-    if (hit) { r.tx = hit.id; taken.add(hit.id); S.rcptByTx.set(hit.id, r); }
+    if (hit) { r.tx = hit.id; taken.add(hit.id); S.rcptByTx.set(hit.id, r); delete r.round; }
   }
+  // typed by hand and rounded to whole kronor (369 for 368,70): the same purchase, within a krona
+  for (const r of all) if (!r.tx) {
+    const a = Math.abs(r.paid ?? r.total); let hit = null;
+    for (let k = 0; k <= 4 && !hit; k++) hit = (S.byDay.get(addDays(r.date, k)) || []).find(it => it.kind === 'transaction' && !ownTx(it) && !taken.has(it.id) && !S.rcptByTx.has(it.id) && chainOf(r).tx.test(it.title || '')
+      && isNeg(it) === r.total < 0 && Math.abs(amountOf(it) - Math.round(amountOf(it))) < 0.005 && Math.abs(amountOf(it) - a) <= 1 && Math.abs(amountOf(it) - a) >= 0.02);
+    if (hit) { r.tx = hit.id; r.round = 1; taken.add(hit.id); S.rcptByTx.set(hit.id, r); }
+  }
+  // one receipt, two identical entries (same day, store and amount): the second may be a copy-paste slip
+  for (const r of all) { delete r.twin; const it = r.tx && !r.tx.startsWith(RX) && S.items.get(r.tx); if (!it || S.dupOf?.has(it.id)) continue;
+    const tw = (S.byDay.get(it.day) || []).find(o => o !== it && o.kind === 'transaction' && !ownTx(o) && !taken.has(o.id) && !S.dupOf?.has(o.id) && !o.notDup && o.title === it.title && o.meta?.Amount === it.meta?.Amount);
+    if (tw) r.twin = tw.id; }
 }
 // ---- receipts with no bank purchase: the receipt is proof of the purchase, so it counts as one, made from the
 // receipt, until a bank file brings it (then the bank's takes over). Not when the money is already counted
@@ -3497,6 +3517,10 @@ document.addEventListener('click', e => {
   b.replaceWith(sel); sel.focus();
 });
 document.addEventListener('click', async e => {
+  const c = e.target.closest?.('button[data-costfix]'); if (c) { e.preventDefault(); const it = S.items.get(c.dataset.costfix); if (!it) return;
+    if (it.costFix) delete it.costFix; else it.costFix = true; await dbPut('items', it); indexItems(); closeModal(); toast(it.costFix ? `${it.title}: counted as a cost` : `${it.title}: money back`); route(); return; }
+  const d = e.target.closest?.('button[data-rdup]'); if (d) { e.preventDefault(); const hide = S.items.get(d.dataset.rdup), keep = S.items.get(d.dataset.keep); if (!hide || !keep) return;
+    hide.dupOfId = keep.id; delete hide.notDup; await dbPut('items', hide); indexItems(); closeModal(); toast('Counted once: the copy is hidden from the day and the month'); route(); return; }
   const b = e.target.closest?.('button[data-rskip], button[data-rcount]'); if (!b) return;
   e.preventDefault(); const r = S.rcpt.get(b.dataset.rskip || b.dataset.rcount); if (!r) return;
   if (b.dataset.rskip) r.skip = 1; else delete r.skip;
@@ -3513,6 +3537,8 @@ const kr2 = n => n.toLocaleString(LANG, {minimumFractionDigits: 2, maximumFracti
 function receiptHtml(r) {
   const food = isFood(r), gs = food ? rcptGroups(r.lines) : [], items = rcptN(r);
   return `<div class="linkbox rcpt"><b>🧾 ${r.total < 0 ? 'Return' : 'Receipt'} · ${esc(r.store)} · ${r.time}</b> <span class="mute"><small>${items} item${items === 1 ? '' : 's'} · ${kr2(r.total)} kr${r.card ? ' · ' + esc(r.card) : ''}${r.disc ? ` · saved ${kr2(r.disc)} kr on offers` : ''}${r.bonus ? ` · ${kr2(r.bonus)} kr paid with ICA bonus, so the card paid ${kr2(r.paid ?? r.total - r.bonus)} kr` : ''}</small></span>
+    ${r.round ? `<p class="rgap"><small>Matched to ${esc(S.items.get(r.tx)?.meta?.Amount || '')} in your spreadsheet: rounded to whole kronor, the receipt says ${kr2(Math.abs(r.paid ?? r.total))} kr.</small></p>` : ''}
+    ${r.twin && S.items.get(r.twin) ? `<p class="rgap"><small>Your spreadsheet has this purchase twice (same day, store and amount), but there is one receipt: the second may be a copy-paste slip.</small> <button data-rdup="${esc(r.twin)}" data-keep="${esc(r.tx)}">Count it once</button></p>` : ''}
     ${r.tx?.startsWith(RX) ? `<p class="rgap"><small>Counted from your receipt: no bank purchase${r.card ? ` (${esc(r.card)})` : ''} matches it within four days, and none of about the same amount is within ten. If a bank file brings it later, the bank's purchase takes over.</small> <button data-rskip="${esc(r.id)}">Don't count this</button></p>` : ''}
     <div class="pgchips">${gs.map(([g, s]) => `<span class="chip">${pgI(g)} ${esc(pgL(g))} ${fmtMoney(s)}</span>`).join('')}</div>
     <table class="rlines">${r.lines.map(l => { const g = food && prodGroup(l);
@@ -3610,6 +3636,17 @@ function renderGroceries(arg) {
 }
 
 // where purchases come from, year by year: the bank file, receipts that fill its gaps, receipts not counted
+function minusHtml() {
+  const L = [...S.items.values()].filter(it => it.kind === 'transaction' && !ownTx(it) && isNeg(it)).sort((a, b) => amountOf(b) - amountOf(a));
+  if (!L.length) return '';
+  const back = L.filter(isBack), fixed = L.filter(it => it.costFix);
+  const row = it => `<tr><td><a href="#/day/${it.day}">${esc(fmtDay(it.day, {day: 'numeric', month: 'short', year: 'numeric'}))}</a></td><td>${esc(it.title)}</td><td class="r">−${fmtMoney(amountOf(it))}</td><td class="r"><button class="mini" data-costfix="${esc(it.id)}">${it.costFix ? 'Money back' : 'A cost'}</button></td></tr>`;
+  return `<div class="card"><h3>Minus amounts in your spreadsheet</h3>
+    <p>${back.length} entr${back.length === 1 ? 'y' : 'ies'}, ${fmtMoney(back.reduce((t, i) => t + amountOf(i), 0))}, counted as money back: refunds and money paid back to you, subtracted from what you spent.${fixed.length ? ` ${fixed.length} you marked as costs.` : ''}</p>
+    <p class="mute"><small>If a minus was a slip when you typed or pasted the amount, mark it a cost.</small></p>
+    <table class="gtab">${L.slice(0, 6).map(row).join('')}</table>
+    ${L.length > 6 ? `<details><summary class="mute"><small>Show all ${L.length}</small></summary><table class="gtab">${L.slice(6).map(row).join('')}</table></details>` : ''}</div>`;
+}
 function sourcesHtml() {
   if (!S.rcpt?.size) return '';
   const Y = new Map(), y = d => { const k = d.slice(0, 4); if (!Y.has(k)) Y.set(k, {bank: 0, own: 0, ownKr: 0, not: 0}); return Y.get(k); };
@@ -4361,6 +4398,7 @@ async function renderData() {
       <button class="primary" id="addBtn">Choose files…</button></div>
 
     ${sourcesHtml()}
+    ${minusHtml()}
     <div class="card"><h3>Digital receipts</h3>
       <p>Add receipt copies from Kivra or the ICA app (the “Kvittokopia” PDFs), from any store. Each receipt is matched to its bank purchase, which gets the exact time and, where it fits, the visit to the store. Grocery receipts also show what you buy, your prices over time and your shopping habits. Receipts are never counted as costs of their own.</p>
       <p class="mute"><small>Read on this device. You can also put them in the Dropbox Inbox; with sync on, your other devices get them, encrypted like the rest. ${S.rcpt.size ? (() => { const all = [...S.rcpt.values()], f = all.filter(isFood).length, o = all.length - f; return `Now: ${f ? `${f} grocery receipt${f === 1 ? '' : 's'}` : ''}${f && o ? ', ' : ''}${o ? `${o} from other stores` : ''}; ${all.filter(r => r.tx && !r.tx.startsWith(RX)).length} matched to a bank purchase, ${all.filter(r => r.tx?.startsWith(RX)).length} counted from the receipt alone. <a href="#/groceries">Open Groceries →</a>`; })() : ''}</small></p>
