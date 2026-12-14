@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 71, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 72, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -2578,6 +2578,8 @@ function openGeoPicker({title, key, n, it, near = []}) {
 }
 // a shop's spot saved: for this one purchase, or for every purchase from the shop
 async function saveShopGeo({title, key, it, pick, one}) {
+  // placing it on the map is a new answer: an earlier "not linked" (a removed stop, "not here") no longer holds
+  if (it && !it.pid && it.link === 'none') { delete it.link; delete it.linkWhy; await dbPut('items', it); }
   let ns = nearestPlace(pick, 60);
   // no place there yet: the shop becomes one, so visits found in the GPS track have somewhere to be
   if (!ns) {
@@ -3906,6 +3908,11 @@ async function boot() {
   setTimeout(() => updateWeatherQuietly(), 6000);
   // shops placed before visits from the GPS track were saved: save them once
   // Systembolaget is alcohol: its places and its purchases (new bank rows copy the tag from these)
+  // purchases you placed yourself but that kept an older "not linked" mark: let them find their stop
+  setTimeout(async () => { if ((await dbGet('meta', 'placedNoneV')) >= 72) return; const days = new Set();
+    for (const it of S.items.values()) if (it.kind === 'transaction' && it.llSrc === 'manual' && it.ll && !it.pid && it.link === 'none') { delete it.link; delete it.linkWhy; await dbPut('items', it); days.add(it.day); }
+    for (const d of days) { const rec = await dbGet('days', d); if (rec) await persistGpsVisits(d, rec); }
+    await dbPut('meta', 72, 'placedNoneV'); if (days.size) { indexItems(); route(); } }, 9000);
   setTimeout(async () => { if ((await dbGet('meta', 'alcCatV')) >= 68) return; let n = 0;
     for (const p of S.places.values()) if (/systembolag/i.test([p.name, p.g?.name].join(' ')) && (!p.cat || p.cat === 'grocery' || p.cat === 'shop')) { if (p.cat) { p.cat = 'alcohol'; await dbPut('places', p); } n++; }
     for (const it of S.items.values()) if (it.kind === 'transaction' && /systembolag/i.test(it.title) && !(it.tags || []).includes('Alkohol')) { it.tags = [...(it.tags || []).filter(t => t !== 'Livsmedel'), 'Alkohol']; it.updated = Date.now(); await dbPut('items', it); n++; }
