@@ -28,7 +28,7 @@ const PICON = t => /HOME/.test(t)?'🏠':/WORK/.test(t)?'💼':'📍';
 const CATS = {
   restaurant:{i:'🍽',l:'Restaurant'}, cafe:{i:'☕',l:'Café'}, bar:{i:'🍺',l:'Bar / pub'}, museum:{i:'🏛',l:'Museum'},
   gallery:{i:'🖼',l:'Gallery / art'}, records:{i:'💿',l:'Record store'}, books:{i:'📚',l:'Bookshop'}, shop:{i:'🛍',l:'Shop'},
-  grocery:{i:'🛒',l:'Grocery'}, music:{i:'🎵',l:'Concert / venue'}, cinema:{i:'🎬',l:'Cinema'}, theatre:{i:'🎭',l:'Theatre'},
+  grocery:{i:'🛒',l:'Grocery'}, alcohol:{i:'🍷',l:'Alcohol / Systembolaget'}, music:{i:'🎵',l:'Concert / venue'}, cinema:{i:'🎬',l:'Cinema'}, theatre:{i:'🎭',l:'Theatre'},
   park:{i:'🌳',l:'Park / nature'}, beach:{i:'🏖',l:'Beach'}, sport:{i:'🏋',l:'Sport / gym'}, hotel:{i:'🏨',l:'Hotel'},
   airport:{i:'🛫',l:'Airport'}, station:{i:'🚉',l:'Station'},
   secondhand:{i:'🔄',l:'Second hand / antiques'}, fuel:{i:'⛽',l:'Gas station'}, car:{i:'🔧',l:'Car service / wash'}, parking:{i:'🅿️',l:'Parking'},
@@ -42,7 +42,7 @@ const CATS = {
 const cat = c => c ? (CATS[c] || {i:'🏷', l:c}) : null;
 // visit groups for the day timeline: each has its own hue, and a badge shape
 const VGROUPS = {
-  home: ['home'], work: ['work'], food: ['restaurant', 'cafe', 'bar', 'fastfood'], grocery: ['grocery'],
+  home: ['home'], work: ['work'], food: ['restaurant', 'cafe', 'bar', 'fastfood'], grocery: ['grocery', 'alcohol'],
   shop: ['shop', 'records', 'books', 'secondhand', 'electronics', 'clothes', 'furniture', 'games', 'diy'],
   culture: ['museum', 'gallery', 'music', 'cinema', 'theatre', 'sights', 'library'], nature: ['park', 'beach', 'sport'],
   travel: ['hotel', 'airport', 'station', 'fuel', 'car', 'parking'], people: ['friends', 'family'],
@@ -58,7 +58,7 @@ const vgroup = pid => { const p = S.places.get(pid); return p ? (isWorkPlace(p) 
 // Map OpenStreetMap categories (from place lookup) to ours
 function osmCat(c, t) {
   const k = c + '/' + t;
-  const M = [[/amenity\/fast_food/,'fastfood'],[/shop\/(second_hand|charity|antiques)/,'secondhand'],[/amenity\/fuel/,'fuel'],
+  const M = [[/shop\/(alcohol|wine|beverages)/,'alcohol'],[/amenity\/fast_food/,'fastfood'],[/shop\/(second_hand|charity|antiques)/,'secondhand'],[/amenity\/fuel/,'fuel'],
     [/shop\/(car_repair|tyres|car_parts)|amenity\/car_wash/,'car'],[/amenity\/(parking|parking_entrance)/,'parking'],
     [/shop\/(hairdresser|beauty|cosmetics|perfumery)/,'beauty'],[/amenity\/pharmacy|shop\/chemist/,'pharmacy'],[/amenity\/dentist/,'dentist'],
     [/amenity\/library/,'library'],[/amenity\/(bank|atm|bureau_de_change)/,'bank'],[/shop\/(doityourself|hardware|trade|paint)/,'diy'],
@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 67, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 68, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -408,6 +408,7 @@ function placeName(pid) {
 }
 // Category guessed from a place's name (chains and common words, Swedish and English)
 const NAME_CATS = [
+  ['alcohol', /systembolag|vinmonopol|\balko\b|liquor|wine (shop|store)|vinbutik|bottle shop|spirits/i],
   ['secondhand', /myrorna|stadsmission|erikshj[aä]lpen|r[oö]da korset|second ?hand|kupan|l[aä]karmissionen|emmaus|bj[oö]rk[aå]|loppis|antik|vintage|skopan|fyndet|[aå]tervinningen|thrift|goodwill/i],
   ['fuel', /circle ?k|okq8|preem|\bst1\b|\bingo\b|\bshell\b|\bcng\b|bensin|tankstation|gas station|\bq8\b|statoil|uno-?x|\besso\b/i],
   ['car', /biltv[aä]tt|bilverkstad|mekonomen|bilia|besiktning|bilprovning|carglass|d[aä]ckia|vianor|car wash|torvalla bil/i],
@@ -3876,6 +3877,11 @@ async function boot() {
   setTimeout(() => findPhantoms().catch(console.error), 2500);
   setTimeout(() => updateWeatherQuietly(), 6000);
   // shops placed before visits from the GPS track were saved: save them once
+  // Systembolaget is alcohol: its places and its purchases (new bank rows copy the tag from these)
+  setTimeout(async () => { if ((await dbGet('meta', 'alcCatV')) >= 68) return; let n = 0;
+    for (const p of S.places.values()) if (/systembolag/i.test([p.name, p.g?.name].join(' ')) && (!p.cat || p.cat === 'grocery' || p.cat === 'shop')) { if (p.cat) { p.cat = 'alcohol'; await dbPut('places', p); } n++; }
+    for (const it of S.items.values()) if (it.kind === 'transaction' && /systembolag/i.test(it.title) && !(it.tags || []).includes('Alkohol')) { it.tags = [...(it.tags || []).filter(t => t !== 'Livsmedel'), 'Alkohol']; it.updated = Date.now(); await dbPut('items', it); n++; }
+    await dbPut('meta', 68, 'alcCatV'); if (n) { indexItems(); route(); } }, 8000);
   setTimeout(async () => { if ((await dbGet('meta', 'txFitV')) >= 64) return; const n = await unlinkMisfits(); await dbPut('meta', 64, 'txFitV'); if (n) { toast(`${n} purchase${n > 1 ? 's' : ''} no longer tied to a pass-by or a visit outside lunch time`, 6000); route(); } }, 7000);
   setTimeout(async () => { if ((await dbGet('meta', 'lunchCutV')) >= 65) return; const n = await cutAllLongLunches(); await dbPut('meta', 65, 'lunchCutV'); if (n) { toast(`${n} lunch${n > 1 ? 'es' : ''} that Google made last all afternoon cut back to their usual length`, 6000); route(); } }, 6000);
   setTimeout(async () => { if (!Object.keys(S.shopGeo).length || (await dbGet('meta', 'gpsVisitsV')) >= 46) return;
