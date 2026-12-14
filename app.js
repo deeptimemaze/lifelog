@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 66, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 67, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -220,10 +220,26 @@ function visitFor(it, vis) {
 const RIDE_TX = /\btaxi\b|\buber\b|\bbolt\b|cabonline|\blyft\b|free ?now|topcab|taxikurir/i;
 const CARLIKE = new Set(['IN_PASSENGER_VEHICLE', 'IN_TAXI', 'IN_VEHICLE', 'DRIVING']);
 const isRideTx = it => it.kind === 'transaction' && (RIDE_TX.test(it.title || '') || (it.tags || []).some(t => /^taxi/i.test(t)));
+// bus, metro, train and ferry tickets go with the day's public transport
+const TRANSIT_TX = /lokaltrafik|^sl\b|västtrafik|skånetrafiken|östgötatrafiken|upplands ?lokal|^ul\b|nyct|metrorail|metro transit|\bmta\b|\bsj\b|^sj |\bmtr\b|flixbus|vy buss|arlanda ?express|öresundståg|mälartåg|tunnelbana|waxholmsbolaget|ruter|hsl\b|\bdsb\b|deutsche bahn|\bdb\b vertrieb|trainline|\bsbb\b|ratp|tfl\b|oyster|suica|pasmo/i;
+const TRANSIT_MODES = new Set(['IN_BUS', 'IN_SUBWAY', 'IN_TRAIN', 'IN_TRAM', 'IN_FERRY', 'BOATING']);
+const isTransitTx = it => it.kind === 'transaction' && (TRANSIT_TX.test(it.title || '') || /kollektivtrafik/i.test((it.tags || []).join(' ') + ' ' + (it.meta?.Category || '')));
 function tripFor(it, acts) {
   if (it.trip === 'none' || it.link === 'none' || it.kind === 'diary') return null;
   if (it.trip) { const a = acts.find(a => actKey(a) === it.trip); return a ? {a, how: 'you'} : null; }
-  if (it.pid || !isRideTx(it)) return null;
+  if (it.pid) return null;
+  if (isTransitTx(it) && !isRideTx(it)) {
+    const rides = acts.filter(a => TRANSIT_MODES.has(effMode(a)) && dayOf(a.e) >= it.day && dayOf(a.s) <= it.day).sort((a, b) => a.s < b.s ? -1 : 1);
+    if (!rides.length) return null;
+    if (it.allDay) {   // a ticket is bought before a ride and covers the next ones; several tickets go to the rides in turn
+      const mine = (S.byDay.get(it.day) || []).filter(o => o.allDay && !o.pid && o.trip !== 'none' && isTransitTx(o) && !isRideTx(o)).sort((a, b) => String(a.id) < String(b.id) ? -1 : 1);
+      return {a: rides[Math.min(rides.length - 1, Math.max(0, mine.indexOf(it)))], how: 'auto'};
+    }
+    // bought up to an hour before a ride, or during it
+    const best = rides.map(a => ({a, d: it.t <= a.s ? minsBetween(it.t, a.s) : it.t <= a.e ? 0 : 1e9})).filter(x => x.d <= 60).sort((x, y) => x.d - y.d)[0];
+    return best ? {a: best.a, how: 'auto'} : null;
+  }
+  if (!isRideTx(it)) return null;
   const cars = acts.filter(a => CARLIKE.has(effMode(a)) && dayOf(a.e) >= it.day && dayOf(a.s) <= it.day);
   if (!cars.length) return null;
   if (it.allDay) { const tx = cars.filter(a => effMode(a) === 'IN_TAXI'); return cars.length === 1 ? {a: cars[0], how: 'auto'} : tx.length === 1 ? {a: tx[0], how: 'auto'} : null; }
@@ -2123,7 +2139,7 @@ async function openItem(id) {
   const at = visitFor(it, visits);
   const acts = rec ? rec.a : [], ta = it.kind === 'transaction' ? tripFor(it, acts) : null;
   const tripHtml = it.kind !== 'transaction' || !acts.length ? '' : ta
-    ? `<div class="linkbox">🚕 Part of your trip <b>${esc(tripLabel(ta.a))}</b> <span class="mute"><small>${ta.how === 'auto' ? `(linked automatically: a taxi receipt ${it.allDay ? 'and the only car ride that day' : 'paid at the end of a car ride'})` : '(linked by you)'}</small></span>
+    ? `<div class="linkbox">${TRANSIT_MODES.has(effMode(ta.a)) ? '🎫' : '🚕'} Part of your trip <b>${esc(tripLabel(ta.a))}</b> <span class="mute"><small>${ta.how !== 'auto' ? '(linked by you)' : TRANSIT_MODES.has(effMode(ta.a)) ? `(linked automatically: a ticket ${it.allDay ? 'bought for the day\'s public transport' : 'bought just before this ride'})` : `(linked automatically: a taxi receipt ${it.allDay ? 'and the only car ride that day' : 'paid at the end of a car ride'})`}</small></span>
        <div class="btns"><button id="tUnlink">Not part of this trip</button>${isRideTx(it) && effMode(ta.a) !== 'IN_TAXI' ? '<button id="tTaxi">Mark the trip as taxi</button>' : ''}</div></div>`
     : at ? '' : `<div class="linkbox"><label for="tSel">Part of a trip this day?</label>
        <select id="tSel"><option value="">— choose a trip —</option>${acts.map(a => `<option value="${esc(actKey(a))}">${esc(tripLabel(a))}</option>`).join('')}</select>
