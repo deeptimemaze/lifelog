@@ -53,7 +53,7 @@ const VG_STYLE = {home: [220, 18, 'Home'], work: [205, 75, 'Work'], food: [32, 9
   culture: [265, 75, 'Culture'], nature: [145, 65, 'Nature & sport'], travel: [175, 70, 'Travel'], people: [8, 80, 'Friends & family'], service: [48, 35, 'Services & health'], other: [210, 6, 'Other / unknown']};
 // a visit shown under the shop you paid at: found in the GPS track it's that kind of shop, otherwise it's a lunch stop
 const shopCatOf = v => v.gps && v.shop ? nameCat(v.shop) || null : null;
-const vgOf = v => v.gps && v.shop ? (VGROUP_OF[shopCatOf(v)] || 'other') : v.lunchAtWork || v.shop ? 'food' : vgroup(v.pid);
+const vgOf = v => v.drive ? 'other' : v.gps && v.shop ? (VGROUP_OF[shopCatOf(v)] || 'other') : v.lunchAtWork || v.shop ? 'food' : vgroup(v.pid);
 const vgroup = pid => { const p = S.places.get(pid); return p ? (isWorkPlace(p) ? 'work' : VGROUP_OF[placeCat(p)] || 'other') : 'other'; };
 // Map OpenStreetMap categories (from place lookup) to ours
 function osmCat(c, t) {
@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 68, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 69, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1812,6 +1812,17 @@ async function renderDay(date) {
       .sort((a, b) => tm ? (a.s <= tm && tm <= a.e ? 0 : 1) - (b.s <= tm && tm <= b.e ? 0 : 1) : 0);
     if (near.length) { lunchTx.set(it, near[0]); continue; }
   }
+  // a few minutes at a restaurant or café before 07:00, when it is closed: a stop on the way, not a visit
+  // (a short stop between drives later in the day is often a takeaway pickup, so that stays)
+  const VEH = /VEHICLE|TAXI|MOTORCYCL/, drives = rec.a.filter(a => !hidden.has(a) && VEH.test(effMode(a)));
+  const paidAt = new Set([...lunchTx.values()]);
+  for (const v of vis) {
+    const q = S.places.get(v.pid), d = v.d ?? minsBetween(v.s, v.e), st = v.s.slice(11, 16);
+    if (v.inferred || v.gps || v.shop || v.lunchAtWork || paidAt.has(v) || d >= 10 || !FOOD.has(placeCat(q))) continue;
+    if (items.some(i => i.kind === 'transaction' && i.pid && rootOf(i.pid) === v.pid && visitFitsTx(i, v) && i.t >= v.s && i.t <= v.e)) continue;
+    const between = drives.some(a => a.e <= v.s && minsBetween(a.e, v.s) <= 5) && drives.some(a => a.s >= v.e && minsBetween(v.e, a.s) <= 5);
+    if (st < '07:00' && dayOf(v.s) === date) { v.drive = true; v.note = `${d} min ${between ? 'between two drives' : 'at ' + st}: a stop on the way, not a visit`; }
+  }
   S.dayVisits = vis;
   renderDayVisuals(date, rec, vis, hidden, items);
   const entries = [];
@@ -1866,9 +1877,9 @@ async function renderDay(date) {
       if (S.phantomIds?.has(v.pid)) notes.push('⚠️ Google\'s location for this place looks wrong');
       const pc = !v.lunchAtWork && photoCheck(v, date);
       if (pc?.far) notes.push(`📷 your ${pc.n > 1 ? pc.n + ' photos put' : 'photo puts'} you ${fmtKm(pc.off)} away`);
-      const title = v.gps && v.shop ? esc(v.shop) + ' <span class="mute">· ' + esc((CATS[shopCatOf(v)]?.l || 'paid here').toLowerCase()) + ' · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt && v.lunchAtWork ? esc(v.shop) + ' <span class="mute">· lunch break · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt ? esc(v.shop) + ' <span class="mute">· lunch · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shop ? esc(v.shop) + ' <span class="mute">· lunch, spot unknown, near ' + esc(placeName(v.pid)) + '</span>' : v.lunchAtWork ? 'Lunch break <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : esc(placeName(v.pid));
+      const title = v.drive ? 'Stop on the way <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : v.gps && v.shop ? esc(v.shop) + ' <span class="mute">· ' + esc((CATS[shopCatOf(v)]?.l || 'paid here').toLowerCase()) + ' · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt && v.lunchAtWork ? esc(v.shop) + ' <span class="mute">· lunch break · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt ? esc(v.shop) + ' <span class="mute">· lunch · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shop ? esc(v.shop) + ' <span class="mute">· lunch, spot unknown, near ' + esc(placeName(v.pid)) + '</span>' : v.lunchAtWork ? 'Lunch break <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : esc(placeName(v.pid));
       const vg = vgOf(v), vmin = v.d ?? minsBetween(v.s, v.e);
-      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.gps && v.shop ? (CATS[shopCatOf(v)]?.i || '💳') : v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
+      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.drive ? '🚦' : v.gps && v.shop ? (CATS[shopCatOf(v)]?.i || '💳') : v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) && !(v.shop && !v.shopAt) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
         ${v.items?.some(i => AUTO_ATTACH.has(i.kind)) ? `<div class="strip">${v.items.filter(i => AUTO_ATTACH.has(i.kind)).map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy" title="${hm(i.t)}">`).join('')}</div>` : ''}
         ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
