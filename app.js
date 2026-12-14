@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 70, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 71, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -2317,6 +2317,17 @@ function gpsStay(date, rec, ll, it, routes = []) {
     cands.push({first: P[i0][2], last: P[i1][2], prev: i0 > 0 ? P[i0 - 1][2] : P[i0][2] - 30, next: i1 < P.length - 1 ? P[i1 + 1][2] : P[i1][2] + 30,
       n: r.length, d: Math.min(...r.map(i => hav([P[i][0], P[i][1]], ll))), how: 'points'});
   }
+  // 1b. on foot: a shop a block or two from where you walked. GPS is rough in city streets, so allow
+  // 250 m, and the stop fits inside the walk
+  const walks = (rec.a || []).filter(a => /WALKING|RUNNING|ON_FOOT/.test(effMode(a))).map(a => ({s: dayOf(a.s) < date ? 0 : minOfDay(a.s, date), e: dayOf(a.e) > date ? 1440 : minOfDay(a.e, date)}));
+  const walkAt = m => walks.find(w => m >= w.s - 1 && m <= w.e + 1);
+  const wnear = P.map((p, i) => !near.includes(i) && walkAt(p[2]) && hav([p[0], p[1]], ll) <= 250 ? i : -1).filter(i => i >= 0);
+  const wruns = []; for (const i of wnear) { const r = wruns[wruns.length - 1]; if (r && i === r[r.length - 1] + 1 && walkAt(P[i][2]) === walkAt(P[r[0]][2])) r.push(i); else wruns.push([i]); }
+  for (const r of wruns) {
+    const w = walkAt(P[r[0]][2]), first = P[r[0]][2], last = P[r.at(-1)][2];
+    if (cands.some(c => c.how === 'points' && c.first <= w.e && c.last >= w.s)) continue;   // already right there during this walk
+    cands.push({first, last, prev: w.s, next: w.e, n: r.length, d: Math.min(...r.map(i => hav([P[i][0], P[i][1]], ll))), how: 'walk'});
+  }
   // 2. the track passes the spot between two points (sparse GPS while moving)
   const kx = 111320 * Math.cos(ll[0] * Math.PI / 180), ky = 110540;
   for (let i = 0; i < P.length - 1; i++) {
@@ -2335,23 +2346,23 @@ function gpsStay(date, rec, ll, it, routes = []) {
     const g = r.g; let tot = 0, at = null, best = 1e9; const cum = [0];
     for (let i = 1; i < g.length; i++) cum.push(tot += hav(g[i - 1], g[i]));
     for (let i = 0; i < g.length; i++) { const d = hav(g[i], ll); if (d < best) { best = d; at = cum[i]; } }
-    if (best > 80 || !tot) continue;
+    if (best > (r.walk ? 250 : 80) || !tot) continue;
     const tp = r.s + (r.e - r.s) * at / tot;
     if (cands.some(c => Math.abs((c.first + c.last) / 2 - tp) < 10)) continue;     // the same pass, already found
-    cands.push({first: tp, last: tp, prev: Math.max(r.s, tp - 3), next: Math.min(r.e, tp + 3), n: 0, d: best, how: 'road'});
+    cands.push(r.walk ? {first: tp, last: tp, prev: r.s, next: r.e, n: 0, d: best, how: 'walk'} : {first: tp, last: tp, prev: Math.max(r.s, tp - 3), next: Math.min(r.e, tp + 3), n: 0, d: best, how: 'road'});
   }
   if (!cands.length) return null;
   // no time on the purchase: the pass nearest to when you usually pay at this shop, or at this kind of shop
   const usual = tm == null && cands.length > 1 ? usualTimes(it) : null;
-  const stopish = c => c.how === 'points' && (c.last - c.first >= 4 || c.next - c.prev >= 10);   // GPS points say you stopped there: that beats passing by
+  const stopish = c => (c.how === 'points' || c.how === 'walk') && (c.last - c.first >= 4 || c.next - c.prev >= 10);   // GPS points say you stopped there: that beats passing by
   const like = c => { const m = (c.first + c.last) / 2; return usual.reduce((t, u) => t + Math.exp(-(((m - u) / 60) ** 2) / 2), 0) / usual.length; };
   if (usual?.length >= 3) cands.forEach(c => c.like = like(c));
   const pick = (tm != null ? cands.filter(c => Math.min(Math.abs(c.first - tm), Math.abs(c.last - tm)) <= 45).sort((a, b) => Math.abs((a.first + a.last) / 2 - tm) - Math.abs((b.first + b.last) / 2 - tm))
-    : cands.sort((a, b) => stopish(b) - stopish(a) || (a.like != null ? b.like - a.like : 0) || (b.how === 'points') - (a.how === 'points') || (b.next - b.prev) - (a.next - a.prev) || a.d - b.d))[0];
+    : cands.sort((a, b) => stopish(b) - stopish(a) || (a.like != null ? b.like - a.like : 0) || (b.how === 'points') - (a.how === 'points') || (b.how === 'walk') - (a.how === 'walk') || (b.next - b.prev) - (a.next - a.prev) || a.d - b.d))[0];
   if (pick && pick.like != null && cands.filter(c => stopish(c) === stopish(pick)).length > 1) pick.byHabit = cands.length;
   if (!pick) return null;
   // as long as the track allows: about 20 minutes when it was quiet around the spot, a short stop when you kept moving
-  const room = pick.next - pick.prev, dur = Math.max(pick.last - pick.first, Math.min(20, room - 2));
+  const room = pick.next - pick.prev, dur = Math.max(pick.last - pick.first, Math.min(20, room - 2, pick.how === 'walk' ? Math.max(5, room * 0.6) : 99));
   const mid = (pick.first + pick.last) / 2;
   let s0 = Math.max(pick.prev + 1, Math.min(pick.first, mid - dur / 2)), e0 = Math.min(pick.next - 1, Math.max(pick.last, s0 + dur));
   if (e0 - s0 < 2) { s0 = Math.max(pick.prev, mid - 1); e0 = Math.min(pick.next, s0 + 2); }
@@ -2393,12 +2404,12 @@ async function persistGpsVisits0(date, rec, only) {
       linkItem(it, cand[0].pid, 'geo', visits); it.linkWhy = `you placed “${it.title}” on the map, ${Math.round(hav(S.places.get(cand[0].pid).ll, ll))} m from this visit`;
       it.updated = Date.now(); await dbPut('items', it); n++; continue;
     }
-    if (!routes) { routes = []; if (S.settings.snap) for (const a of rec.a || []) { const sn = SNAP_PROFILE[effMode(a)] && await dbGet('meta', snapKey(a)); if (sn?.g?.length > 1) routes.push({g: sn.g, s: minOfDay(a.s, date), e: dayOf(a.e) > date ? 1440 : minOfDay(a.e, date)}); } }
+    if (!routes) { routes = []; if (S.settings.snap) for (const a of rec.a || []) { const sn = SNAP_PROFILE[effMode(a)] && await dbGet('meta', snapKey(a)); if (sn?.g?.length > 1) routes.push({g: sn.g, s: minOfDay(a.s, date), e: dayOf(a.e) > date ? 1440 : minOfDay(a.e, date), walk: /WALKING|RUNNING|ON_FOOT/.test(effMode(a))}); } }
     const st = gpsStay(date, rec, ll, it, routes); if (!st || minsBetween(st.s, st.e) < 3 || !visitFitsTx(it, st)) continue;   // a drive past, or a lunch at 06:48: not where you paid
     const ov = visits.filter(v => v.s < st.e && st.s < v.e && minsBetween(v.s < st.s ? st.s : v.s, v.e < st.e ? v.e : st.e) > 5);
     if (ov.some(v => { const q = S.places.get(v.pid); return !q?.ll || hav(q.ll, ll) < 1000; })) continue;    // Google has you near there anyway, or the place is unknown
     const pid = nearestPlace(ll, 150); if (!pid) continue;
-    const note = `not in Google Timeline: you paid at ${it.title}, and ${st.how === 'road' ? `your route along the roads passes ${st.d} m from where you placed it` : `your GPS track ${st.how === 'line' ? `passes ${st.d} m from where you placed it, between two GPS points` : `is ${st.d} m from where you placed it${st.n > 1 ? ` (${st.n} points)` : ''}`}`}${st.brief ? '; you kept moving, so a short stop' : ''}; time from the track${st.byHabit ? ` (you passed ${st.byHabit} times that day; this is closest to when you usually pay there)` : ''}`;
+    const note = `not in Google Timeline: you paid at ${it.title}, and ${st.how === 'road' ? `your route along the roads passes ${st.d} m from where you placed it` : st.how === 'walk' ? `you walked by ${st.d} m from where you placed it` : `your GPS track ${st.how === 'line' ? `passes ${st.d} m from where you placed it, between two GPS points` : `is ${st.d} m from where you placed it${st.n > 1 ? ` (${st.n} points)` : ''}`}`}${st.brief ? '; you kept moving, so a short stop' : ''}; time from the track${st.byHabit ? ` (you passed ${st.byHabit} times that day; this is closest to when you usually pay there)` : ''}`;
     const gv = {s: st.s, e: st.e, pid, d: minsBetween(st.s, st.e), gps: {note, tx: [], at: Date.now()}};
     rec.v.push(gv); rec.v.sort((a, b) => a.s < b.s ? -1 : 1); dayChanged = true;
     const q = S.places.get(pid); q.n = (q.n || 0) + 1; q.days = [...new Set([...(q.days || []), date])].sort(); await dbPut('places', q);
