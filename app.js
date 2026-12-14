@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 73, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 74, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -305,7 +305,9 @@ function findRecurring() {
   // what each purchase is to the month: out and about, a bill, paid without a place, or not counted at all
   S.money = new Map(); S.offDay = new Set();
   for (const it of S.items.values()) if (it.kind === 'transaction' && !S.dupOf?.has(it.id)) {
-    const k = moneyKind(it); S.money.set(it.id, k); if (k !== 'place') S.offDay.add(it.id);
+    const k = moneyKind(it); S.money.set(it.id, k);
+    // car costs at a place (fuel at the station, parking at a visit) stay in the timeline; those paid in an app don't
+    if (k === 'car' ? placelessTx(it) || (S.recurring.has(it.id) && !it.pid) : k !== 'place') S.offDay.add(it.id);
   }
 }
 // Paying the American Express bill: the purchases on the card are already counted one by one
@@ -318,8 +320,22 @@ function placelessTx(it) {
   if (S.shopGeo?.[geoKeyFor(it.title)]?.none) return true;
   return ONLINE_TX.test(it.title) || NOPLACE_CAT.test(it.meta?.Category || '') || NOPLACE_CAT.test((it.tags || []).join(' ')) || NOPLACE_TX.test(it.title);
 }
+// car costs, wherever they were paid: the bank's "Bil / …" categories, and parking, tolls and fuel by name
+const CAR_TX = /easy ?park|betala p\b|aimo park|apcoa|europark|q-?park|parkering|\bparkaden|tegelgaraget|epark|transportstyrelsen|vägverket|trafikkontoret|trängselskatt|öresundsbron|oresundsbron|volvokort|circle ?k|okq8|preem|\bst1\b|\bingo\b|statoil|\bshell\b|bilprovning|mekonomen|däck|biltvätt/i;
+function isCarTx(it) {
+  const c = (it.meta?.Category || '') + ' ' + (it.tags || []).join(' ');
+  if (/^bil\b/i.test(it.meta?.Category || '') || /^bil$/i.test((it.tags || [])[0] || '')) return !/restaurang|lunch|livsmedel|kiosk/i.test(c) || /drivmedel|parkering/i.test(c);
+  // a parking or toll payee always; a fuel station only without a category of its own (else it was a coffee or a snack)
+  return /easy ?park|betala p\b|aimo park|apcoa|europark|q-?park|parkering|\bparkaden|tegelgaraget|epark|transportstyrelsen|vägverket|trängselskatt|öresundsbron|oresundsbron|volvokort/i.test(it.title || '') && !/restaurang|lunch|livsmedel|café|glass|kontantuttag/i.test(c)
+    || (!c.trim() && CAR_TX.test(it.title || ''));
+}
+const CAR_SUBS = [['Parking', /parkering|park\b|park(?=[^a-z])|easy ?park|betala p|aimo|apcoa|parkaden|garage|tegelgaraget/i], ['Tolls and congestion tax', /trängsel|vägtull|toll|öresundsbron|oresundsbron|broavgift|infrastruktur|transportstyrelsen|vägverket/i],
+  ['Fuel', /drivmedel|bensin|diesel|laddning|circle ?k|okq8|preem|\bst1\b|\bingo\b|statoil|\bshell\b/i], ['Car wash', /tvätt/i], ['Service and inspection', /service|besiktning|däck|verkstad|mekonomen|bilprovning|reparation/i],
+  ['Insurance and tax', /försäkring|fordonsskatt|skatt/i], ['Buying and leasing', /handpenning|leasing|billån|volvokort|^bil$/i]];
+const carSub = it => { const c = (it.meta?.Category || '').replace(/^bil\s*\/?\s*/i, ''); return (c && CAR_SUBS.find(([, re]) => re.test(c)) || CAR_SUBS.find(([, re]) => re.test(it.title)) || ['Other'])[0]; };
 function moneyKind(it) {
   if (CARD_BILL(it)) return 'transfer';
+  if (isCarTx(it)) return 'car';
   if (S.recurring.has(it.id)) return NOT_FIXED(it) && !it.pid ? 'noplace' : 'bill';
   return placelessTx(it) ? 'noplace' : 'place';
 }
@@ -1426,8 +1442,7 @@ const BILL_GROUPS = [['Housing', /bostad|hyr|(^|\W)el(\W|$)|ellevio|fortum|energ
   ['Streaming and music', /tv\/film|streaming|musik|spotify|netflix|hbo|disney|youtube|tidal|viaplay|com hem|boxer|prime video/i],
   ['Software and news', /internettjänst|program|molntjänst|tidskrift|tidning|nyheter|dagbladet|dagens nyheter|adobe|google|chat ?gpt|midjourney|patreon|readly|microsoft/i],
   ['Union and insurance', /fack|försäkring|a-kassa|dik-/i], ['Bank and loans', /bank|lån\b|ränta|resurs|kredit/i]];
-const NOPLACE_GROUPS = [['Parking and tolls', /parkering|betala p\b|easy ?park|aimo|apcoa|europark|q-?park|trängselskatt|transportstyrelsen|vägverket|trafikkontoret|epark|(^|\W)bil(\W|$)/i],
-  ['Online shopping', /ebay|tradera|discogs|amazon|bandcamp|klarna|paypal|steam|g2a|cdon|webhallen|zalando|\.com\b|www\./i],
+const NOPLACE_GROUPS = [['Online shopping', /ebay|tradera|discogs|amazon|bandcamp|klarna|paypal|steam|g2a|cdon|webhallen|zalando|\.com\b|www\./i],
   ['Travel and transport', /kollektivtrafik|lokaltrafik|airbnb|booking|hotel|flyg|resor/i],
   ['Services and fees', /internettjänst|försäkring|avgift|bank|skatt|studie|tidal|spotify|microsoft|google|apple|itunes/i]];
 const groupOf = (i, G) => { const t = i.title + ' ' + (i.tags || []).join(' ') + ' ' + (i.meta?.Category || ''); return (G.find(([, re]) => re.test(t)) || ['Other'])[0]; };
@@ -1455,7 +1470,7 @@ async function setTxTag(id, tag) {
 }
 document.addEventListener('click', e => { const b = e.target.closest?.('[data-tagacc]'); if (b) { e.preventDefault(); setTxTag(b.dataset.tagacc, b.dataset.sugtag); } });
 document.addEventListener('change', e => { const s = e.target.closest?.('select[data-tagset]'); if (s && s.value) setTxTag(s.dataset.tagset, s.value); });
-function moneySection(ym, {other, bills, noplace, transfers, tx}) {
+function moneySection(ym, {other, bills, noplace, transfers, cars = [], tx}) {
   if (!tx.length) return '';
   const sum = a => a.reduce((t, i) => t + amountOf(i), 0);
   const rows = (map, col, total) => { const mx = Math.max(0, ...map.values());
@@ -1475,12 +1490,15 @@ function moneySection(ym, {other, bills, noplace, transfers, tx}) {
   return `<div class="money">
     <div class="totals mstats mtot">
       <div class="k-place"><b>${fmtMoney(sum(other))}</b><span>out and about · ${other.length}</span></div>
+      ${cars.length ? `<div class="k-car"><b>${fmtMoney(sum(cars))}</b><span>car · ${cars.length}</span></div>` : ''}
       <div class="k-bill"><b>${fmtMoney(sum(bills))}</b><span>bills · ${bills.length}</span></div>
       <div class="k-np"><b>${fmtMoney(sum(noplace))}</b><span>paid without a place · ${noplace.length}</span></div>
       ${transfers.length ? `<div class="k-tr"><b>${fmtMoney(sum(transfers))}</b><span>not counted · card bill</span></div>` : ''}
     </div>
     <div class="mgrid">
     ${other.length ? card('c-place', 'Out and about', 'shown on the days, in the timeline', sum(other), `<table class="mtable">${rows(placeBy, 'var(--mc-place)')}</table>`, 'Purchases at a place. The spending chart shows only these.') : ''}
+    ${cars.length ? card('c-car', 'Car', 'wherever it was paid', sum(cars), `<table class="mtable">${rows(by(cars, carSub), 'var(--mc-car)')}</table>${list(cars)}`,
+      'Parking, tolls, fuel, car wash, service, insurance and tax. Parking is never a bill. Fuel at a station and parking at a visit stay in the day timeline; app payments become one line on the day.') : ''}
     ${bills.length ? card('c-bill', 'Bills and subscriptions', 'fixed costs, once a month', sum(bills), `<table class="mtable">${rows(billBy, 'var(--mc-bill)')}</table>${list(bills)}`, `Payments that come back every month. <button data-bills>Manage bills…</button>`) : ''}
     ${noplace.length ? card('c-np', 'Paid without a place', 'kept out of the timeline', sum(noplace), `<table class="mtable">${rows(npBy, 'var(--mc-np)')}</table>${list(noplace)}`,
       `${[...npWho].sort((a, b) => (npBy.get(b[0]) || 0) - (npBy.get(a[0]) || 0)).slice(0, 2).map(([, w]) => [...w].slice(0, 3).join(', ')).join(' · ')}. Not bills, just not tied to a place. On the day page they shrink to one line.`) : ''}
@@ -1503,7 +1521,7 @@ async function renderMonth(ym) {
   const byDate = new Map(recs.map(r => [r.date, r]));
   const items = dates.flatMap(d => S.byDay.get(d) || []);
   const tx = items.filter(i => i.kind === 'transaction'), kindOf = i => S.money?.get(i.id) || 'place', bills = tx.filter(i => kindOf(i) === 'bill'), other = tx.filter(i => kindOf(i) === 'place'),
-    noplace = tx.filter(i => kindOf(i) === 'noplace'), transfers = tx.filter(i => kindOf(i) === 'transfer');
+    noplace = tx.filter(i => kindOf(i) === 'noplace'), transfers = tx.filter(i => kindOf(i) === 'transfer'), cars = tx.filter(i => kindOf(i) === 'car');
   const openTx = other.filter(i => txMapState(i, null) === 'open');
 
   // home: the place you spend most nights at
@@ -1568,9 +1586,9 @@ async function renderMonth(ym) {
   const concerts = items.filter(i => i.kind === 'concert');
   const photos = items.filter(i => i.kind === 'photo').length + dates.reduce((t, d) => t + (S.ppSum?.[d]?.n || 0), 0);
   const wx = dates.map(d => S.wxDays?.[d]?.d).filter(Boolean);
-  const spend = other.reduce((t, i) => t + amountOf(i), 0), billSum = bills.reduce((t, i) => t + amountOf(i), 0), npSum = noplace.reduce((t, i) => t + amountOf(i), 0);
+  const spend = other.reduce((t, i) => t + amountOf(i), 0), billSum = bills.reduce((t, i) => t + amountOf(i), 0), npSum = noplace.reduce((t, i) => t + amountOf(i), 0) + cars.reduce((t, i) => t + amountOf(i), 0);
   // money: four groups, each its own colour and its own breakdown
-  const moneyHtml = moneySection(ym, {other, bills, noplace, transfers, tx});
+  const moneyHtml = moneySection(ym, {other, bills, noplace, transfers, cars, tx});
   const lunchSum = lunches.reduce((t, l) => t + l.amount, 0);
   const lunchBy = new Map(); for (const l of lunches) { const k = l.pid || l.name; const o = lunchBy.get(k) || {name: l.name, pid: l.pid, n: 0, sum: 0}; o.n++; o.sum += l.amount; lunchBy.set(k, o); }
   const tagSum = new Map(); for (const i of other) { const t = (i.tags || [])[0] || 'Other'; tagSum.set(t, (tagSum.get(t) || 0) + amountOf(i)); }
@@ -1594,7 +1612,7 @@ async function renderMonth(ym) {
       <div><b>${lunches.length}</b><span>lunches${lunchSum ? ' · ' + fmtMoney(lunchSum) : ''}</span></div>
       <div><b>${fmtKm(km)}</b><span>travelled · ${tracked} days tracked</span></div>
       <div><b>${placesSeen.size}</b><span>places</span></div>
-      <div><b>${fmtMoney(spend)}</b><span>spent out and about${billSum || npSum ? ` · + ${fmtMoney(billSum + npSum)} bills and paid without a place` : ''}</span></div>
+      <div><b>${fmtMoney(spend)}</b><span>spent out and about${billSum || npSum ? ` · + ${fmtMoney(billSum + npSum)} car, bills and without a place` : ''}</span></div>
       ${openTx.length ? `<div><b>${openTx.length}</b><span>purchase${openTx.length > 1 ? 's' : ''} not on map · <a href="#" data-placetour="${ym}">place them ›</a></span></div>` : ''}
       ${concerts.length ? `<div><b>${concerts.length}</b><span>concert${concerts.length > 1 ? 's' : ''}</span></div>` : ''}
       ${photos ? `<div><b>${photos.toLocaleString(LANG)}</b><span>photos</span></div>` : ''}
@@ -2007,6 +2025,9 @@ async function renderDay(date) {
       ${it.text ? `<p>${esc(it.text.length > 280 ? it.text.slice(0, 280) + '…' : it.text)}</p>` : ''}${tg}</div></li>`;
   }).join('');
   // paid without a place: one line, opened on a click
+  { const offCar = (S.byDay.get(date) || []).filter(i => S.money?.get(i.id) === 'car' && S.offDay.has(i.id));
+    if (offCar.length) feed.insertAdjacentHTML('beforeend', `<li class="npline"><details><summary>🚗 ${offCar.length} car cost${offCar.length > 1 ? 's' : ''} without a place · ${fmtMoney(offCar.reduce((t, i) => t + amountOf(i), 0))}</summary>
+        <div class="attached">${offCar.map(it => `<span class="att" data-id="${it.id}">💳 ${esc(it.title)} <b>${esc(it.meta?.Amount || '')}</b> <small class="mute">${esc(carSub(it).toLowerCase())}</small></span>`).join('')}</div></details></li>`); }
   { const np = (S.byDay.get(date) || []).filter(i => S.money?.get(i.id) === 'noplace' || S.money?.get(i.id) === 'transfer');
     if (np.length) { const cnt = np.filter(i => S.money.get(i.id) === 'noplace'), tot = cnt.reduce((t, i) => t + amountOf(i), 0);
       feed.insertAdjacentHTML('beforeend', `<li class="npline"><details><summary>🌐 ${cnt.length ? `${cnt.length} paid without a place · ${fmtMoney(tot)}` : ''}${np.length > cnt.length ? `${cnt.length ? ' · ' : ''}card bill, not counted` : ''}</summary>
@@ -2276,6 +2297,7 @@ async function openItem(id) {
   const bk = it.kind === 'transaction' ? shopKey(it.title) : '', isBill = S.recurring?.has(it.id), bfx = S.billFix?.[bk];
   const mk = S.money?.get(it.id);
   const billHtml = !bk ? '' : mk === 'transfer' ? `<div class="linkbox">💳 <b>Not counted</b> <span class="mute"><small>· paying the card bill: what you bought with the card is already counted purchase by purchase</small></span></div>`
+    : mk === 'car' ? `<div class="linkbox">🚗 <b>Car cost</b> <span class="mute"><small>· ${esc(carSub(it).toLowerCase())} · counted under Car on the month page${S.offDay.has(it.id) ? ', one line on the day' : ''}${isBill ? ' · comes back every month, but parking and car costs are never bills' : ''}</small></span></div>`
     : mk === 'noplace' ? `<div class="linkbox">🌐 <b>Paid without a place</b> <span class="mute"><small>· kept out of the day's timeline (one line on the day), counted on the month page${isBill ? ' · comes back every month, but it is shopping or parking, not a fixed cost' : ''}</small></span></div>` : isBill
     ? `<div class="linkbox">🧾 <b>Counted as a bill</b> <span class="mute"><small>${it.bill === true ? '(you marked this purchase)' : bfx === true ? '(you marked this payee)' : '(found automatically: it comes back every month)'} · shown on the month page, not on the day</small></span>
        <div class="btns"><button id="bNoPayee">Not a bill: no purchase from “${esc(it.title)}”</button><button id="bNoOne">Not a bill: only this one</button></div></div>`
