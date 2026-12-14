@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 72, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 73, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -302,6 +302,26 @@ function findRecurring() {
     for (const it of keep) S.recurring.add(it.id);
     S.recurPayee.set(k, {title: list[0].title, med, months: months.size});
   }
+  // what each purchase is to the month: out and about, a bill, paid without a place, or not counted at all
+  S.money = new Map(); S.offDay = new Set();
+  for (const it of S.items.values()) if (it.kind === 'transaction' && !S.dupOf?.has(it.id)) {
+    const k = moneyKind(it); S.money.set(it.id, k); if (k !== 'place') S.offDay.add(it.id);
+  }
+}
+// Paying the American Express bill: the purchases on the card are already counted one by one
+const CARD_BILL = it => /american express|\bamex\b/i.test(it.title || '') && !/årsavgift|annual fee/i.test(it.title || '');
+// a bill-like payment that is really shopping, parking or travel: online shops, parking apps, the car
+const NOT_FIXED = it => /parkering|^bil\b|kollektivtrafik|kläder|hemelektronik|livsmedel|hem\/hushåll|utlägg/i.test((it.tags || []).join(' ') + ' ' + (it.meta?.Category || ''))
+  || /ebay|tradera|amazon|discogs|klarna|paypal|steam|bandcamp|airbnb|booking\.com|g2a|easy ?park|parkering|betala p\b|aimo|apcoa|europark|q-?park|volvokort/i.test(it.title || '');
+function placelessTx(it) {
+  if (it.pid || geoOf(it) || (it.trip && it.trip !== 'none') || isTransitTx(it) || isRideTx(it)) return false;
+  if (S.shopGeo?.[geoKeyFor(it.title)]?.none) return true;
+  return ONLINE_TX.test(it.title) || NOPLACE_CAT.test(it.meta?.Category || '') || NOPLACE_CAT.test((it.tags || []).join(' ')) || NOPLACE_TX.test(it.title);
+}
+function moneyKind(it) {
+  if (CARD_BILL(it)) return 'transfer';
+  if (S.recurring.has(it.id)) return NOT_FIXED(it) && !it.pid ? 'noplace' : 'bill';
+  return placelessTx(it) ? 'noplace' : 'place';
 }
 // the same payment imported twice from two different files (same day, same amount): counted once
 const txFamily = it => String(it.id).replace(/\d+$/, '');
@@ -362,7 +382,7 @@ function indexItems() {
   findRecurring();
   S.lunchByDay = new Map();
   for (const it of S.items.values()) {
-    if (S.recurring.has(it.id) || S.dupOf.has(it.id)) continue;
+    if (S.offDay.has(it.id) || S.dupOf.has(it.id)) continue;
     if (it.kind !== 'transaction' || it.pid) continue;
     const tags = (it.tags || []).join(' '), amount = parseFloat(String(it.meta?.Amount || '').replace(/[^\d.-]/g, ''));
     const pri = /\blunch/i.test(tags) ? 1 : /restaurang/i.test(tags) ? 2 : /livsmedel/i.test(tags) && Math.abs(amount) <= 150 ? 3 : 0;
@@ -552,7 +572,7 @@ function inferLunch(date, v, vis) {
   if (c && vis.some(x => x.pid === c.pid && minsBetween(x.s, x.e) >= 2)) return null;
   // a lunch purchase at a shop Google never recorded: still a lunch, at an unknown spot near work
   if (!c) {
-    const u = (S.byDay.get(date) || []).find(i => i.kind === 'transaction' && !i.pid && i.link !== 'none' && !S.recurring.has(i.id) && /\blunch/i.test((i.tags || []).join(' ')));
+    const u = (S.byDay.get(date) || []).find(i => i.kind === 'transaction' && !i.pid && i.link !== 'none' && !S.offDay.has(i.id) && /\blunch/i.test((i.tags || []).join(' ')));
     if (!u) return null;
     const amount = parseFloat(String(u.meta?.Amount || '').replace(/[^\d.-]/g, ''));
     c = {pid: v.pid, pri: 1, title: u.title, amount: isFinite(amount) ? Math.abs(amount) : null, unknown: true};
@@ -1219,7 +1239,7 @@ function dayQuality(rec, date) {
   // purchases: at a shop you placed, or that has only ever been linked to one spot. Was the timeline near?
   const near = ll => Math.min(1e9, ...vis.map(v => S.places.get(v.pid)?.ll ? hav(S.places.get(v.pid).ll, ll) : 1e9), ...P.filter((_, i) => i % 3 === 0).map(p => hav([p[0], p[1]], ll)));
   for (const it of items) {
-    if (it.kind !== 'transaction' || S.dupOf?.has(it.id) || S.recurring?.has(it.id) || (it.trip && it.trip !== 'none') || it.link === 'none') continue;
+    if (it.kind !== 'transaction' || S.dupOf?.has(it.id) || S.offDay?.has(it.id) || (it.trip && it.trip !== 'none') || it.link === 'none') continue;
     if (it.pid) { ok.pay++; continue; }
     const st = txMapState(it); if (st === 'online' || st === 'noplace' || st === 'none') continue;
     const g = geoOf(it), h = !g && H.shop.get(itemShopKey(it)), ll = g || h?.ll;
@@ -1402,6 +1422,75 @@ function ensureDayMap() {
 const tiles = () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'});
 
+const BILL_GROUPS = [['Housing', /bostad|hyr|(^|\W)el(\W|$)|ellevio|fortum|energi|vatten|birka|sbc|fastighets/i], ['Phone and internet', /telefoni|bredband|tele2|telia|telenor|halebop|comviq|bahnhof|tdc|bredbands/i],
+  ['Streaming and music', /tv\/film|streaming|musik|spotify|netflix|hbo|disney|youtube|tidal|viaplay|com hem|boxer|prime video/i],
+  ['Software and news', /internettjänst|program|molntjänst|tidskrift|tidning|nyheter|dagbladet|dagens nyheter|adobe|google|chat ?gpt|midjourney|patreon|readly|microsoft/i],
+  ['Union and insurance', /fack|försäkring|a-kassa|dik-/i], ['Bank and loans', /bank|lån\b|ränta|resurs|kredit/i]];
+const NOPLACE_GROUPS = [['Parking and tolls', /parkering|betala p\b|easy ?park|aimo|apcoa|europark|q-?park|trängselskatt|transportstyrelsen|vägverket|trafikkontoret|epark|(^|\W)bil(\W|$)/i],
+  ['Online shopping', /ebay|tradera|discogs|amazon|bandcamp|klarna|paypal|steam|g2a|cdon|webhallen|zalando|\.com\b|www\./i],
+  ['Travel and transport', /kollektivtrafik|lokaltrafik|airbnb|booking|hotel|flyg|resor/i],
+  ['Services and fees', /internettjänst|försäkring|avgift|bank|skatt|studie|tidal|spotify|microsoft|google|apple|itunes/i]];
+const groupOf = (i, G) => { const t = i.title + ' ' + (i.tags || []).join(' ') + ' ' + (i.meta?.Category || ''); return (G.find(([, re]) => re.test(t)) || ['Other'])[0]; };
+// a category for a purchase without one: what you've tagged this shop before, else what the name says
+const NAME_TAGS = [[/\bica\b|hemk[oö]p|coop|willys|lidl|city ?gross|mathem|livsmedel|matbutik|netto\b/i, 'Livsmedel'], [/systembolag/i, 'Alkohol'], [/apotek/i, 'Apotek'],
+  [/restaurang|pizz|sushi|burger|caf[eé]|bistro|happyorder|kebab|thai|grill|ramen|italienaren|trattoria|bageri|konditori|espresso|kaffe/i, 'Restaurang/Café'],
+  [/lokaltrafik|arlanda ?express|\bsj\b|västtrafik|flixbus|tunnelbana/i, 'Kollektivtrafik'], [/circle ?k|okq8|preem|\bst1\b|\bingo\b|parkering|epark|easy ?park|aimo|biltvätt|mekonomen|bilprovning/i, 'Bil'],
+  [/postnord|\bdhl\b|\bups\b|bring\b|schenker|budbee|instabox/i, 'Övrigt'], [/skiv|records|vinyl|discogs|bandcamp/i, 'Musik'], [/bio\b|museum|teater|konsert|biljett|ticketmaster|tickster/i, 'Kultur']];
+const CAT_TAGS = {grocery: 'Livsmedel', alcohol: 'Alkohol', restaurant: 'Restaurang/Café', cafe: 'Restaurang/Café', fastfood: 'Restaurang/Café', bar: 'Restaurang/Café', clothes: 'Kläder',
+  electronics: 'Hemelektronik', furniture: 'Hem/Hushåll/Heminredning', diy: 'Hem/Hushåll/Heminredning', records: 'Musik', pharmacy: 'Apotek', fuel: 'Bil', car: 'Bil', parking: 'Bil', museum: 'Kultur', cinema: 'Kultur', theatre: 'Kultur'};
+let tagHist = null;
+function suggestTag(it) {
+  if (!tagHist) { tagHist = new Map(); for (const o of S.items.values()) if (o.kind === 'transaction' && o.tags?.length) { const k = shopKey(o.title); if (!k) continue; const m = tagHist.get(k) || new Map(); m.set(o.tags[0], (m.get(o.tags[0]) || 0) + 1); tagHist.set(k, m); } }
+  const h = tagHist.get(shopKey(it.title));
+  if (h) { const [tag, n] = [...h].sort((a, b) => b[1] - a[1])[0]; return {tag, why: `${n} earlier purchase${n > 1 ? 's' : ''} from this shop tagged so`}; }
+  const nt = NAME_TAGS.find(([re]) => re.test(it.title)); if (nt) return {tag: nt[1], why: 'from the shop name'};
+  const pc = it.pid ? placeCat(S.places.get(rootOf(it.pid))) : nameCat(it.title); if (CAT_TAGS[pc]) return {tag: CAT_TAGS[pc], why: `the place counts as ${(CATS[pc]?.l || pc).toLowerCase()}`};
+  return null;
+}
+function allTags() { const c = new Map(); for (const o of S.items.values()) if (o.kind === 'transaction') for (const t of o.tags || []) c.set(t, (c.get(t) || 0) + 1); return [...c].filter(([t, n]) => n >= 3 && !/^restarurang/i.test(t)).map(([t]) => t).sort((a, b) => a.localeCompare(b, 'sv')); }
+async function setTxTag(id, tag) {
+  const it = S.items.get(id); if (!it || !tag) return;
+  it.tags = [tag, ...(it.tags || []).slice(1).filter(t => t !== tag)]; it.tagBy = 'you'; it.updated = Date.now(); await dbPut('items', it);
+  tagHist = null; S.txP = null; indexItems(); toast(`“${it.title}” is now #${tag}`); route();
+}
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-tagacc]'); if (b) { e.preventDefault(); setTxTag(b.dataset.tagacc, b.dataset.sugtag); } });
+document.addEventListener('change', e => { const s = e.target.closest?.('select[data-tagset]'); if (s && s.value) setTxTag(s.dataset.tagset, s.value); });
+function moneySection(ym, {other, bills, noplace, transfers, tx}) {
+  if (!tx.length) return '';
+  const sum = a => a.reduce((t, i) => t + amountOf(i), 0);
+  const rows = (map, col, total) => { const mx = Math.max(0, ...map.values());
+    return [...map].sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="bar"><i style="width:${mx ? (v / mx * 100).toFixed(1) : 0}%;background:${col}"></i></td><td>${fmtMoney(v)}</td></tr>`).join(''); };
+  const by = (list, f) => { const m = new Map(); for (const i of list) { const k = f(i); m.set(k, (m.get(k) || 0) + amountOf(i)); } return m; };
+  const who = (list, f) => { const m = new Map(); for (const i of list) { const k = f(i); if (!m.has(k)) m.set(k, new Set()); m.get(k).add(i.title.replace(/\s+\d[\d ,.-]*$/, '')); } return m; };
+  const list = (items) => `<details><summary class="mute"><small>All ${items.length}</small></summary><table class="mtable small">${[...items].sort((a, b) => amountOf(b) - amountOf(a)).map(i => `<tr><td>${esc(i.title)} <span class="mute"><small>${esc((i.tags || [])[0] || '')}</small></span></td><td><a href="#/day/${i.day}">${+i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}</table></details>`;
+  const card = (cls, h, sub, total, body, note) => `<div class="card mcard ${cls}"><div class="chead"><h3>${h}</h3><small>${sub}</small></div>${body}${note ? `<p class="mute"><small>${note}</small></p>` : ''}</div>`;
+  const placeBy = by(other, i => (i.tags || [])[0] || 'Untagged');
+  const billBy = by(bills, i => groupOf(i, BILL_GROUPS)), npBy = by(noplace, i => groupOf(i, NOPLACE_GROUPS)), npWho = who(noplace, i => groupOf(i, NOPLACE_GROUPS));
+  // the Amex purchases the payment covers: last month's, already counted one by one
+  const prev = (() => { const d = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5) - 2, 1)); return d.toISOString().slice(0, 7); })();
+  const amexPrev = [...S.items.values()].filter(i => i.kind === 'transaction' && i.day.startsWith(prev) && /american express/i.test(i.meta?.['Paid with'] || '') && S.money?.get(i.id) !== 'transfer');
+  // untagged purchases this month, with a guess
+  const untagged = tx.filter(i => !(i.tags || []).length && S.money?.get(i.id) !== 'transfer');
+  const tagOpts = allTags();
+  return `<div class="money">
+    <div class="totals mstats mtot">
+      <div class="k-place"><b>${fmtMoney(sum(other))}</b><span>out and about · ${other.length}</span></div>
+      <div class="k-bill"><b>${fmtMoney(sum(bills))}</b><span>bills · ${bills.length}</span></div>
+      <div class="k-np"><b>${fmtMoney(sum(noplace))}</b><span>paid without a place · ${noplace.length}</span></div>
+      ${transfers.length ? `<div class="k-tr"><b>${fmtMoney(sum(transfers))}</b><span>not counted · card bill</span></div>` : ''}
+    </div>
+    <div class="mgrid">
+    ${other.length ? card('c-place', 'Out and about', 'shown on the days, in the timeline', sum(other), `<table class="mtable">${rows(placeBy, 'var(--mc-place)')}</table>`, 'Purchases at a place. The spending chart shows only these.') : ''}
+    ${bills.length ? card('c-bill', 'Bills and subscriptions', 'fixed costs, once a month', sum(bills), `<table class="mtable">${rows(billBy, 'var(--mc-bill)')}</table>${list(bills)}`, `Payments that come back every month. <button data-bills>Manage bills…</button>`) : ''}
+    ${noplace.length ? card('c-np', 'Paid without a place', 'kept out of the timeline', sum(noplace), `<table class="mtable">${rows(npBy, 'var(--mc-np)')}</table>${list(noplace)}`,
+      `${[...npWho].sort((a, b) => (npBy.get(b[0]) || 0) - (npBy.get(a[0]) || 0)).slice(0, 2).map(([, w]) => [...w].slice(0, 3).join(', ')).join(' · ')}. Not bills, just not tied to a place. On the day page they shrink to one line.`) : ''}
+    ${transfers.length ? card('c-tr', 'Not counted', 'paying the card bill', sum(transfers), `<table class="mtable small">${transfers.map(i => `<tr><td>${esc(i.title)}</td><td><a href="#/day/${i.day}">${+i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}</table>`,
+      `What you paid with the card is already counted purchase by purchase, so the bill isn't counted again. Your bank files list ${fmtMoney(sum(amexPrev))} of American Express purchases in ${new Date(prev + '-15T12:00').toLocaleDateString(LANG, {month: 'long'})}${sum(amexPrev) < sum(transfers) * 0.5 ? ': less than the bill, so some card purchases may be missing from your bank files' : ''}.`) : ''}
+    ${untagged.length ? card('c-tag', 'Needs a category', `${untagged.length} purchase${untagged.length > 1 ? 's' : ''}`, 0, `<table class="mtable small tagfix">${untagged.sort((a, b) => a.day < b.day ? -1 : 1).map(i => { const g = suggestTag(i);
+      return `<tr><td>${esc(i.title)} <span class="mute"><small>· <a href="#/day/${i.day}">${+i.day.slice(8)}</a> · ${esc(i.meta?.Amount || '')}</small></span></td><td>${g ? `<button class="chip sug" data-tagacc="${esc(i.id)}" data-sugtag="${esc(g.tag)}" title="${esc(g.why)}">${esc(g.tag)}?</button>` : ''}<select data-tagset="${esc(i.id)}"><option value="">${g ? 'other…' : 'pick a category'}</option>${tagOpts.map(t => `<option>${esc(t)}</option>`).join('')}</select></td></tr>`; }).join('')}</table>`,
+      'Suggested from earlier purchases at the same shop, or from the shop name. Click a suggestion to accept it.') : ''}
+    </div></div>`;
+}
 async function renderMonth(ym) {
   const el = $('#v-month'), [Y, M] = ym.split('-').map(Number);
   const first = `${ym}-01`, nDays = new Date(Date.UTC(Y, M, 0)).getUTCDate();
@@ -1413,7 +1502,8 @@ async function renderMonth(ym) {
   if (location.hash !== '#/month/' + ym && !(location.hash === '#/month' && ym)) { /* user moved on */ }
   const byDate = new Map(recs.map(r => [r.date, r]));
   const items = dates.flatMap(d => S.byDay.get(d) || []);
-  const tx = items.filter(i => i.kind === 'transaction'), bills = tx.filter(i => S.recurring.has(i.id)), other = tx.filter(i => !S.recurring.has(i.id));
+  const tx = items.filter(i => i.kind === 'transaction'), kindOf = i => S.money?.get(i.id) || 'place', bills = tx.filter(i => kindOf(i) === 'bill'), other = tx.filter(i => kindOf(i) === 'place'),
+    noplace = tx.filter(i => kindOf(i) === 'noplace'), transfers = tx.filter(i => kindOf(i) === 'transfer');
   const openTx = other.filter(i => txMapState(i, null) === 'open');
 
   // home: the place you spend most nights at
@@ -1433,7 +1523,7 @@ async function renderMonth(ym) {
     if (workMin >= 180) workDays.push(d);
     // lunch: a recorded lunch visit, else one worked out from a purchase, else a lunch-tagged purchase
     if (wd >= 1 && wd <= 5) {
-      const dayTx = (S.byDay.get(d) || []).filter(i => i.kind === 'transaction' && !S.recurring.has(i.id));
+      const dayTx = (S.byDay.get(d) || []).filter(i => i.kind === 'transaction' && !S.offDay.has(i.id));
       const lv = vis.find(v => v.purpose === 'lunch' && !v.lunchAtWork && (FOOD.has(placeCat(S.places.get(v.pid))) || placeCat(S.places.get(v.pid)) === 'grocery'));
       let L = null;
       if (lv) { const paid = dayTx.filter(i => i.pid && rootOf(i.pid) === lv.pid); L = {d, pid: lv.pid, name: placeName(lv.pid), amount: paid.reduce((t, i) => t + amountOf(i), 0), how: 'visit'}; }
@@ -1470,7 +1560,7 @@ async function renderMonth(ym) {
   // purchases that stand out: well above what you usually spend in that category
   if (!S.txP) {
     const byTag = new Map();
-    for (const it of S.items.values()) if (it.kind === 'transaction' && !S.recurring.has(it.id)) { const t = (it.tags || [])[0] || '-'; if (!byTag.has(t)) byTag.set(t, []); byTag.get(t).push(amountOf(it)); }
+    for (const it of S.items.values()) if (it.kind === 'transaction' && S.money?.get(it.id) === 'place') { const t = (it.tags || [])[0] || '-'; if (!byTag.has(t)) byTag.set(t, []); byTag.get(t).push(amountOf(it)); }
     S.txP = new Map([...byTag].map(([t, a]) => { a.sort((x, y) => x - y); return [t, {p90: a[Math.floor(a.length * 0.9)] || 0, med: a[Math.floor(a.length / 2)] || 0}]; }));
   }
   const outliers = other.map(i => { const st = S.txP.get((i.tags || [])[0] || '-') || {p90: 0, med: 0}; return {i, a: amountOf(i), st}; })
@@ -1478,7 +1568,9 @@ async function renderMonth(ym) {
   const concerts = items.filter(i => i.kind === 'concert');
   const photos = items.filter(i => i.kind === 'photo').length + dates.reduce((t, d) => t + (S.ppSum?.[d]?.n || 0), 0);
   const wx = dates.map(d => S.wxDays?.[d]?.d).filter(Boolean);
-  const spend = other.reduce((t, i) => t + amountOf(i), 0), billSum = bills.reduce((t, i) => t + amountOf(i), 0);
+  const spend = other.reduce((t, i) => t + amountOf(i), 0), billSum = bills.reduce((t, i) => t + amountOf(i), 0), npSum = noplace.reduce((t, i) => t + amountOf(i), 0);
+  // money: four groups, each its own colour and its own breakdown
+  const moneyHtml = moneySection(ym, {other, bills, noplace, transfers, tx});
   const lunchSum = lunches.reduce((t, l) => t + l.amount, 0);
   const lunchBy = new Map(); for (const l of lunches) { const k = l.pid || l.name; const o = lunchBy.get(k) || {name: l.name, pid: l.pid, n: 0, sum: 0}; o.n++; o.sum += l.amount; lunchBy.set(k, o); }
   const tagSum = new Map(); for (const i of other) { const t = (i.tags || [])[0] || 'Other'; tagSum.set(t, (tagSum.get(t) || 0) + amountOf(i)); }
@@ -1502,7 +1594,7 @@ async function renderMonth(ym) {
       <div><b>${lunches.length}</b><span>lunches${lunchSum ? ' · ' + fmtMoney(lunchSum) : ''}</span></div>
       <div><b>${fmtKm(km)}</b><span>travelled · ${tracked} days tracked</span></div>
       <div><b>${placesSeen.size}</b><span>places</span></div>
-      <div><b>${fmtMoney(spend)}</b><span>spent${billSum ? ` + ${fmtMoney(billSum)} bills` : ''}</span></div>
+      <div><b>${fmtMoney(spend)}</b><span>spent out and about${billSum || npSum ? ` · + ${fmtMoney(billSum + npSum)} bills and paid without a place` : ''}</span></div>
       ${openTx.length ? `<div><b>${openTx.length}</b><span>purchase${openTx.length > 1 ? 's' : ''} not on map · <a href="#" data-placetour="${ym}">place them ›</a></span></div>` : ''}
       ${concerts.length ? `<div><b>${concerts.length}</b><span>concert${concerts.length > 1 ? 's' : ''}</span></div>` : ''}
       ${photos ? `<div><b>${photos.toLocaleString(LANG)}</b><span>photos</span></div>` : ''}
@@ -1512,6 +1604,7 @@ async function renderMonth(ym) {
       ${chart('Distance per day', dayKm, v => (v < 10 ? v.toFixed(1) : Math.round(v)) + ' km', 'trips', 'From Google Timeline. Lighter bars are weekends; click a bar to open the day.')}
       ${chart('Spending per day', daySpend, fmtMoney, 'purchases', 'Purchases from your bank files. Monthly bills and double-imported purchases are left out.')}
     </div>
+    ${moneyHtml}
     <div class="mgrid">
     ${card('Travel', trips.length || flights ? `${trips.length ? `<ol class="mlist">${trips.map(t => `<li><b>${esc(t.label)}</b> <span class="mute">· ${t.s === t.e ? dl(t.s) : `${dl(t.s)} – ${dl(t.e)} · ${t.days.length} days`} · up to ${fmtKm(t.dist)} from home</span></li>`).join('')}</ol>` : '<p class="mute">No trips away from home.</p>'}${flights ? `<p class="mute"><small>${flights} flight${flights > 1 ? 's' : ''}</small></p>` : ''}` : '')}
     ${card('Concerts', concerts.length ? `<ol class="mlist">${concerts.map(c => `<li><b>${esc(c.title)}</b> <span class="mute">· ${dl(c.day)}${c.pid ? ' · ' + esc(placeName(c.pid)) : ''}</span></li>`).join('')}</ol>` : '')}
@@ -1520,9 +1613,6 @@ async function renderMonth(ym) {
       <p class="mute"><small>From lunch-time visits Google recorded, lunches worked out from purchases, and lunch purchases without a visit.</small></p>` : '')}
     ${card('Special restaurants', special.length ? `<ol class="mlist">${special.map(x => `<li>${placeIcon(x.pid)} <b>${esc(placeName(x.pid))}</b> <span class="mute">· ${dl(x.d)}${x.first ? ' · first visit' : ''} · ${S.places.get(x.pid).en} visit${S.places.get(x.pid).en > 1 ? 's' : ''} in all</span></li>`).join('')}</ol>` : '')}
     ${card('Purchases that stand out', outliers.length ? `<ol class="mlist">${outliers.map(x => `<li><b>${esc(x.i.title)}</b> ${fmtMoney(x.a)} <span class="mute">· ${dl(x.i.day)} · ${esc((x.i.tags || [])[0] || '')}${x.st.med ? ` · you usually spend about ${fmtMoney(x.st.med)}` : ''}</span></li>`).join('')}</ol>` : '')}
-    ${card('Monthly bills', bills.length ? `<table class="mtable">${bills.sort((a, b) => amountOf(b) - amountOf(a)).map(i => `<tr><td>${esc(i.title)} <span class="mute"><small>${esc((i.tags || [])[0] || '')}</small></span></td><td><a href="#/day/${i.day}">${i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}<tr><td><b>Total</b></td><td></td><td><b>${fmtMoney(billSum)}</b></td></tr></table>
-      <p class="mute"><small>Payments that come back every month at about the same amount. They're shown here instead of on the day they were paid.</small> <button data-bills>Manage bills…</button></p>` : `<p class="mute"><small>No bills this month.</small> <button data-bills>Manage bills…</button></p>`)}
-    ${card('Spending by category', tagSum.size ? `<table class="mtable">${[...tagSum].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([t, v]) => `<tr><td>${esc(t)}</td>${barTd(v, tagMax)}<td>${fmtMoney(v)}</td></tr>`).join('')}</table><p class="mute"><small>Bank categories of this month's purchases, bills left out.</small></p>` : '')}
     </div>`;
 }
 // ---- Day themes: the day's weather, what kind of day it was, where, and what stood out, as a title and a sky
@@ -1707,7 +1797,7 @@ async function renderDay(date) {
   if (rec.v.length || rec.p?.length) { const k = await persistGpsVisits(date, rec); if (k) { computeEff(); await dbPut('meta', S.summary, 'summary'); indexItems(); } }
   if (S.day !== date) return;
   S.dayRec = rec;
-  const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary' && !S.recurring?.has(i.id));
+  const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary' && !S.offDay?.has(i.id));
   renderTheme(date, rec, items);
   const nBills = (S.byDay.get(date) || []).filter(i => S.recurring?.has(i.id)).length;
   $('#dMonth').innerHTML = `<a href="#/month/${date.slice(0, 7)}">📅 ${esc(new Date(date + 'T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'}))}${nBills ? ` · ${nBills} bill${nBills > 1 ? 's' : ''} paid` : ''}</a>`;
@@ -1777,7 +1867,7 @@ async function renderDay(date) {
       note: `not in Google Timeline: you ${L1.paid.pri === 3 ? 'bought food' : 'paid'} at ${L1.paid.title}${L1.paid.amount ? ` (${Math.round(L1.paid.amount)} SEK)` : ''}${L1.unknown ? ', a shop Google never recorded, so the spot is unknown' : ''}; time from ${L1.endsStay ? 'the break between your work stays' : L1.before ? 'when you arrived at work' : L1.how}`};
     const parts = L1.before ? [lunch, v] : [...(L1.s > v.s ? [before] : []), lunch, ...(L1.e < v.e && !L1.endsStay ? [after] : [])];
     if (L1.endsStay && L1.e > v.e) { const nx = vis[i + 1]; if (nx && nx.s < L1.e) vis[i + 1] = {...nx, s: L1.e, d: undefined}; }
-    if (L1.tx) for (const it of items) if (it !== L1.tx && it.kind === 'transaction' && !it.pid && it.link !== 'none' && it.title === L1.tx.title && !S.recurring.has(it.id)) lunchTx.set(it, lunch);
+    if (L1.tx) for (const it of items) if (it !== L1.tx && it.kind === 'transaction' && !it.pid && it.link !== 'none' && it.title === L1.tx.title && !S.offDay.has(it.id)) lunchTx.set(it, lunch);
     if (L1.endsStay) before.e = L1.s;
     vis.splice(i, 1, ...parts); i += parts.length - 1;
     if (L1.tx) lunchTx.set(L1.tx, lunch);
@@ -1786,7 +1876,7 @@ async function renderDay(date) {
   // that stop was the lunch, so the purchase goes there and the stop is shown by the shop's name
   const taken = new Set([...lunchTx.values()]);
   for (const it of items) {
-    if (it.kind !== 'transaction' || it.pid || it.link === 'none' || lunchTx.has(it) || S.recurring.has(it.id) || !/\blunch/i.test((it.tags || []).join(' '))) continue;
+    if (it.kind !== 'transaction' || it.pid || it.link === 'none' || lunchTx.has(it) || S.offDay.has(it.id) || !/\blunch/i.test((it.tags || []).join(' '))) continue;
     const tm = it.allDay ? null : minOfDay(it.t, date);
     const cand = vis.filter(v => {
       if (taken.has(v)) return false;
@@ -1800,18 +1890,18 @@ async function renderDay(date) {
     const q = S.places.get(v.pid);
     if (!FOOD.has(placeCat(q)) && placeCat(q) !== 'grocery') { v.shop = it.title; v.shopAt = true; }
     lunchTx.set(it, v); taken.add(v);
-    for (const o of items) if (o !== it && o.kind === 'transaction' && !o.pid && o.link !== 'none' && !S.recurring.has(o.id) && o.title === it.title && !lunchTx.has(o)) lunchTx.set(o, v);
+    for (const o of items) if (o !== it && o.kind === 'transaction' && !o.pid && o.link !== 'none' && !S.offDay.has(o.id) && o.title === it.title && !lunchTx.has(o)) lunchTx.set(o, v);
   }
   // any lunch purchase still loose (a second one, a coffee) joins the day's lunch
   const dayLunch = vis.find(v => v.purpose === 'lunch' || v.lunchAtWork || (v.inferred && !v.gps));
   if (dayLunch) for (const it of items) {
-    if (it.kind !== 'transaction' || it.pid || it.link === 'none' || lunchTx.has(it) || S.recurring.has(it.id) || !/\blunch/i.test((it.tags || []).join(' '))) continue;
+    if (it.kind !== 'transaction' || it.pid || it.link === 'none' || lunchTx.has(it) || S.offDay.has(it.id) || !/\blunch/i.test((it.tags || []).join(' '))) continue;
     if (!it.allDay && Math.abs(minOfDay(it.t, date) - minOfDay(dayLunch.s, date)) > 90) continue;
     lunchTx.set(it, dayLunch);
   }
   // placed shops: purchases join Google's visit there, or a stop found in the GPS track
   for (const it of items) {
-    if (it.kind !== 'transaction' || it.pid || it.link === 'none' || lunchTx.has(it) || (it.trip && it.trip !== 'none') || S.recurring?.has(it.id)) continue;
+    if (it.kind !== 'transaction' || it.pid || it.link === 'none' || lunchTx.has(it) || (it.trip && it.trip !== 'none') || S.offDay?.has(it.id)) continue;
     const ll = geoOf(it); if (!ll) continue;
     const tm = it.allDay ? null : it.t;
     const near = vis.filter(v => { const q = S.places.get(v.pid); return q?.ll && !v.lunchAtWork && visitFitsTx(it, v) && placeCat(q) !== 'home' && !isWorkPlace(q) && hav(q.ll, ll) <= GEO_R; })
@@ -1916,6 +2006,11 @@ async function renderDay(date) {
       <div class="sub">${esc(K.l)}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
       ${it.text ? `<p>${esc(it.text.length > 280 ? it.text.slice(0, 280) + '…' : it.text)}</p>` : ''}${tg}</div></li>`;
   }).join('');
+  // paid without a place: one line, opened on a click
+  { const np = (S.byDay.get(date) || []).filter(i => S.money?.get(i.id) === 'noplace' || S.money?.get(i.id) === 'transfer');
+    if (np.length) { const cnt = np.filter(i => S.money.get(i.id) === 'noplace'), tot = cnt.reduce((t, i) => t + amountOf(i), 0);
+      feed.insertAdjacentHTML('beforeend', `<li class="npline"><details><summary>🌐 ${cnt.length ? `${cnt.length} paid without a place · ${fmtMoney(tot)}` : ''}${np.length > cnt.length ? `${cnt.length ? ' · ' : ''}card bill, not counted` : ''}</summary>
+        <div class="attached">${np.map(it => `<span class="att${S.money.get(it.id) === 'transfer' ? ' off' : ''}" data-id="${it.id}">💳 ${esc(it.title)} <b>${esc(it.meta?.Amount || '')}</b></span>`).join('')}</div></details></li>`); } }
   { const gs = [...new Set(vis.map(vgOf))];
     if (gs.length > 1) feed.insertAdjacentHTML('beforeend', `<li class="vkey">${Object.keys(VG_STYLE).filter(g => gs.includes(g)).map(g => `<span class="vg-${g}"><i></i>${VG_STYLE[g][2]}</span>`).join('')}<span><i class="dash"></i>worked out, not in Google</span></li>`); }
   for (const img of $$('img[data-thumb]', feed)) blobURL(img.dataset.thumb).then(u => { if (u) img.src = u; });
@@ -2179,7 +2274,9 @@ async function openItem(id) {
     : dupOfIt ? `<div class="linkbox">⧉ <span class="mute"><small>A copy of “${esc(dupOfIt.title)}” (${esc(dupOfIt.meta?.Amount || '')}), hidden from the day so it's counted once.</small></span><div class="btns"><button id="dSplit">They're different purchases</button></div></div>`
     : twins.length ? `<div class="linkbox">⧉ <span class="mute"><small>Imported twice? The same day, at about the same amount:</small></span><div class="btns">${twins.map(o => `<button data-twin="${esc(o.id)}">Same as “${esc(o.title)}” · ${esc(o.meta?.Amount || '')}</button>`).join('')}</div></div>` : '';
   const bk = it.kind === 'transaction' ? shopKey(it.title) : '', isBill = S.recurring?.has(it.id), bfx = S.billFix?.[bk];
-  const billHtml = !bk ? '' : isBill
+  const mk = S.money?.get(it.id);
+  const billHtml = !bk ? '' : mk === 'transfer' ? `<div class="linkbox">💳 <b>Not counted</b> <span class="mute"><small>· paying the card bill: what you bought with the card is already counted purchase by purchase</small></span></div>`
+    : mk === 'noplace' ? `<div class="linkbox">🌐 <b>Paid without a place</b> <span class="mute"><small>· kept out of the day's timeline (one line on the day), counted on the month page${isBill ? ' · comes back every month, but it is shopping or parking, not a fixed cost' : ''}</small></span></div>` : isBill
     ? `<div class="linkbox">🧾 <b>Counted as a bill</b> <span class="mute"><small>${it.bill === true ? '(you marked this purchase)' : bfx === true ? '(you marked this payee)' : '(found automatically: it comes back every month)'} · shown on the month page, not on the day</small></span>
        <div class="btns"><button id="bNoPayee">Not a bill: no purchase from “${esc(it.title)}”</button><button id="bNoOne">Not a bill: only this one</button></div></div>`
     : `<div class="linkbox">🧾 <span class="mute"><small>Shown on the day.${bfx === false ? ' You marked this payee as never a bill.' : it.bill === false ? ' You marked this purchase as not a bill.' : ''}</small></span>
@@ -2190,7 +2287,10 @@ async function openItem(id) {
     <h2>${esc(it.title || it.fname || K.l)}</h2>
     ${it.url ? `<p><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a></p>` : ''}
     ${it.text ? (it.kind === 'email' ? `<pre class="mail">${esc(it.text)}</pre>` : `<p style="white-space:pre-wrap">${esc(it.text)}</p>`) : ''}
-    ${it.tags?.length ? `<p>${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}</p>` : ''}
+    ${it.kind === 'transaction' ? (() => { const g = !it.tags?.length && suggestTag(it);
+      return `<p class="tagline">${(it.tags || []).map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}${g ? ` <button class="chip sug" data-tagacc="${esc(it.id)}" data-sugtag="${esc(g.tag)}" title="${esc(g.why)}">#${esc(g.tag)}?</button>` : ''}
+        <select data-tagset="${esc(it.id)}" class="tagpick"><option value="">${it.tags?.length ? 'Change category…' : 'Pick a category…'}</option>${allTags().map(t => `<option>${esc(t)}</option>`).join('')}</select></p>`; })()
+      : it.tags?.length ? `<p>${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}</p>` : ''}
     <dl class="meta">${metaRows}${it.fname ? `<dt>File</dt><dd>${esc(it.fname)}${it.size ? ' · ' + (it.size / 1e6).toFixed(1) + ' MB' : ''}${!it.blob && it.kind !== 'photo' ? ' (not stored)' : ''}</dd>` : ''}
       ${it.ll && !it.pid ? `<dt>Location</dt><dd>${it.ll[0].toFixed(5)}, ${it.ll[1].toFixed(5)} <span class="mute">(${it.llSrc === 'timeline' ? 'from your timeline' : it.llSrc === 'manual' ? 'set by you' : 'from file'})</span></dd>` : ''}</dl>
     ${dupHtml}
@@ -2275,7 +2375,7 @@ const ONLINE_TX = /paypal|google|youtube|kindle|audible|storytel|viaplay|hbo|pri
 const NOPLACE_CAT = /parkering|försäkring|trängselskatt|bostad|bredband|bankavgift|ränta|studielån|tv\/film|internettjänst|månadskort|lån\b|skatt|telefoni|fack|a-kassa|(^|\/ ?)el$/i;
 const NOPLACE_TX = /lokaltrafik|västtrafik|skånetrafiken|^sl\b|nyct|metro transit|american express|årsavgift|avgift$/i;
 function txMapState(it, rec) {
-  if (it.kind !== 'transaction' || S.recurring?.has(it.id) || S.dupOf?.has(it.id)) return null;
+  if (it.kind !== 'transaction' || S.recurring?.has(it.id) || CARD_BILL(it) || S.dupOf?.has(it.id)) return null;
   if (it.pid) return 'linked';
   if (rec ? ta0(it, rec) : (it.trip && it.trip !== 'none') || isRideTx(it)) return 'trip';
   if (geoOf(it)) return 'placed';
@@ -2392,7 +2492,7 @@ async function persistGpsVisits0(date, rec, only) {
     if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; }
     it.pid = null; delete it.link; delete it.linkWhy; it.t = it.day + 'T00:00'; it.allDay = true; await dbPut('items', it);
   }
-  const its = (S.byDay.get(date) || []).filter(it => it.kind === 'transaction' && !it.pid && it.link !== 'none' && !(it.trip && it.trip !== 'none') && !S.recurring?.has(it.id) && !S.dupOf?.has(it.id) && geoOf(it) && (!only || only(it)));
+  const its = (S.byDay.get(date) || []).filter(it => it.kind === 'transaction' && !it.pid && it.link !== 'none' && !(it.trip && it.trip !== 'none') && !S.offDay?.has(it.id) && !S.dupOf?.has(it.id) && geoOf(it) && (!only || only(it)));
   if (!its.length || !rec?.v) return 0;
   let n = 0, dayChanged = false, routes = null;
   for (const it of its) {
@@ -2651,7 +2751,7 @@ function openGeoList() {
   const groups = () => {
     const m = new Map();
     for (const it of S.items.values()) {
-      if (it.kind !== 'transaction' || S.recurring?.has(it.id) || S.dupOf?.has(it.id)) continue;
+      if (it.kind !== 'transaction' || S.offDay?.has(it.id) || S.dupOf?.has(it.id)) continue;
       const k = geoKeyFor(it.title) || shopKey(it.title); if (!k) continue;
       const g = m.get(k) || {k, title: it.title, n: 0, open: 0, linked: 0};
       g.n++; if (it.pid) g.linked++; else if (!it.trip || it.trip === 'none') g.open++;
@@ -3115,7 +3215,7 @@ function openAct(rec, i) {
       <dt>Google said</dt><dd>${mode(a.mode).i} ${esc(mode(a.mode).l)}${fix && fix.m !== a.mode ? ' · <b>you changed it</b>' : ''}</dd></dl>
     ${iss ? `<div class="warnbox">⚠︎ ${esc(iss.msg)}. ${iss.sug ? `Probably <b>${mode(iss.sug).i} ${esc(mode(iss.sug).l)}</b>?` : ''}${iss.dist != null ? `Probably a GPS glitch. <button id="aDist">Use straight-line distance (${fmtKm(iss.dist)})</button>` : ''}</div>` : ''}
     ${(() => { const day = dayOf(a.s), its = [...(S.byDay.get(day) || []), ...(dayOf(a.e) !== day ? S.byDay.get(dayOf(a.e)) || [] : [])].filter(i => i.kind === 'transaction');
-      const mine = its.filter(i => tripFor(i, rec.a)?.a === a), free = its.filter(i => !mine.includes(i) && !i.pid && !S.recurring?.has(i.id));
+      const mine = its.filter(i => tripFor(i, rec.a)?.a === a), free = its.filter(i => !mine.includes(i) && !i.pid && !S.offDay?.has(i.id));
       return `<h3>Purchases</h3>${mine.length ? `<div class="attached">${mine.map(i => `<span class="att" data-tid="${i.id}">💳 ${esc(i.title)} <b>${esc(i.meta?.Amount || '')}</b></span>`).join('')}</div>` : '<p class="mute"><small>No purchase linked to this trip.</small></p>'}
         ${free.length ? `<div class="btns"><select id="aTx"><option value="">— link a purchase from this day —</option>${free.map(i => `<option value="${i.id}">${i.allDay ? '' : hm(i.t) + ' '}${esc(i.title)} · ${esc(i.meta?.Amount || '')}</option>`).join('')}</select><button id="aTxLink">Link</button></div>` : ''}`; })()}
     <h3>Means of transport</h3>
