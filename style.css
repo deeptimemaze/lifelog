@@ -586,3 +586,4 @@ html.dark .dayhead.m-concert{--sky1:#1a0f2e;--sky2:#4a1f52;--tink:#fbf0ff}
 #dFeed li.npline .att.off{opacity:.55;text-decoration:line-through}
 :root{--mc-car:#ba7517}
 .money .mtot .k-car{border-color:var(--mc-car)}.mcard.c-car{border-left:3px solid var(--mc-car)}
+.catbox .btns{margin-top:.4em;display:flex;gap:.4em;flex-wrap:wrap}

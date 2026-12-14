@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 74, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 75, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -275,7 +275,7 @@ const BILL_TAGS = /bostad|internet|tv\/film|telefoni|fack|bredband|bankavgift|l�
 const NOT_BILL_TAGS = /^(lunch|livsmedel|restaurang|restarurang|kläder|hemelektronik|hem\/hushåll)/i;
 function findRecurring() {
   const by = new Map(), BF = S.billFix || {};
-  S.recurring = new Set(); S.recurPayee = new Map();
+  S.recurring = new Set(); S.recurPayee = new Map(); txCatCache.clear(); tagHist = null;
   const mine = new Map();
   for (const it of S.items.values()) {
     if (it.kind !== 'transaction' || S.dupOf?.has(it.id)) continue;
@@ -333,8 +333,9 @@ const CAR_SUBS = [['Parking', /parkering|park\b|park(?=[^a-z])|easy ?park|betala
   ['Fuel', /drivmedel|bensin|diesel|laddning|circle ?k|okq8|preem|\bst1\b|\bingo\b|statoil|\bshell\b/i], ['Car wash', /tvätt/i], ['Service and inspection', /service|besiktning|däck|verkstad|mekonomen|bilprovning|reparation/i],
   ['Insurance and tax', /försäkring|fordonsskatt|skatt/i], ['Buying and leasing', /handpenning|leasing|billån|volvokort|^bil$/i]];
 const carSub = it => { const c = (it.meta?.Category || '').replace(/^bil\s*\/?\s*/i, ''); return (c && CAR_SUBS.find(([, re]) => re.test(c)) || CAR_SUBS.find(([, re]) => re.test(it.title)) || ['Other'])[0]; };
+const CASH_TX = it => /kontantuttag|automatuttag/i.test(catText(it)) || /^(automatuttag|bankomat|uttag)\b/i.test(it.title || '');
 function moneyKind(it) {
-  if (CARD_BILL(it)) return 'transfer';
+  if (CARD_BILL(it) || CASH_TX(it)) return 'transfer';
   if (isCarTx(it)) return 'car';
   if (S.recurring.has(it.id)) return NOT_FIXED(it) && !it.pid ? 'noplace' : 'bill';
   return placelessTx(it) ? 'noplace' : 'place';
@@ -1446,6 +1447,73 @@ const NOPLACE_GROUPS = [['Online shopping', /ebay|tradera|discogs|amazon|bandcam
   ['Travel and transport', /kollektivtrafik|lokaltrafik|airbnb|booking|hotel|flyg|resor/i],
   ['Services and fees', /internettjänst|försäkring|avgift|bank|skatt|studie|tidal|spotify|microsoft|google|apple|itunes/i]];
 const groupOf = (i, G) => { const t = i.title + ' ' + (i.tags || []).join(' ') + ' ' + (i.meta?.Category || ''); return (G.find(([, re]) => re.test(t)) || ['Other'])[0]; };
+// ---- Purchase categories: English, by what you bought. Your Swedish categories stay as they are underneath;
+// each maps to one of these (the first rule that fits), and your own choice (it.cat2) always wins.
+const TXCATS = {groceries: ['🛒', 'Groceries'], eating: ['🍽', 'Eating out'], alcohol: ['🍷', 'Alcohol'], records: ['💿', 'Records and music'], clothes: ['👕', 'Clothes and shoes'],
+  home: ['🛋', 'Home and furniture'], electronics: ['🖥', 'Electronics and photo'], hobbies: ['📚', 'Books, games and hobbies'], culture: ['🎭', 'Culture and outings'],
+  health: ['💊', 'Health'], car: ['🚗', 'Car'], travel: ['🚆', 'Travel and transport'], housing: ['🏠', 'Housing'], insurance: ['🛡', 'Insurance'], subscriptions: ['📶', 'Subscriptions'],
+  kids: ['🧸', 'Kids'], gifts: ['🎁', 'Gifts and donations'], fees: ['🏦', 'Fees, loans and tax'], cash: ['💵', 'Cash withdrawal'], cardbill: ['💳', 'Card bill'], other: ['📦', 'Other']};
+const txCatL = k => TXCATS[k]?.[1] || k, txCatI = k => TXCATS[k]?.[0] || '📦';
+// rules on your category (main / sub), in order
+const CAT_RULES = [['cash', /kontantuttag|automatuttag/i], ['alcohol', /alkohol/i], ['insurance', /försäkring/i], ['housing', /^bostad/i],
+  ['kids', /barnomsorg|\bbarn\b|simskola|skolfoto|leksaker/i], ['gifts', /gåva|present|donation|insamling|minnesstund/i],
+  ['fees', /bankavgift|studielån|^lån|\/ ?lån|ränta|skatt$|^skatt|^fack|medlemsavgift|a-kassa|vadslagning|bingo/i],
+  ['subscriptions', /telefoni|bredband|streaming|internettjänst|nyheter|papperstidning|tidskrift|tv\/film|molntjänst|program|släktforskning|generativ|patreon|\d{3}-\d{5,}/i],
+  ['travel', /kollektivtrafik|taxi|semester|hotell|flyg|hyrbil|resor|resväska|\bpass$|månadskort|reskassa|terminskort/i],
+  ['records', /skivor|^musik$|vinyl/i], ['eating', /restaurang|restarurang|^lunch|fika|glass|after work|middag/i], ['groceries', /^livsmedel/i],
+  ['clothes', /^kläder|skor|väska|plånbok|solglasögon|klockor|klockservice/i], ['home', /hem\/hushåll|möbler|julgran|konst|garderob|toalett/i],
+  ['electronics', /hemelektronik|fotografering|kamera|stativ|digitalisering|^övrigt \/ telefon$/i],
+  ['hobbies', /böcker|e-böcker|\bspel\b|pokémon|modeller|pennor|fiskekort|cykel|tradera|annons/i], ['culture', /^kultur|museum|\bbio\b|konsert|teater|\bbad$|nöjen/i],
+  ['health', /apotek|^vård|tandläkare|glasögon/i]];
+// rules on the shop's name, for "Övrigt" and purchases without a category
+const NAME_CAT2 = [['cash', /^(automatuttag|bankomat|uttag)\b/i], ['fees', /bankavgift|handelsbanken finans|ikano|klarna|sparbanksgiro|resurs bank|santander/i], ['subscriptions', /kontantkort|patreon/i],
+  ['culture', /videomix|video ?town|gröna lund|liseberg|skansen|cinema/i], ['health', /viktväktarna|friskis|gym\b/i], ['groceries', /\bica\b|hemk[oö]p|coop|willys|lidl|city ?gross|mathem|netto\b|pressbyrån|7-?eleven|rix mix/i], ['alcohol', /systembolag/i], ['health', /apotek|optik|synsam|specsavers/i],
+  ['eating', /restaurang|dunkin|starbucks|pizz|sushi|burger|caf[eé]|bistro|happyorder|kebab|thai|grill|ramen|italienaren|trattoria|bageri|konditori|espresso|kaffe/i],
+  ['travel', /lokaltrafik|arlanda ?express|\bsj\b|västtrafik|flixbus|taxi|uber|bolt\b|hotel|airbnb|booking|norwegian|\bsas\b|ryanair/i],
+  ['records', /skiv|records|vinyl|discogs|bandcamp|bengans/i], ['hobbies', /bokhandel|bokia|nk-papper|bookbinders|akademibok|adlibris|bokus|panduro|pen store|kreatima|alphaspel|science fiction|lekia|games workshop|hobby/i],
+  ['home', /biltema|jula|clas ohlson|bauhaus|ikea|gallerix|byggmax|hornbach|rusta|jysk|hemtex/i], ['kids', /\bbrio\b|briobutiken/i], ['culture', /museum|kaknästornet|biograf|\bbio\b|filmstaden|teater|tickster|ticketmaster/i],
+  ['gifts', /greenpeace|unicef|röda korset insamling|läkare utan gränser|wwf/i], ['subscriptions', /spotify|netflix|hbo|disney|youtube|tidal|viaplay|tele2|telia|telenor|halebop|comviq/i]];
+const PLACE_CAT2 = {grocery: 'groceries', alcohol: 'alcohol', restaurant: 'eating', cafe: 'eating', fastfood: 'eating', bar: 'eating', records: 'records', clothes: 'clothes',
+  furniture: 'home', diy: 'home', electronics: 'electronics', games: 'hobbies', books: 'hobbies', museum: 'culture', cinema: 'culture', theatre: 'culture', music: 'culture', sights: 'culture',
+  gallery: 'culture', pharmacy: 'health', dentist: 'health', health: 'health', hotel: 'travel', airport: 'travel', station: 'travel', fuel: 'car', car: 'car', parking: 'car'};
+const catText = it => (it.meta?.Category || '').trim() || (it.tags || []).join(' / ');
+const txCatCache = new Map();
+// {cat, src: 'you' | 'category' | 'name' | 'place' | 'shop' | 'none', from}
+function txCat(it) {
+  if (it.cat2 && TXCATS[it.cat2]) return {cat: it.cat2, src: 'you'};
+  if (txCatCache.has(it.id)) return txCatCache.get(it.id);
+  let r = null;
+  const c = catText(it), tag = (it.tags || [])[0];
+  if (CARD_BILL(it)) r = {cat: 'cardbill', src: 'name', from: c};
+  else if (isCarTx(it)) r = {cat: 'car', src: c ? 'category' : 'name', from: c};
+  else if (tag && tag !== (it.meta?.Category || '').split(' / ')[0] && it.tagBy === 'you') { const m = CAT_RULES.find(([, re]) => re.test(tag)); if (m) r = {cat: m[0], src: 'you', from: tag}; }
+  if (!r && c) { const m = CAT_RULES.find(([, re]) => re.test(c)); if (m) r = {cat: m[0], src: 'category', from: c}; }
+  if (!r) { const m = NAME_CAT2.find(([, re]) => re.test(it.title || '')); if (m) r = {cat: m[0], src: 'name', from: c}; }
+  if (!r) { const pc = it.pid ? placeCat(S.places.get(rootOf(it.pid))) : nameCat(it.title); if (PLACE_CAT2[pc]) r = {cat: PLACE_CAT2[pc], src: 'place', from: c}; }
+  if (!r) r = {cat: 'other', src: c ? 'category' : 'none', from: c};
+  txCatCache.set(it.id, r); return r;
+}
+// who it was for, when your categories say so ("Kläder / T-shirt till Ivan", "Telefoni / Sigge"), or you set it
+const FOR_WHO = ['Ivan', 'Sigge'];
+function forWho(it) {
+  if (it.forWho !== undefined) return it.forWho || null;
+  const c = (it.meta?.Category || '') + ' ' + (/^\p{Lu}\p{Ll}+( \p{Lu}\p{Ll}+)?$/u.test(it.title || '') ? it.title : ''); return FOR_WHO.find(n => new RegExp('\\b' + n + 's?\\b', 'i').test(c)) || null;
+}
+const isOwed = it => /^utlägg/i.test(it.meta?.Category || (it.tags || [])[0] || '');      // paid for someone else, to be paid back
+// eating out: the kind of place, from your sub-categories, the restaurant you set, or its name
+const EAT_TYPES = {grocery: 'Lunch from a food shop', pizza: 'Pizza', burgers: 'Burgers and fast food', thai: 'Thai', indian: 'Indian', japanese: 'Sushi and Japanese', asian: 'Other Asian', lunch: 'Lunch restaurant',
+  cafe: 'Café and fika', icecream: 'Ice cream', bar: 'Bar and after work', dinner: 'Dinner out', restaurant: 'Restaurant'};
+const EAT_RULES = [['grocery', /\bica\b|coop|hemk[oö]p|willys|lidl|k-märkt|pressbyrån/i], ['pizza', /pizz/i], ['burgers', /hamburgare|burger|taco|subway|mcdonald|\bmax\b|kfc|sibylla|kebab|falafel|korv|five guys|shake shack/i], ['thai', /\bthai|mae nam/i], ['indian', /indisk|indian|tandoori|curry|ellora|masala/i],
+  ['japanese', /sushi|ramen|japansk|izakaya|udon|\bumi\b|mirai|baima|totemo/i], ['asian', /pong\b|nooshi|kines|asiat|vietnam|pho\b|korean|koreansk|wok|dumpling|dim sum|bao/i],
+  ['icecream', /glass|gelato|ice cream/i], ['cafe', /fika|starbucks|creme|systrarna|caf[eé]|kaffe|espresso|bageri|konditori|coffee/i], ['bar', /ballbreaker|\böl\b|after work|\bbar\b|\bpub\b|brewery|bryggeri/i],
+  ['dinner', /middag|julbord|steakhouse|brasseri|bistrot?\b/i], ['lunch', /^lunch|restaurang|wkb|horisont|t64|crane garden|cupolen/i]];
+function eatType(it, pid) {
+  const p = pid ? S.places.get(rootOf(pid)) : it?.pid ? S.places.get(rootOf(it.pid)) : null;
+  if (p?.eatType) return p.eatType;
+  const sub = (it?.meta?.Category || '').split(' / ').slice(1).join(' ');
+  for (const t of [sub, p ? placeName(p.id) : '', it?.title || '']) { if (!t) continue; const m = EAT_RULES.find(([, re]) => re.test(t)); if (m) return m[0]; }
+  const pc = p && placeCat(p); return pc === 'cafe' ? 'cafe' : pc === 'bar' ? 'bar' : pc === 'fastfood' ? 'burgers' : 'restaurant';
+}
 // a category for a purchase without one: what you've tagged this shop before, else what the name says
 const NAME_TAGS = [[/\bica\b|hemk[oö]p|coop|willys|lidl|city ?gross|mathem|livsmedel|matbutik|netto\b/i, 'Livsmedel'], [/systembolag/i, 'Alkohol'], [/apotek/i, 'Apotek'],
   [/restaurang|pizz|sushi|burger|caf[eé]|bistro|happyorder|kebab|thai|grill|ramen|italienaren|trattoria|bageri|konditori|espresso|kaffe/i, 'Restaurang/Café'],
@@ -1454,22 +1522,27 @@ const NAME_TAGS = [[/\bica\b|hemk[oö]p|coop|willys|lidl|city ?gross|mathem|livs
 const CAT_TAGS = {grocery: 'Livsmedel', alcohol: 'Alkohol', restaurant: 'Restaurang/Café', cafe: 'Restaurang/Café', fastfood: 'Restaurang/Café', bar: 'Restaurang/Café', clothes: 'Kläder',
   electronics: 'Hemelektronik', furniture: 'Hem/Hushåll/Heminredning', diy: 'Hem/Hushåll/Heminredning', records: 'Musik', pharmacy: 'Apotek', fuel: 'Bil', car: 'Bil', parking: 'Bil', museum: 'Kultur', cinema: 'Kultur', theatre: 'Kultur'};
 let tagHist = null;
+// a purchase nothing could place: what you've put earlier purchases from this shop under
 function suggestTag(it) {
-  if (!tagHist) { tagHist = new Map(); for (const o of S.items.values()) if (o.kind === 'transaction' && o.tags?.length) { const k = shopKey(o.title); if (!k) continue; const m = tagHist.get(k) || new Map(); m.set(o.tags[0], (m.get(o.tags[0]) || 0) + 1); tagHist.set(k, m); } }
+  if (!tagHist) { tagHist = new Map(); for (const o of S.items.values()) if (o.kind === 'transaction') { const r = txCat(o); if (r.src === 'none') continue; const k = shopKey(o.title); if (!k) continue; const m = tagHist.get(k) || new Map(); m.set(r.cat, (m.get(r.cat) || 0) + 1); tagHist.set(k, m); } }
   const h = tagHist.get(shopKey(it.title));
-  if (h) { const [tag, n] = [...h].sort((a, b) => b[1] - a[1])[0]; return {tag, why: `${n} earlier purchase${n > 1 ? 's' : ''} from this shop tagged so`}; }
-  const nt = NAME_TAGS.find(([re]) => re.test(it.title)); if (nt) return {tag: nt[1], why: 'from the shop name'};
-  const pc = it.pid ? placeCat(S.places.get(rootOf(it.pid))) : nameCat(it.title); if (CAT_TAGS[pc]) return {tag: CAT_TAGS[pc], why: `the place counts as ${(CATS[pc]?.l || pc).toLowerCase()}`};
+  if (h) { const [tag, n] = [...h].sort((a, b) => b[1] - a[1])[0]; return {tag, why: `${n} earlier purchase${n > 1 ? 's' : ''} from this shop`}; }
   return null;
 }
-function allTags() { const c = new Map(); for (const o of S.items.values()) if (o.kind === 'transaction') for (const t of o.tags || []) c.set(t, (c.get(t) || 0) + 1); return [...c].filter(([t, n]) => n >= 3 && !/^restarurang/i.test(t)).map(([t]) => t).sort((a, b) => a.localeCompare(b, 'sv')); }
-async function setTxTag(id, tag) {
-  const it = S.items.get(id); if (!it || !tag) return;
-  it.tags = [tag, ...(it.tags || []).slice(1).filter(t => t !== tag)]; it.tagBy = 'you'; it.updated = Date.now(); await dbPut('items', it);
-  tagHist = null; S.txP = null; indexItems(); toast(`“${it.title}” is now #${tag}`); route();
+const allTags = () => Object.keys(TXCATS);
+async function setTxTag(id, cat) {
+  const it = S.items.get(id); if (!it || !cat) return;
+  it.cat2 = cat; it.updated = Date.now(); await dbPut('items', it);
+  txCatCache.clear(); tagHist = null; S.txP = null; indexItems(); toast(`“${it.title}” is now ${txCatL(cat)}`); route();
+}
+async function setForWho(id, who) {
+  const it = S.items.get(id); if (!it) return;
+  it.forWho = who || ''; it.updated = Date.now(); await dbPut('items', it); toast(who ? `“${it.title}” was for ${who}` : `“${it.title}” was for you`); route();
 }
 document.addEventListener('click', e => { const b = e.target.closest?.('[data-tagacc]'); if (b) { e.preventDefault(); setTxTag(b.dataset.tagacc, b.dataset.sugtag); } });
-document.addEventListener('change', e => { const s = e.target.closest?.('select[data-tagset]'); if (s && s.value) setTxTag(s.dataset.tagset, s.value); });
+document.addEventListener('change', e => { const s = e.target.closest?.('select[data-tagset]'); if (s && s.value) setTxTag(s.dataset.tagset, s.value);
+  const w = e.target.closest?.('select[data-forwho]'); if (w) setForWho(w.dataset.forwho, w.value);
+ });
 function moneySection(ym, {other, bills, noplace, transfers, cars = [], tx}) {
   if (!tx.length) return '';
   const sum = a => a.reduce((t, i) => t + amountOf(i), 0);
@@ -1479,13 +1552,15 @@ function moneySection(ym, {other, bills, noplace, transfers, cars = [], tx}) {
   const who = (list, f) => { const m = new Map(); for (const i of list) { const k = f(i); if (!m.has(k)) m.set(k, new Set()); m.get(k).add(i.title.replace(/\s+\d[\d ,.-]*$/, '')); } return m; };
   const list = (items) => `<details><summary class="mute"><small>All ${items.length}</small></summary><table class="mtable small">${[...items].sort((a, b) => amountOf(b) - amountOf(a)).map(i => `<tr><td>${esc(i.title)} <span class="mute"><small>${esc((i.tags || [])[0] || '')}</small></span></td><td><a href="#/day/${i.day}">${+i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}</table></details>`;
   const card = (cls, h, sub, total, body, note) => `<div class="card mcard ${cls}"><div class="chead"><h3>${h}</h3><small>${sub}</small></div>${body}${note ? `<p class="mute"><small>${note}</small></p>` : ''}</div>`;
-  const placeBy = by(other, i => (i.tags || [])[0] || 'Untagged');
+  const placeBy = by(other, i => txCatI(txCat(i).cat) + ' ' + txCatL(txCat(i).cat));
+  const eat = other.filter(i => txCat(i).cat === 'eating'), eatBy = by(eat, i => EAT_TYPES[eatType(i)]);
+  const whoBy = by(tx.filter(i => forWho(i) && S.money?.get(i.id) !== 'transfer'), forWho);
   const billBy = by(bills, i => groupOf(i, BILL_GROUPS)), npBy = by(noplace, i => groupOf(i, NOPLACE_GROUPS)), npWho = who(noplace, i => groupOf(i, NOPLACE_GROUPS));
   // the Amex purchases the payment covers: last month's, already counted one by one
   const prev = (() => { const d = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5) - 2, 1)); return d.toISOString().slice(0, 7); })();
   const amexPrev = [...S.items.values()].filter(i => i.kind === 'transaction' && i.day.startsWith(prev) && /american express/i.test(i.meta?.['Paid with'] || '') && S.money?.get(i.id) !== 'transfer');
   // untagged purchases this month, with a guess
-  const untagged = tx.filter(i => !(i.tags || []).length && S.money?.get(i.id) !== 'transfer');
+  const untagged = tx.filter(i => txCat(i).src === 'none' && S.money?.get(i.id) !== 'transfer');
   const tagOpts = allTags();
   return `<div class="money">
     <div class="totals mstats mtot">
@@ -1493,20 +1568,21 @@ function moneySection(ym, {other, bills, noplace, transfers, cars = [], tx}) {
       ${cars.length ? `<div class="k-car"><b>${fmtMoney(sum(cars))}</b><span>car · ${cars.length}</span></div>` : ''}
       <div class="k-bill"><b>${fmtMoney(sum(bills))}</b><span>bills · ${bills.length}</span></div>
       <div class="k-np"><b>${fmtMoney(sum(noplace))}</b><span>paid without a place · ${noplace.length}</span></div>
-      ${transfers.length ? `<div class="k-tr"><b>${fmtMoney(sum(transfers))}</b><span>not counted · card bill</span></div>` : ''}
+      ${transfers.length ? `<div class="k-tr"><b>${fmtMoney(sum(transfers))}</b><span>not counted · card bill and cash</span></div>` : ''}
     </div>
     <div class="mgrid">
-    ${other.length ? card('c-place', 'Out and about', 'shown on the days, in the timeline', sum(other), `<table class="mtable">${rows(placeBy, 'var(--mc-place)')}</table>`, 'Purchases at a place. The spending chart shows only these.') : ''}
+    ${other.length ? card('c-place', 'Out and about', 'shown on the days, in the timeline', sum(other), `<table class="mtable">${rows(placeBy, 'var(--mc-place)')}</table>`, `Purchases at a place. The spending chart shows only these.${whoBy.size ? ' For others this month: ' + [...whoBy].map(([w, v]) => `${esc(w)} ${fmtMoney(v)}`).join(', ') + '.' : ''}`) : ''}
+    ${eat.length >= 3 ? card('c-place', 'Eating out', `${eat.length} times`, sum(eat), `<table class="mtable">${rows(eatBy, 'var(--mc-place)')}</table>`, 'By kind of place: from your bank sub-categories, the restaurant (set it in the place window), or its name. Lunch is counted by the time, not here.') : ''}
     ${cars.length ? card('c-car', 'Car', 'wherever it was paid', sum(cars), `<table class="mtable">${rows(by(cars, carSub), 'var(--mc-car)')}</table>${list(cars)}`,
       'Parking, tolls, fuel, car wash, service, insurance and tax. Parking is never a bill. Fuel at a station and parking at a visit stay in the day timeline; app payments become one line on the day.') : ''}
     ${bills.length ? card('c-bill', 'Bills and subscriptions', 'fixed costs, once a month', sum(bills), `<table class="mtable">${rows(billBy, 'var(--mc-bill)')}</table>${list(bills)}`, `Payments that come back every month. <button data-bills>Manage bills…</button>`) : ''}
     ${noplace.length ? card('c-np', 'Paid without a place', 'kept out of the timeline', sum(noplace), `<table class="mtable">${rows(npBy, 'var(--mc-np)')}</table>${list(noplace)}`,
       `${[...npWho].sort((a, b) => (npBy.get(b[0]) || 0) - (npBy.get(a[0]) || 0)).slice(0, 2).map(([, w]) => [...w].slice(0, 3).join(', ')).join(' · ')}. Not bills, just not tied to a place. On the day page they shrink to one line.`) : ''}
-    ${transfers.length ? card('c-tr', 'Not counted', 'paying the card bill', sum(transfers), `<table class="mtable small">${transfers.map(i => `<tr><td>${esc(i.title)}</td><td><a href="#/day/${i.day}">${+i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}</table>`,
-      `What you paid with the card is already counted purchase by purchase, so the bill isn't counted again. Your bank files list ${fmtMoney(sum(amexPrev))} of American Express purchases in ${new Date(prev + '-15T12:00').toLocaleDateString(LANG, {month: 'long'})}${sum(amexPrev) < sum(transfers) * 0.5 ? ': less than the bill, so some card purchases may be missing from your bank files' : ''}.`) : ''}
+    ${transfers.length ? card('c-tr', 'Not counted', 'card bill and cash withdrawals', sum(transfers), `<table class="mtable small">${transfers.map(i => `<tr><td>${esc(i.title)}</td><td><a href="#/day/${i.day}">${+i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}</table>`,
+      `Cash is counted when you take it out of the account, not as spending. What you paid with the card is already counted purchase by purchase, so the bill isn't counted again. Your bank files list ${fmtMoney(sum(amexPrev))} of American Express purchases in ${new Date(prev + '-15T12:00').toLocaleDateString(LANG, {month: 'long'})}${sum(amexPrev) < sum(transfers) * 0.5 ? ': less than the bill, so some card purchases may be missing from your bank files' : ''}.`) : ''}
     ${untagged.length ? card('c-tag', 'Needs a category', `${untagged.length} purchase${untagged.length > 1 ? 's' : ''}`, 0, `<table class="mtable small tagfix">${untagged.sort((a, b) => a.day < b.day ? -1 : 1).map(i => { const g = suggestTag(i);
       return `<tr><td>${esc(i.title)} <span class="mute"><small>· <a href="#/day/${i.day}">${+i.day.slice(8)}</a> · ${esc(i.meta?.Amount || '')}</small></span></td><td>${g ? `<button class="chip sug" data-tagacc="${esc(i.id)}" data-sugtag="${esc(g.tag)}" title="${esc(g.why)}">${esc(g.tag)}?</button>` : ''}<select data-tagset="${esc(i.id)}"><option value="">${g ? 'other…' : 'pick a category'}</option>${tagOpts.map(t => `<option>${esc(t)}</option>`).join('')}</select></td></tr>`; }).join('')}</table>`,
-      'Suggested from earlier purchases at the same shop, or from the shop name. Click a suggestion to accept it.') : ''}
+      'Nothing about these says what they were. Where you have bought from the shop before, that is suggested; click it to accept.') : ''}
     </div></div>`;
 }
 async function renderMonth(ym) {
@@ -1578,10 +1654,10 @@ async function renderMonth(ym) {
   // purchases that stand out: well above what you usually spend in that category
   if (!S.txP) {
     const byTag = new Map();
-    for (const it of S.items.values()) if (it.kind === 'transaction' && S.money?.get(it.id) === 'place') { const t = (it.tags || [])[0] || '-'; if (!byTag.has(t)) byTag.set(t, []); byTag.get(t).push(amountOf(it)); }
+    for (const it of S.items.values()) if (it.kind === 'transaction' && S.money?.get(it.id) === 'place') { const t = txCat(it).cat; if (!byTag.has(t)) byTag.set(t, []); byTag.get(t).push(amountOf(it)); }
     S.txP = new Map([...byTag].map(([t, a]) => { a.sort((x, y) => x - y); return [t, {p90: a[Math.floor(a.length * 0.9)] || 0, med: a[Math.floor(a.length / 2)] || 0}]; }));
   }
-  const outliers = other.map(i => { const st = S.txP.get((i.tags || [])[0] || '-') || {p90: 0, med: 0}; return {i, a: amountOf(i), st}; })
+  const outliers = other.map(i => { const st = S.txP.get(txCat(i).cat) || {p90: 0, med: 0}; return {i, a: amountOf(i), st}; })
     .filter(x => x.a >= 500 && x.a >= Math.max(x.st.p90 * 1.5, x.st.med * 4)).sort((x, y) => y.a - x.a).slice(0, 8);
   const concerts = items.filter(i => i.kind === 'concert');
   const photos = items.filter(i => i.kind === 'photo').length + dates.reduce((t, d) => t + (S.ppSum?.[d]?.n || 0), 0);
@@ -1630,7 +1706,7 @@ async function renderMonth(ym) {
       <table class="mtable">${[...lunchBy.values()].sort((a, b) => b.n - a.n).map(o => `<tr><td>${o.pid ? placeIcon(o.pid) : '💳'} ${esc(o.name)}</td>${barTd(o.n, lunchMax)}<td>${o.n}×</td><td>${o.sum ? fmtMoney(o.sum) : ''}</td></tr>`).join('')}</table>
       <p class="mute"><small>From lunch-time visits Google recorded, lunches worked out from purchases, and lunch purchases without a visit.</small></p>` : '')}
     ${card('Special restaurants', special.length ? `<ol class="mlist">${special.map(x => `<li>${placeIcon(x.pid)} <b>${esc(placeName(x.pid))}</b> <span class="mute">· ${dl(x.d)}${x.first ? ' · first visit' : ''} · ${S.places.get(x.pid).en} visit${S.places.get(x.pid).en > 1 ? 's' : ''} in all</span></li>`).join('')}</ol>` : '')}
-    ${card('Purchases that stand out', outliers.length ? `<ol class="mlist">${outliers.map(x => `<li><b>${esc(x.i.title)}</b> ${fmtMoney(x.a)} <span class="mute">· ${dl(x.i.day)} · ${esc((x.i.tags || [])[0] || '')}${x.st.med ? ` · you usually spend about ${fmtMoney(x.st.med)}` : ''}</span></li>`).join('')}</ol>` : '')}
+    ${card('Purchases that stand out', outliers.length ? `<ol class="mlist">${outliers.map(x => `<li><b>${esc(x.i.title)}</b> ${fmtMoney(x.a)} <span class="mute">· ${dl(x.i.day)} · ${esc(txCatL(txCat(x.i).cat))}${x.st.med ? ` · you usually spend about ${fmtMoney(x.st.med)}` : ''}</span></li>`).join('')}</ol>` : '')}
     </div>`;
 }
 // ---- Day themes: the day's weather, what kind of day it was, where, and what stood out, as a title and a sky
@@ -2309,9 +2385,13 @@ async function openItem(id) {
     <h2>${esc(it.title || it.fname || K.l)}</h2>
     ${it.url ? `<p><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a></p>` : ''}
     ${it.text ? (it.kind === 'email' ? `<pre class="mail">${esc(it.text)}</pre>` : `<p style="white-space:pre-wrap">${esc(it.text)}</p>`) : ''}
-    ${it.kind === 'transaction' ? (() => { const g = !it.tags?.length && suggestTag(it);
-      return `<p class="tagline">${(it.tags || []).map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}${g ? ` <button class="chip sug" data-tagacc="${esc(it.id)}" data-sugtag="${esc(g.tag)}" title="${esc(g.why)}">#${esc(g.tag)}?</button>` : ''}
-        <select data-tagset="${esc(it.id)}" class="tagpick"><option value="">${it.tags?.length ? 'Change category…' : 'Pick a category…'}</option>${allTags().map(t => `<option>${esc(t)}</option>`).join('')}</select></p>`; })()
+    ${it.kind === 'transaction' ? (() => { const r = txCat(it), g = r.src === 'none' && suggestTag(it), who = forWho(it), et = r.cat === 'eating' ? eatType(it) : null;
+      const why = r.src === 'you' ? 'set by you' : r.src === 'category' ? `from your category “${esc(r.from)}”` : r.src === 'name' ? 'from the shop name' : r.src === 'place' ? 'from the kind of place' : 'nothing says what it was';
+      return `<div class="linkbox catbox"><b>${txCatI(r.cat)} ${esc(txCatL(r.cat))}</b>${et ? ` · ${esc(EAT_TYPES[et])}` : ''}${isOwed(it) ? ' · <span class="mute">paid for someone, to be paid back</span>' : ''} <span class="mute"><small>(${why})</small></span>
+        ${g ? ` <button class="chip sug" data-tagacc="${esc(it.id)}" data-sugtag="${esc(g.tag)}" title="${esc(g.why)}">${esc(txCatL(g.tag))}?</button>` : ''}
+        <div class="btns"><select data-tagset="${esc(it.id)}" class="tagpick"><option value="">Change category…</option>${allTags().map(k => `<option value="${k}"${k === r.cat && r.src === 'you' ? ' selected' : ''}>${txCatI(k)} ${esc(txCatL(k))}</option>`).join('')}</select>
+        <select data-forwho="${esc(it.id)}" class="tagpick"><option value="">For: you</option>${FOR_WHO.map(n => `<option${who === n ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
+        ${it.tags?.length ? `<small class="mute">Your Swedish category: ${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}${it.meta?.Category && it.meta.Category !== it.tags[0] ? ' · ' + esc(it.meta.Category) : ''}</small>` : ''}</div>`; })()
       : it.tags?.length ? `<p>${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}</p>` : ''}
     <dl class="meta">${metaRows}${it.fname ? `<dt>File</dt><dd>${esc(it.fname)}${it.size ? ' · ' + (it.size / 1e6).toFixed(1) + ' MB' : ''}${!it.blob && it.kind !== 'photo' ? ' (not stored)' : ''}</dd>` : ''}
       ${it.ll && !it.pid ? `<dt>Location</dt><dd>${it.ll[0].toFixed(5)}, ${it.ll[1].toFixed(5)} <span class="mute">(${it.llSrc === 'timeline' ? 'from your timeline' : it.llSrc === 'manual' ? 'set by you' : 'from file'})</span></dd>` : ''}</dl>
@@ -2912,6 +2992,7 @@ async function openPlace(pid, ctx) {
     <div class="form"><label>Your name</label><input id="plName" value="${esc(p.name || '')}" placeholder="${esc(p.g?.name || 'e.g. Grandma\'s house')}">
       <label>Category</label><input id="plCat" list="catList" value="${esc(p.cat ? (CATS[p.cat]?.l || p.cat) : '')}" placeholder="${auto ? esc(cat(auto).l) + ' (' + autoSrc + ')' : 'Pick below or type your own'}">
       <datalist id="catList">${Object.values(CATS).map(c => `<option value="${esc(c.l)}">`).join('')}</datalist></div>
+    ${FOOD.has(p.cat || auto) ? `<label>Kind of restaurant</label><select id="plEat"><option value="">${esc(EAT_TYPES[eatType(null, pid)])} (worked out)</option>${Object.entries(EAT_TYPES).map(([k, l]) => `<option value="${k}"${p.eatType === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>` : ''}
     <div class="chips catchips">${Object.entries(CATS).map(([k, c]) => `<button type="button" data-c="${k}" class="${(p.cat || auto) === k ? 'on' : ''}">${c.i} ${esc(c.l)}</button>`).join('')}</div>
     <div class="btns"><button class="primary" id="plSave">Save</button>${!p.g ? '<button id="plGeo">Look up address</button>' : ''}
       <a href="https://www.google.com/maps/search/?api=1&query=${p.ll[0]},${p.ll[1]}${pid.startsWith('Ch') ? '&query_place_id=' + encodeURIComponent(pid) : ''}" target="_blank" rel="noopener"><button>Open in Google Maps</button></a></div>
@@ -2948,6 +3029,7 @@ async function openPlace(pid, ctx) {
     </details>
     <h3 style="margin-top:1em">Visits</h3>
     <div class="chips">${days.slice(0, 300).map(d => `<a href="#/day/${d}"><button>${d}</button></a>`).join('')}${days.length > 300 ? `<span class="mute">+${days.length - 300} more</span>` : ''}</div>`, b => {
+    $('#plEat', b)?.addEventListener('change', async e => { if (e.target.value) p.eatType = e.target.value; else delete p.eatType; await dbPut('places', p); toast(e.target.value ? `${placeName(pid)}: ${EAT_TYPES[e.target.value]}` : 'Worked out again'); });
     $$('.catchips button', b).forEach(btn => btn.onclick = () => { $('#plCat', b).value = CATS[btn.dataset.c].l; $$('.catchips button', b).forEach(x => x.classList.toggle('on', x === btn)); });
     $('#plSave', b).onclick = async () => {
       p.name = $('#plName', b).value.trim() || undefined;
