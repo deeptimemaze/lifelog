@@ -612,3 +612,11 @@ html.dark .dayhead.m-concert{--sky1:#1a0f2e;--sky2:#4a1f52;--tink:#fbf0ff}
 .ghab i{display:block;background:#639922;border-radius:3px 3px 0 0;min-height:1px}.ghab span{position:absolute;bottom:-1.3em;left:0;right:0;text-align:center;font-size:.72em;opacity:.7}
 .ghab.hrs{height:3.5em}
 @media (max-width:600px){.grow{grid-template-columns:minmax(0,1fr) 6.5em}.grow .gbar{grid-column:1/-1;grid-row:2}}
+/* other stores' receipts */
+.ostores .ohead, .ostores summary { display: grid; grid-template-columns: minmax(0, 2fr) 4.5em 6.5em 7.5em; gap: 8px; align-items: baseline; }
+.ostores .ohead { font-size: .8em; color: var(--mute); padding: 0 0 4px 1.1em; }
+.ostores summary { cursor: pointer; padding: 6px 0; border-top: 1px solid var(--line); list-style-position: outside; }
+.ostores summary > span:nth-child(n+2) { text-align: right; white-space: nowrap; }
+.ostores details > .gtab { margin: 2px 0 8px 1.1em; width: calc(100% - 1.1em); }
+@media (max-width: 520px) { .ostores .ohead, .ostores summary { grid-template-columns: minmax(0, 1fr) 2.5em 5.5em; } .ostores .ohead > :nth-child(4), .ostores summary > :nth-child(4) { display: none; } }
+.datagrid > .ostores { grid-column: 1 / -1; }

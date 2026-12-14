@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 77, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 78, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -819,7 +819,7 @@ async function importTimelineText(text, onProg = () => {}) {
   computeEff();
   onProg('Checking lunches that Google made last all afternoon…'); await cutAllLongLunches();
   if (Object.keys(S.shopGeo || {}).length) { onProg('Checking shops you placed on the map…'); await applyGeo(); }
-  if (S.rcpt?.size) { onProg('Placing your grocery receipts…'); indexItems(); await applyReceipts(); }
+  if (S.rcpt?.size) { onProg('Placing your receipts…'); indexItems(); await applyReceipts(); }
   onProg(`Done: ${days.size.toLocaleString()} days, ${places.size.toLocaleString()} places.`);
   return days.size;
 }
@@ -3207,8 +3207,8 @@ async function reassignVisits(raws, target) {
   await recomputeSummaries([...new Set(raws.flatMap(v => [dayOf(v.s), dayOf(v.e)]))]);
 }
 
-// ---------------------------------------------------------------- grocery receipts
-// ICA's digital receipts ("Kvittokopia" PDFs) hold plain text with positions: the store, the date and time, each line
+// ---------------------------------------------------------------- digital receipts
+// Receipt copies from Kivra ("Kvittokopia" PDFs, ICA's among them) hold plain text with positions: the store, the date and time, each line
 // with its barcode, price, quantity and sum, discounts and the card. A receipt adds detail and the exact time to the
 // bank purchase it matches; it is never counted as a cost of its own. Everything is read here, on the device.
 const PG = {
@@ -3228,6 +3228,19 @@ const PG_RULES = [
   ['pantry', /pasta|spaghetti|makaron|penne|fusilli|tagliatelle|\bris\b|jasmin|basmati|mjöl|socker|havregryn|gryn|flingor|müsli|musli|granola|buljong|fond|sås|ketchup|senap|majonnäs|majo|dressing|krydd|\bsalt|peppar|olja|vinäger|konserv|krossade|passata|tomatpuré|bönor|linser|kikärt|kokosmj|taco|tortilla|salsa|nudlar|soja|sylt|marmelad|honung|nutella|jordnötssmör|piri|curry|paprikapulv|kanel|vanilj|bakpulver|jäst|oliver|kapris|pesto|sambal|sriracha|tabasco|wasabi|teriyaki|bearnaise|hollandaise|sirap|kakao|risotto|couscous|bulgur|quinoa|ströbröd|panko|gelatin|russin|dadlar|torkad|cornflakes|special k|frukostfl|gröt|välling|barnmat|semp|nestle|ketchup|heinz|felix|kavli|santa maria|risifrutti|mannagryn|pommac|chili|spice|rub\b|sauce|bbq|chimichurri|aioli|dress|mirin|sesam|frön|timjan|rosmarin|oliv|noodle|ramyun|ramen|bucatini|maccaronetti|strozzapreti|fiocchi|radiatori|chilli|coconut milk|tärnad vitl|enchilada|fajita|guacamole|sweet chili|gochujang|harissa|tahini|hummus|kimchi|cajun|feferoni|spiskummin|garam|masala|stjärnanis|valnöt|pinjenöt|remoulad|pizzasås|pastasås|pizzadeg|jalfrezi|tortiglioni|girandole|fusilloni|mezze|nötkärn/],
   ['fruitveg', /frukt|banan|äpple|apelsin|clementin|mandarin|citron|lime|grape|vindruv|druvor|päron|melon|jordgubb|blåbär|hallon|björnbär|lingon|mango|ananas|kiwi|nektarin|persika|plommon|avokado|avocado|potatis|lök|purjo|tomat|gurka|sallad|isberg|ruccola|rucola|spenat|paprika|morot|morötter|broccoli|blomkål|kål\b|vitkål|rödkål|zucchini|aubergine|svamp|champinjon|ingefära|örter|persilja|dill|basilika|koriander|rädis|selleri|fänkål|sparris|majs|ärtor|sötpotatis|rödbet|palsternacka|squash|pumpa|granatäpple|fikon|physalis|groddar|bladspenat|salladsmix|cocktailtomat|gurkor|potatisar|druva|plocksallat|salladsk|sallat|vitlök|chilipeppar|jalapeno|shiitake|citrus|orange\b/],
 ];
+const CHAINS = [        // checked in this order: Apotek Hjärtat's receipts name the ICA Maxi they are in
+  {k: 'apotekhjartat', l: 'Apotek Hjärtat', re: /apotek ?hj(ä|a)rtat|apotekhjartat/i, tx: /apotek ?hj(ä|a)rtat/i},
+  {k: 'kjell', l: 'Kjell & Company', re: /kjell/i, tx: /kjell ?& ?c/i},
+  {k: 'stadium', l: 'Stadium', re: /stadium/i, tx: /stadium/i},
+  {k: 'ahlens', l: 'Åhléns', re: /åhl[eé]ns|ahlens/i, tx: /^(åhl[eé]ns|ahlens)/i},
+  {k: 'cervera', l: 'Cervera', re: /cervera/i, tx: /cervera/i},
+  {k: 'coop', l: 'Coop', re: /\bcoop\b/i, tx: /\bcoop\b/i, food: 1},
+  {k: 'willys', l: 'Willys', re: /willys/i, tx: /willys/i, food: 1},
+  {k: 'hemkop', l: 'Hemköp', re: /hemk(ö|o)p/i, tx: /hemk(ö|o)p/i, food: 1},
+  {k: 'lidl', l: 'Lidl', re: /\blidl\b/i, tx: /\blidl\b/i, food: 1},
+  {k: 'ica', l: 'ICA', re: /\bica\b|maxi\b|kvantum/i, tx: /\bica\b|maxi\b|kvantum/i, food: 1}];
+const chainOf = r => { const k = r.chain || 'ica'; return CHAINS.find(c => c.k === k) || {k, l: r.chainL || k, tx: {test: t => shopKey(t).split(' ').includes(k)}}; };
+const isFood = r => !!chainOf(r).food;
 const PG_ORDER = ['household', 'deposit', 'snacks', 'frozen', 'ready', 'drinks', 'dairy', 'bread', 'meat', 'pantry', 'fruitveg'];
 const pgKey = l => l.e || 'n:' + shopKey(l.n);
 const pgCache = new Map();
@@ -3262,8 +3275,9 @@ async function pdfTextItems(buf) {
   return out;
 }
 const rNum = s => { const n = parseFloat(String(s || '').replace(/\s/g, '').replace(',', '.')); return isFinite(n) ? n : null; };
-function parseIcaReceipt(items) {
-  if (!items.some(i => /^Kvittokopia/.test(i.s)) || !items.some(i => i.s.trim() === 'Beskrivning')) return null;
+function parseReceipt(items) {
+  if (!items.some(i => /^(Kvittokopia|Returkvitto)/.test(i.s)) || !items.some(i => i.s.trim() === 'Beskrivning')) return null;
+  const ret = items.some(i => /^Returkvitto/.test(i.s));      // a return: matched to the refund
   const rows = [];
   for (const it of [...items].sort((a, b) => a.p - b.p || b.y - a.y || a.x - b.x)) {
     const r = rows[rows.length - 1];
@@ -3274,56 +3288,66 @@ function parseIcaReceipt(items) {
   const date = val('Datum'), time = val('Tid').slice(0, 5);
   if (!/^\d{4}-\d\d-\d\d$/.test(date) || !/^\d\d:\d\d$/.test(time)) return null;
   const head = rows.findIndex(r => r.c.some(c => c.s.trim() === 'Beskrivning'));
-  const left = rows.slice(0, head).filter(r => r.p === 1 && !r.c.some(c => /^Kvittokopia/.test(c.s))).map(r => r.c.filter(c => c.x < 250).map(c => c.s.trim()).join(' ')).filter(Boolean);
+  const left = rows.slice(0, head).filter(r => r.p === 1 && !r.c.some(c => /^(Kvittokopia|Returkvitto)/.test(c.s))).map(r => r.c.filter(c => c.x < 250).map(c => c.s.trim()).join(' ')).filter(Boolean);
+  const ch = CHAINS.find(c => left.some(t => c.re.test(t))) || {k: shopKey(left[0] || 'store').split(' ')[0] || 'store', l: (left[0] || 'Store').split(/\s+/)[0]};
+  const ean = ch.k === 'ica' ? /^\d{6,}$/ : /^\d{4,}$/;
   const lines = []; let total = null, disc = 0, i = head + 1;
   for (; i < rows.length; i++) {
     const c = rows[i].c, txt = c.map(x => x.s.trim()).join(' ');
     if (c.some(x => x.s.trim() === 'Betalat')) { total = rNum(c.find(x => x.x > 470)?.s); break; }
-    if (c.some(x => x.s.trim() === 'Beskrivning') || !txt) continue;
+    if (c.some(x => x.s.trim() === 'Beskrivning') || !txt || /^Retur$/.test(txt)) continue;
     const col = (a, b) => (c.find(x => x.x >= a && x.x < b)?.s || '').trim();
-    const name = col(0, 205), ean = col(205, 335), price = col(335, 418), qty = col(418, 472), sum = col(472, 999);
+    const name = col(0, 205), eanS = col(205, 335), price = col(335, 418), qty = col(418, 472), sum = col(472, 999);
     const s = rNum(sum), last = lines[lines.length - 1];
-    if (s != null && !/\d{6}/.test(ean) && price === '' && s < 0 && last) { last.d = Math.round(((last.d || 0) + s) * 100) / 100; last.dn = name; continue; }
+    if (s != null && !/\d{6}/.test(eanS) && price === '' && s < 0 && last) { last.d = Math.round(((last.d || 0) + s) * 100) / 100; last.dn = name; continue; }
     if (s == null) { if (name && last && !price && !qty) last.n += ' ' + name; continue; }
-    lines.push({n: name.replace(/^\*/, ''), e: /^\d{6,}$/.test(ean) ? ean : '', p: rNum(price), q: rNum(qty) ?? 1, u: /kg/.test(qty) ? 'kg' : 'st', s, ...(name.startsWith('*') ? {o: 1} : {})});
+    lines.push({n: name.replace(/^\*/, ''), e: ean.test(eanS) ? eanS : '', p: rNum(price), q: rNum(qty) ?? 1, u: /kg/.test(qty) ? 'kg' : 'st', s, ...(name.startsWith('*') ? {o: 1} : {})});
   }
   const after = rows.slice(i).map(r => r.c.map(x => x.s.trim()).filter(Boolean).join(' '));
   const rab = after.find(t => /^Erhållen rabatt/.test(t)); if (rab) disc = Math.abs(rNum(rab.split(/\s+/).pop()) || 0);
   if (!disc) disc = -lines.reduce((t, l) => t + (l.d || 0), 0);
-  const card = (after.find(t => /MASTERCARD|VISA|AMERICAN EXPRESS|MAESTRO|DEBIT|AMEX/i.test(t)) || '').match(/MASTERCARD|VISA|AMERICAN EXPRESS|MAESTRO|DEBIT\w*|AMEX/i)?.[0] || (after.some(t => /ICA Mobilbetalning/i.test(t)) ? 'ICA app' : after.some(t => /swish/i.test(t)) ? 'Swish' : after.some(t => /^Kontant/i.test(t)) ? 'Cash' : '');
+  const card = (after.find(t => /\b(MASTERCARD|VISA|AMERICAN EXPRESS|MAESTRO|DEBIT|AMEX)\b/i.test(t)) || '').match(/\b(MASTERCARD|VISA|AMERICAN EXPRESS|MAESTRO|DEBIT\w*|AMEX)\b/i)?.[0] || (after.some(t => /ICA Mobilbetalning/i.test(t)) ? 'ICA app' : after.some(t => /swish/i.test(t)) ? 'Swish' : after.some(t => /^Kontant/i.test(t)) ? 'Cash' : '');
   const org = val('Org nr'), no = val('Kvitto nr'), kassa = val('Kassa');
   const pay = re => { const t = after.find(t => re.test(t)); return t ? rNum(t.split(/\s+/).pop()) : null; };
   const paid = pay(/^Kort\s+-?[\d\s]*,\d\d$/), bonus = pay(/^(Lojalitetspoäng|Bonuscheck|Bonus check|Presentkort|ICA Presentkort|Värdecheck)\s+-?[\d\s]*,\d\d$/i);
   if (total == null) total = Math.round(lines.reduce((t, l) => t + l.s + (l.d || 0), 0) * 100) / 100;
-  return {id: ['ica', org, date, time.replace(':', ''), no, kassa].join('-'), store: left[0] || 'ICA', addr: left.slice(1, 3).join(', '), date, time, total, ...(paid != null && Math.abs(paid - total) > 0.01 ? {paid} : {}), ...(bonus ? {bonus: Math.abs(bonus)} : {}), disc: Math.round(disc * 100) / 100,
+  // the card slip's own clock: some tills print the header an hour or two off (Åhléns: 12:31 on top, 13:31 on the slip)
+  let at = time; const slip = after.map(t => t.match(/^(?:Tid:?\s+|\d{4}-\d\d-\d\d\s+)(\d\d):(\d\d)/)).find(Boolean);
+  if (slip) { const d = (+slip[1] * 60 + +slip[2]) - (+time.slice(0, 2) * 60 + +time.slice(3)); if (Math.abs(d) >= 58 && Math.abs(d) <= 122 && Math.abs(d - Math.round(d / 60) * 60) <= 2) at = slip[1] + ':' + slip[2]; }
+  const idp = [ch.k === 'ica' ? 'ica' : ch.k, org, date, time.replace(':', ''), no, kassa].map(x => ch.k === 'ica' ? x : String(x).replace(/[^\w\-]+/g, '_'));
+  return {id: idp.join('-'), ...(ch.k === 'ica' ? {} : {chain: ch.k, chainL: ch.l}), ...(ret ? {ret: 1} : {}), store: ch.k === 'ica' || ch.re?.test(left[0] || '') || !ch.re ? left[0] || ch.l : `${ch.l} ${left[0] || ''}`.trim(), addr: left.slice(1, 3).join(', '), date, time: at, total, ...(paid != null && Math.abs(paid - total) > 0.01 ? {paid} : {}), ...(bonus ? {bonus: Math.abs(bonus)} : {}), disc: Math.round(disc * 100) / 100,
     card: card ? card.replace(/^AMERICAN EXPRESS$/i, 'Amex').replace(/^(\w)(\w+)$/, (_, a, b) => a + b.toLowerCase()) : '', lines, tx: null};
 }
 
 // ---- matching to the bank purchase, giving it the exact time and, where it fits, the visit
 const ICA_TX = /\bica\b|maxi\b|kvantum/i;
+const chainPlace = (c, pid) => { if (c.k === 'ica') return icaPlace(pid); const p = S.places.get(pid), w = shopKey(c.l).split(' ')[0];
+  return !!p && w.length > 2 && shopKey([placeName(pid), p.g?.name].join(' ')).split(' ').includes(w); };
 const icaPlace = pid => { const p = S.places.get(pid); return !!p && (/\bica\b|maxi\b|kvantum|stormarknad/i.test(placeName(pid)) || (placeCat(p) === 'grocery' && /\bica\b/i.test(p.g?.name || p.name || ''))); };
 const STORE_GEN = new Set(['ica', 'maxi', 'stormarknad', 'kvantum', 'livsmedel', 'supermarket', 'nara', 'nära', 'city', 'centrum']);
 const storeWords = st => shopKey(st).split(' ').filter(w => w.length > 2 && !STORE_GEN.has(w));
 function storePlaces() {        // each store's place: from purchases already linked there, or a place with the store's name
   const n = new Map();
-  for (const r of S.rcpt.values()) { const it = r.tx && S.items.get(r.tx); if (!it?.pid || it.link === 'none' || !icaPlace(rootOf(it.pid))) continue;
+  const fine = (r, pid, it) => { if (chainOf(r).k === 'ica') return icaPlace(pid); const p = S.places.get(pid); return !!p && it.link !== 'receipt' && placeCat(p) !== 'home' && !isWorkPlace(p); };   // a receipt's own link would vote for itself
+  for (const r of S.rcpt.values()) { const it = r.tx && S.items.get(r.tx); if (!it?.pid || it.link === 'none' || !fine(r, rootOf(it.pid), it)) continue;
     const m = n.get(r.store) || new Map(); const p = rootOf(it.pid); m.set(p, (m.get(p) || 0) + 1); n.set(r.store, m); }
   const out = new Map();
   for (const st of new Set([...S.rcpt.values()].map(r => r.store))) {
-    const m = n.get(st), best = m && [...m.entries()].sort((a, b) => b[1] - a[1])[0];
-    const ws = storeWords(st), named = ws.length ? [...S.places.values()].filter(p => !p.mergedInto && icaPlace(p.id) && ws.every(w => shopKey(placeName(p.id)).split(' ').includes(w))).map(p => rootOf(p.id)) : [];
+    const m = n.get(st), best = m && [...m.entries()].sort((a, b) => b[1] - a[1])[0], c = chainOf([...S.rcpt.values()].find(r => r.store === st));
+    const ws = storeWords(st), named = ws.length ? [...S.places.values()].filter(p => !p.mergedInto && chainPlace(c, p.id) && ws.every(w => shopKey(placeName(p.id)).split(' ').includes(w))).map(p => rootOf(p.id)) : [];
     // a place at the store's street in the same area ("Sickla köpkvarter" on Siroccogatan), named by its address or the mall
     const addr = [...S.rcpt.values()].find(r => r.store === st && r.addr)?.addr || '', street = shopKey(addr.split(',')[0]).replace(/\s*\d.*$/, '').trim();
     const disp = p => shopKey([placeName(p.id), p.g?.name, p.g?.display].join(' '));
     const full = shopKey(addr.split(',')[0]), mall = /k(o|ö)pkvarter|k(o|ö)pcentrum|centrum|galleria|\bmall\b/i;
-    const fits = p => shopKey(placeName(p.id)).includes(full) || icaPlace(p.id) || placeCat(p) === 'grocery' || mall.test(placeName(p.id));
-    const byStreet = street.length > 5 ? [...S.places.values()].filter(p => !p.mergedInto && p.ll && placeCat(p) !== 'home' && !isWorkPlace(p) && disp(p).includes(street) && fits(p) && (icaPlace(p.id) || !ws.length || ws.some(w => disp(p).includes(w))))
+    const fits = p => shopKey(placeName(p.id)).includes(full) || chainPlace(c, p.id) || (c.food && placeCat(p) === 'grocery') || mall.test(placeName(p.id));
+    const byStreet = street.length > 5 ? [...S.places.values()].filter(p => !p.mergedInto && p.ll && placeCat(p) !== 'home' && !isWorkPlace(p) && disp(p).includes(street) && fits(p) && (chainPlace(c, p.id) || !ws.length || ws.some(w => disp(p).includes(w))))
       .sort((a, b) => (shopKey(placeName(b.id)).includes(full) ? 1 : 0) - (shopKey(placeName(a.id)).includes(full) ? 1 : 0) || (b.n || 0) - (a.n || 0)).map(p => rootOf(p.id)) : [];
     out.set(st, {pid: best && best[1] >= 2 ? best[0] : named[0] || best?.[0] || byStreet[0] || null, all: new Set([...(m?.keys() || []), ...named, ...byStreet])});
   }
   return out;
 }
-const rcptAmt = (r, it) => { const a = amountOf(it); return Math.abs(a - r.total) < 0.02 || (r.paid > 0 && Math.abs(a - r.paid) < 0.02); };
+const rcptAmt = (r, it) => { const a = amountOf(it), neg = /-\s*\d/.test(it.meta?.Amount || '');      // refunds carry a minus in the bank files
+  if (neg !== r.total < 0) return false; return Math.abs(a - Math.abs(r.total)) < 0.02 || (r.paid > 0 && Math.abs(a - r.paid) < 0.02); };
 function matchReceipts() {
   S.rcptByTx = new Map(); const taken = new Set();
   const all = [...S.rcpt.values()].sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1));
@@ -3331,7 +3355,7 @@ function matchReceipts() {
     if (it && !taken.has(it.id) && rcptAmt(r, it)) { taken.add(it.id); S.rcptByTx.set(it.id, r); } else r.tx = null; }
   for (const r of all) if (!r.tx) {
     let hit = null;
-    for (let k = 0; k <= 4 && !hit; k++) hit = (S.byDay.get(addDays(r.date, k)) || []).find(it => it.kind === 'transaction' && !taken.has(it.id) && !S.rcptByTx.has(it.id) && ICA_TX.test(it.title || '') && rcptAmt(r, it));
+    for (let k = 0; k <= 4 && !hit; k++) hit = (S.byDay.get(addDays(r.date, k)) || []).find(it => it.kind === 'transaction' && !taken.has(it.id) && !S.rcptByTx.has(it.id) && chainOf(r).tx.test(it.title || '') && rcptAmt(r, it));
     if (hit) { r.tx = hit.id; taken.add(hit.id); S.rcptByTx.set(hit.id, r); }
   }
 }
@@ -3355,7 +3379,7 @@ async function applyReceipts(only) {
     const near = v => minsBetween(v.s, rt) >= -20 && minsBetween(rt, v.e) >= -20;
     const sll = st.pid && S.places.get(st.pid)?.ll, street = shopKey((r.addr || '').split(',')[0]);
     const atStore = pid => { const p = S.places.get(pid); if (!p || placeCat(p) === 'home' || isWorkPlace(p)) return false;
-      return st.all.has(pid) || icaPlace(pid) || (sll && p.ll && hav(sll, p.ll) <= 200) || (street.length > 6 && shopKey(placeName(pid)).includes(street)); };
+      return st.all.has(pid) || chainPlace(chainOf(r), pid) || (sll && p.ll && hav(sll, p.ll) <= 200) || (street.length > 6 && shopKey(placeName(pid)).includes(street)); };
     const ok = v => near(v) && atStore(v.pid);
     if (it.link === 'none' || it.link === 'manual') { await dbPut('items', it); continue; }
     if (it.pid && vis.some(v => v.pid === rootOf(it.pid) && near(v))) { await dbPut('items', it); continue; }
@@ -3385,7 +3409,7 @@ async function importReceipts(files, onProg) {
   const added = new Set(), bad = []; let dup = 0, n = 0;
   for (const f of files) {
     if (++n % 10 === 0 || n === files.length) onProg?.(`Reading receipts ${n}/${files.length}…`);
-    let r = null; try { r = parseIcaReceipt(await pdfTextItems(await f.arrayBuffer())); } catch (e) { console.error(e); }
+    let r = null; try { r = parseReceipt(await pdfTextItems(await f.arrayBuffer())); } catch (e) { console.error(e); }
     if (!r) { bad.push(f.name); continue; }
     if (S.rcpt.has(r.id) || added.has(r.id)) { dup++; r.tx = S.rcpt.get(r.id)?.tx || null; }
     S.rcpt.set(r.id, r); added.add(r.id);
@@ -3409,11 +3433,11 @@ async function dropReceiptVisits() {
   for (const d of await dbKeys('days')) { const rec = await dbGet('days', d); if (rec?.v?.some(v => v.gps?.rcpt)) { rec.v = rec.v.filter(v => !v.gps?.rcpt); await dbPut('days', rec); S.summary[d] = summarizeDay(rec); } }
 }
 // reading one receipt PDF: the receipt, or null when it isn't one
-async function readReceipt(f) { try { return parseIcaReceipt(await pdfTextItems(await f.arrayBuffer())); } catch (e) { console.warn(e); return null; } }
-// a picked set of files that are all ICA receipts goes here instead of becoming documents
+async function readReceipt(f) { try { return parseReceipt(await pdfTextItems(await f.arrayBuffer())); } catch (e) { console.warn(e); return null; } }
+// a picked set of files that are all receipts goes here instead of becoming documents
 async function receiptFileDialog(files) {
   if (!files.length || !files.every(f => /\.pdf$/i.test(f.name))) return false;
-  try { if (!parseIcaReceipt(await pdfTextItems(await files[0].arrayBuffer()))) return false; } catch { return false; }
+  try { if (!parseReceipt(await pdfTextItems(await files[0].arrayBuffer()))) return false; } catch { return false; }
   await runReceiptImport(files, m => toast(m, 0));
   return true;
 }
@@ -3437,28 +3461,33 @@ document.addEventListener('click', e => {
   b.replaceWith(sel); sel.focus();
 });
 const rcptGroups = lines => { const m = new Map(); for (const l of lines) { const g = prodGroup(l); m.set(g, (m.get(g) || 0) + l.s + (l.d || 0)); } return [...m.entries()].filter(x => Math.abs(x[1]) >= 0.5).sort((a, b) => b[1] - a[1]); };
-const rcptBrief = r => { const n = r.lines.filter(l => l.s > 0).reduce((t, l) => t + (l.u === 'st' ? Math.max(1, Math.round(l.q)) : 1), 0), g = rcptGroups(r.lines)[0]; return `${n} item${n === 1 ? '' : 's'}${g ? ' · mostly ' + pgL(g[0]).toLowerCase() : ''}`; };
+const rcptN = r => r.lines.filter(l => r.total < 0 ? l.s < 0 : l.s > 0).reduce((t, l) => t + (l.u === 'st' ? Math.max(1, Math.round(Math.abs(l.q))) : 1), 0);
+const rcptTop = r => [...r.lines].sort((x, y) => Math.abs(y.s) - Math.abs(x.s))[0];
+const rcptBrief = r => { const n = rcptN(r), rt = r.total < 0 ? 'return · ' : '';
+  if (!isFood(r)) { const b = rcptTop(r); return `${rt}${n} item${n === 1 ? '' : 's'}${b ? ' · ' + esc(b.n) : ''}`; }
+  const g = rcptGroups(r.lines)[0]; return `${n} item${n === 1 ? '' : 's'}${g ? ' · mostly ' + pgL(g[0]).toLowerCase() : ''}`; };
 const kr2 = n => n.toLocaleString(LANG, {minimumFractionDigits: 2, maximumFractionDigits: 2});
 function receiptHtml(r) {
-  const gs = rcptGroups(r.lines), items = r.lines.filter(l => l.s > 0).reduce((t, l) => t + (l.u === 'st' ? Math.max(1, Math.round(l.q)) : 1), 0);
-  return `<div class="linkbox rcpt"><b>🧾 Receipt · ${esc(r.store)} · ${r.time}</b> <span class="mute"><small>${items} item${items === 1 ? '' : 's'} · ${kr2(r.total)} kr${r.card ? ' · ' + esc(r.card) : ''}${r.disc ? ` · saved ${kr2(r.disc)} kr on offers` : ''}${r.bonus ? ` · ${kr2(r.bonus)} kr paid with ICA bonus, so the card paid ${kr2(r.paid ?? r.total - r.bonus)} kr` : ''}</small></span>
+  const food = isFood(r), gs = food ? rcptGroups(r.lines) : [], items = rcptN(r);
+  return `<div class="linkbox rcpt"><b>🧾 ${r.total < 0 ? 'Return' : 'Receipt'} · ${esc(r.store)} · ${r.time}</b> <span class="mute"><small>${items} item${items === 1 ? '' : 's'} · ${kr2(r.total)} kr${r.card ? ' · ' + esc(r.card) : ''}${r.disc ? ` · saved ${kr2(r.disc)} kr on offers` : ''}${r.bonus ? ` · ${kr2(r.bonus)} kr paid with ICA bonus, so the card paid ${kr2(r.paid ?? r.total - r.bonus)} kr` : ''}</small></span>
     <div class="pgchips">${gs.map(([g, s]) => `<span class="chip">${pgI(g)} ${esc(pgL(g))} ${fmtMoney(s)}</span>`).join('')}</div>
-    <table class="rlines">${r.lines.map(l => { const g = prodGroup(l);
-      return `<tr><td><button class="pgb" data-pg="${esc(pgKey(l))}" data-g="${g}" data-n="${esc(l.n)}" title="${esc(pgL(g))}: tap to change">${pgI(g)}</button></td><td>${esc(l.n)}${l.d ? ` <small class="mute">${esc(l.dn || 'offer')} ${kr2(l.d)}</small>` : ''}</td><td class="r mute">${l.u === 'kg' ? kr2(l.q) + ' kg' : l.q !== 1 ? '×' + Math.round(l.q * 100) / 100 : ''}</td><td class="r">${kr2(l.s + (l.d || 0))}</td></tr>`; }).join('')}</table>
-    <small class="mute">Tap an icon to change a product's group: it changes on every receipt. <a href="#/groceries/${r.date.slice(0, 4)}">Your grocery shopping in ${r.date.slice(0, 4)} →</a></small></div>`;
+    <table class="rlines">${r.lines.map(l => { const g = food && prodGroup(l);
+      return `<tr>${food ? `<td><button class="pgb" data-pg="${esc(pgKey(l))}" data-g="${g}" data-n="${esc(l.n)}" title="${esc(pgL(g))}: tap to change">${pgI(g)}</button></td>` : ''}<td>${esc(l.n)}${l.d ? ` <small class="mute">${esc(l.dn || 'offer')} ${kr2(l.d)}</small>` : ''}</td><td class="r mute">${l.u === 'kg' ? kr2(l.q) + ' kg' : l.q !== 1 ? '×' + Math.round(l.q * 100) / 100 : ''}</td><td class="r">${kr2(l.s + (l.d || 0))}</td></tr>`; }).join('')}</table>
+    <small class="mute">${food ? `Tap an icon to change a product's group: it changes on every receipt. <a href="#/groceries/${r.date.slice(0, 4)}">Your grocery shopping in ${r.date.slice(0, 4)} →</a>` : `<a href="#/groceries">Your receipts from other stores →</a>`}</small></div>`;
 }
 
 // ---- the groceries page
 function groMonthHtml(ym) {
-  const R = [...S.rcpt.values()].filter(r => r.date.startsWith(ym)); if (!R.length) return '';
+  const R = [...S.rcpt.values()].filter(r => r.date.startsWith(ym) && isFood(r)); if (!R.length) return '';
   const gs = rcptGroups(R.flatMap(r => r.lines)).filter(x => x[1] > 0), mx = gs[0]?.[1] || 1, tot = gs.reduce((t, x) => t + x[1], 0);
   return `<div class="card gro"><h3>🛒 In the grocery bags <small class="mute">${R.length} ICA receipt${R.length === 1 ? '' : 's'} · ${fmtMoney(R.reduce((t, r) => t + r.total, 0))}</small></h3>
     ${gs.map(([g, v]) => `<div class="grow"><span>${pgI(g)} ${esc(pgL(g))}</span><div class="gbar"><i style="width:${Math.max(1, v / mx * 100).toFixed(1)}%"></i></div><span class="r">${Math.round(v / tot * 100)} % · ${fmtMoney(v)}</span></div>`).join('')}
     <p class="mute"><small>Already counted under Groceries above; the receipts show what was in the bags. <a href="#/groceries/${ym.slice(0, 4)}">Your grocery shopping in ${ym.slice(0, 4)} →</a></small></p></div>`;
 }
 function renderGroceries(arg) {
-  const el = $('#v-groceries'), all = [...S.rcpt.values()].sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1));
-  if (!all.length) { el.innerHTML = `<div class="card"><h3>Groceries</h3><p>Add your ICA digital receipts (the PDFs from the ICA app, “Kvittokopia”) on the <a href="#/data">Data</a> page, or pick them with “Choose files…”. Lifelog reads them on this device and shows what you buy, your prices over time and your shopping habits.</p></div>`; return; }
+  const el = $('#v-groceries'), every = [...S.rcpt.values()].sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1)), all = every.filter(isFood);
+  const other = otherStoresHtml(every.filter(r => !isFood(r)));
+  if (!all.length) { el.innerHTML = `<div class="gro"><div class="card"><h3>Groceries</h3><p>Add your digital grocery receipts (the PDFs from the ICA app or Kivra, “Kvittokopia”) on the <a href="#/data">Data</a> page, or pick them with “Choose files…”. Lifelog reads them on this device and shows what you buy, your prices over time and your shopping habits.</p></div>${other}</div>`; return; }
   const years = [...new Set(all.map(r => r.date.slice(0, 4)))].sort(), y = years.includes(arg) ? arg : null;
   const R = y ? all.filter(r => r.date.startsWith(y)) : all;
   const line = (r, l) => ({...l, r, v: l.s + (l.d || 0), g: prodGroup(l)});
@@ -3529,9 +3558,25 @@ function renderGroceries(arg) {
     ${card('Where you shop', '', `<table class="gtab"><tr><th></th><th>Times</th><th>Spent</th><th>Typical</th></tr>${sList.map(([s, o]) => `<tr><td>${esc(s)}</td><td>${o.n}</td><td>${fmtMoney(o.s)}</td><td>${fmtMoney(o.s / o.n)}</td></tr>`).join('')}</table>`)}
     ${card('What you buy most', y ? 'in ' + y : 'all years', `<table class="gtab">${topP.map(o => `<tr><td>${pgI(o.g)} ${esc(nameOf(o))}</td><td class="mute">${o.nY.size} time${o.nY.size === 1 ? '' : 's'}</td><td class="r">${fmtMoney(o.sumY)}</td></tr>`).join('')}</table>`)}
     ${fresh.length || gone.length ? card('New and gone', `${y} compared with the years before`, `${fresh.length ? `<p><b>New in ${y}:</b> ${fresh.map(o => `${pgI(o.g)} ${esc(nameOf(o))} <span class="mute">(${o.byY.get(y).size})</span>`).join(', ')}</p>` : ''}${gone.length ? `<p><b>Stopped buying:</b> ${gone.map(o => `${pgI(o.g)} ${esc(nameOf(o))}`).join(', ')}</p>` : ''}`) : ''}
+    ${other}
     ${unm.length ? card('Receipts without a purchase', `${unm.length}`, `<p class="mute"><small>No ICA purchase with the same amount in your bank files within four days: paid with a card whose purchases aren't all in your files (often Amex), or after your bank files end. They are not counted anywhere.</small></p><p>${unm.map(r => `<a href="#/day/${r.date}">${esc(fmtDay(r.date, {day: 'numeric', month: 'short', year: 'numeric'}))}</a> ${esc(r.store.replace(/^(Maxi )?ICA /, ''))} ${fmtMoney(r.total)}`).join(' · ')}</p><div class="btns"><button id="gMatch">Match again</button></div>`) : ''}
     </div></div>`;
   if ($('#gMatch')) $('#gMatch').onclick = async () => { const r = await applyReceipts(); toast(`${r.matched} receipts match a purchase`); renderGroceries(arg); };
+}
+
+function otherStoresHtml(R) {
+  if (!R.length) return '';
+  const by = new Map(); for (const r of R) { const k = chainOf(r).l; if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
+  const day = d => esc(fmtDay(d, {day: 'numeric', month: 'short', year: 'numeric'}));
+  const rows = [...by.entries()].sort((a, b) => b[1].length - a[1].length || b[1].reduce((t, r) => t + r.total, 0) - a[1].reduce((t, r) => t + r.total, 0)).map(([st, rr]) => {
+    const n = rr.filter(r => !r.tx).length;
+    return `<details><summary><span>${esc(st)}</span><span>${rr.length}</span><span>${fmtMoney(rr.reduce((t, r) => t + r.total, 0))}</span><span class="mute">${day(rr[rr.length - 1].date)}</span></summary>
+      <table class="gtab">${[...rr].reverse().map(r => { const b = rcptTop(r);
+        return `<tr><td><a href="#/day/${r.date}">${day(r.date)}</a> ${r.time}</td><td>${r.total < 0 ? '<span class="mute">return:</span> ' : ''}${esc(b?.n || '')}${r.lines.length > 1 ? ` <span class="mute">+${r.lines.length - 1}</span>` : ''}</td><td class="r">${fmtMoney(r.total)}${r.tx ? '' : ' <span class="mute" title="no matching purchase in your bank files, so not counted">*</span>'}</td></tr>`; }).join('')}</table></details>`; }).join('');
+  const un = R.filter(r => !r.tx).length;
+  return `<div class="card ostores"><h3>Other stores <small class="mute">${R.length} receipt${R.length === 1 ? '' : 's'}</small></h3>
+    <div class="ohead"><span>Store</span><span>Receipts</span><span>Paid</span><span>Last</span></div>${rows}
+    <p class="mute"><small>Tap a store to see its receipts.${un ? ` * ${un} ha${un === 1 ? 's' : 've'} no matching purchase in your bank files (after they end, or a card that isn't in them), so ${un === 1 ? 'it isn’t' : 'they aren’t'} counted anywhere.` : ''}</small></p></div>`;
 }
 
 // File picking + review
@@ -4253,9 +4298,9 @@ async function renderData() {
       <p class="mute"><small>Photos · videos · PDFs and documents (receipts, tickets) · .eml emails · .ics calendars · .csv/.json tables (needs a time/date column; title, text, lat, lng, type columns are used if present) · setlist.fm concert exports.</small></p>
       <button class="primary" id="addBtn">Choose files…</button></div>
 
-    <div class="card"><h3>Grocery receipts</h3>
-      <p>Add your ICA digital receipts (the “Kvittokopia” PDFs) to see what you buy, your prices over time and your shopping habits. Each receipt is matched to its bank purchase, which gets the exact time and, where it fits, the visit to the store. Receipts are never counted as costs of their own.</p>
-      <p class="mute"><small>Read on this device. You can also put them in the Dropbox Inbox; with sync on, your other devices get them, encrypted like the rest. ${S.rcpt.size ? `Now: ${S.rcpt.size} receipts, ${[...S.rcpt.values()].filter(r => r.tx).length} matched to a purchase. <a href="#/groceries">Open Groceries →</a>` : ''}</small></p>
+    <div class="card"><h3>Digital receipts</h3>
+      <p>Add receipt copies from Kivra or the ICA app (the “Kvittokopia” PDFs), from any store. Each receipt is matched to its bank purchase, which gets the exact time and, where it fits, the visit to the store. Grocery receipts also show what you buy, your prices over time and your shopping habits. Receipts are never counted as costs of their own.</p>
+      <p class="mute"><small>Read on this device. You can also put them in the Dropbox Inbox; with sync on, your other devices get them, encrypted like the rest. ${S.rcpt.size ? (() => { const all = [...S.rcpt.values()], f = all.filter(isFood).length, o = all.length - f; return `Now: ${f ? `${f} grocery receipt${f === 1 ? '' : 's'}` : ''}${f && o ? ', ' : ''}${o ? `${o} from other stores` : ''}; ${all.filter(r => r.tx).length} matched to a purchase. <a href="#/groceries">Open Groceries →</a>`; })() : ''}</small></p>
       <div class="btns"><label class="btn primary"><input type="file" id="rcIn" accept=".pdf,application/pdf" multiple hidden>Add receipts…</label>${S.rcpt.size ? '<button id="rcDel">Remove all receipts</button>' : ''}</div>
       <p id="rcProg" class="mute"></p></div>
 

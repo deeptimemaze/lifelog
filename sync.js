@@ -484,7 +484,7 @@ async function syncInbox() {
       await dbxUp(`/archive/receipts/${file.name.replace(/[^\w.\-]+/g, '_')}.lls`, await sealBlob(file));
       await dbxDel(path); n++;
     }
-    const msg = `${rcpts.length} ICA receipt${rcpts.length === 1 ? '' : 's'}${dup ? ` (${dup} were copies or already there)` : ''}: ${res.matched} match a purchase, ${res.timed} got their exact time, ${res.linked} linked to a visit, ${res.made} store visit${res.made === 1 ? '' : 's'} added`;
+    const msg = `${rcpts.length} receipt${rcpts.length === 1 ? '' : 's'}${dup ? ` (${dup} were copies or already there)` : ''}: ${res.matched} match a purchase, ${res.timed} got their exact time, ${res.linked} linked to a visit, ${res.made} store visit${res.made === 1 ? '' : 's'} added`;
     SY.log.unshift({at: Date.now(), name: 'Receipts', msg}); toast(`Imported from Dropbox: ${msg}`, 9000);
     await loadState();
   }
@@ -535,7 +535,7 @@ async function renderSyncCard() {
     <tr><td>Edits waiting to upload</td><td>${waiting.toLocaleString(LANG)}</td></tr>
     ${others.map(o => `<tr><td>${esc(o.name)}</td><td>last edit ${ago(o.at)}</td></tr>`).join('')}</table>
     ${SY.err ? `<p class="warn"><small>${esc(SY.err)}</small></p>` : ''}
-    <p class="mute"><small>To add new data, put the file in <b>Dropbox → Apps → ${esc(DBX_FOLDER || 'your Lifelog folder')} → Inbox</b>: a Google Timeline export, a bank export (.xlsx, .csv, or an American Express PDF invoice), ICA digital receipts (PDF, as many as you like), photo locations, a setlist.fm list. The next device that syncs imports it and keeps an encrypted copy in “archive”. A full backup is made daily (30 days, then monthly for a year).</small></p>
+    <p class="mute"><small>To add new data, put the file in <b>Dropbox → Apps → ${esc(DBX_FOLDER || 'your Lifelog folder')} → Inbox</b>: a Google Timeline export, a bank export (.xlsx, .csv, or an American Express PDF invoice), digital receipts from Kivra or the ICA app (PDF, as many as you like), photo locations, a setlist.fm list. The next device that syncs imports it and keeps an encrypted copy in “archive”. A full backup is made daily (30 days, then monthly for a year).</small></p>
     ${SY.log.length ? `<ol class="mlist">${SY.log.slice(0, 5).map(l => `<li><small>${esc(l.name)} · ${esc(l.msg)}</small></li>`).join('')}</ol>` : ''}
     <div class="btns"><button class="primary" id="syNow">Sync now</button><button id="syOff">Disconnect this device</button></div>`;
   $('#syNow').onclick = () => syncNow('button');
