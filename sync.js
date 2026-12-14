@@ -15,7 +15,8 @@
 
 const DBX_KEY = localStorage.getItem('lifelog-dbx-key') || 'xaelmc552g4krig';
 const DBX_FOLDER = 'Deeptimemaze-Lifelog';   // Dropbox names the app's folder after the app: Dropbox → Apps → <this>
-const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'noLunch', 'shopGeo', 'photoPts'];
+const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'noLunch', 'shopGeo', 'photoPts', 'receipts', 'prodGroup'];
+const metaLocal = k => k === 'photoPts' ? S.pp || {} : k === 'receipts' ? Object.fromEntries(S.rcpt || []) : S[k] || {};
 const PLACE_LOCAL = ['en', 'edays', 'n', 'days'];     // worked out on each device from its own timeline
 const TEXT_KINDS = new Set(['diary', 'note']);
 const SY = {on: false, muted: 0, key: null, st: null, ver: new Map(), hash: new Map(), meta: {}, queue: [], busy: false, status: '', err: '', log: []};
@@ -237,6 +238,7 @@ async function syncBegin() {
   for (const p of S.places.values()) SY.hash.set('places|' + p.id, fnv(JSON.stringify(payloadOf('places', p))));
   for (const k of SYNC_META) { const d = (await dbGet('meta', k)) || {}; SY.meta[k] = Object.fromEntries(Object.entries(d).map(([sk, v]) => [sk, fnv(JSON.stringify(v))])); }
   await sOpen();
+  if (!SY.st.rcptShared) { for (const k of ['receipts', 'prodGroup']) { const l = metaLocal(k); addAll(k, Object.keys(l), l); } SY.st.rcptShared = 1; await sSave(); }
   SY.ver = new Map(); await new Promise(res => { const r = sStore('ver').openCursor(); r.onsuccess = () => { const c = r.result; if (!c) return res(); SY.ver.set(c.key, c.value); c.continue(); }; });
   SY.on = true;
   if (!SY.wired) {
@@ -269,7 +271,11 @@ async function syncNow(why) {
     SY.st.lastSync = Date.now(); SY.err = ''; await sSave();
   } catch (e) { SY.err = e.message; console.warn('sync', e); }
   finally { SY.busy = false; syncHud(); }
-  if (changed) { await loadState(); await cleanBankNames(); await recomputeSummaries(); computeEff(); indexItems(); await applyGeo(); route(); window.hudRefresh?.(); }
+  if (changed) {
+    await loadState(); await cleanBankNames(); await recomputeSummaries(); computeEff(); indexItems(); await applyGeo();
+    if (SY.rcptRedo) { SY.rcptRedo = 0; if (S.rcpt.size) await applyReceipts(); else await dropReceiptVisits(); }
+    route(); window.hudRefresh?.();
+  }
 }
 
 // first time on this device: start Dropbox from it, or fill it from Dropbox, or both
@@ -288,7 +294,7 @@ async function syncJoin() {
 function snapshotData() {
   return {at: Date.now(), app: APP_V, dev: SY.st.dev, devName: SY.st.devName, cursors: {...SY.st.cursors, [SY.st.dev]: SY.st.seq},
     items: [...S.items.values()], places: [...S.places.values()].map(p => payloadOf('places', p)),
-    meta: Object.fromEntries(SYNC_META.map(k => [k, k === 'photoPts' ? S.pp || {} : S[k] || {}]))};
+    meta: Object.fromEntries(SYNC_META.map(k => [k, metaLocal(k)]))};
 }
 async function applySnapshot(snap, keepLocal) {
   const remoteItems = new Set(snap.items.map(i => i.id)), remotePlaces = new Set(snap.places.map(p => p.id));
@@ -303,10 +309,11 @@ async function applySnapshot(snap, keepLocal) {
   if (keepLocal) {          // what only this device had goes to the others
     for (const it of S.items.values()) if (!remoteItems.has(it.id)) { SY.hash.delete('items|' + it.id); syncTrack('items', it); }
     for (const p of S.places.values()) if (!remotePlaces.has(p.id)) { SY.hash.delete('places|' + p.id); syncTrack('places', p); }
-    for (const k of SYNC_META) { const local = k === 'photoPts' ? S.pp || {} : S[k] || {}; const extra = Object.keys(local).filter(sk => !(sk in (snap.meta[k] || {})));
+    for (const k of SYNC_META) { const local = metaLocal(k); const extra = Object.keys(local).filter(sk => !(sk in (snap.meta[k] || {})));
       if (extra.length) addAll(k, extra, local); }
   }
   for (const k of SYNC_META) { const d = (await dbGet('meta', k)) || {}; SY.meta[k] = Object.fromEntries(Object.entries(d).map(([sk, v]) => [sk, fnv(JSON.stringify(v))])); }
+  if (Object.keys(snap.meta.receipts || {}).length) SY.rcptRedo = 1;
   await fetchMissingFiles(snap.items);
   return snap.items.length;
 }
@@ -359,6 +366,7 @@ async function applyChanges(b) {
       }
     }
     for (const [k, d] of Object.entries(metaW)) await dbPut('meta', d, k);
+    if (metaW.receipts) SY.rcptRedo = 1;
   } finally { SY.muted--; }
   await new Promise(res => { const t = sdb.transaction('ver', 'readwrite'); for (const c of b.changes) t.objectStore('ver').put(SY.ver.get(vk(c)) || c.t, vk(c)); t.oncomplete = res; t.onerror = res; });
   await fetchMissingFiles(items);
@@ -419,6 +427,7 @@ async function syncTimeline(force) {
     await dbPutMany('days', d.days); await dbPutMany('trips', d.trips || []);
     await dbPut('meta', d.summary || {}, 'summary'); await dbPut('meta', d.info, 'timelineInfo');
     await recountPlaces(d.days);
+    SY.rcptRedo = 1;           // the shared timeline may lack the store visits receipts add
     SY.st.tlAt = remote; await sSave();
     return 1;
   }
@@ -439,15 +448,20 @@ async function syncInbox() {
   const own = `/inbox/.importing-${SY.st.dev}`;
   if (!SY.st.inboxMade) { await dbx('files/create_folder_v2', {path: '/Inbox'}).catch(() => {}); SY.st.inboxMade = 1; await sSave(); }
   const files = [...await dbxList(own), ...await dbxList('/Inbox')];
-  let n = 0;
+  if (SY.st.inboxRetry !== APP_V) {         // this version may know files an older one couldn't read
+    files.push(...await dbxList('/Inbox/Not imported'));
+    SY.st.inboxRetry = APP_V; await sSave();
+  }
+  let n = 0; const rcpts = [];
   for (const f of files) {
     let path = f.path_lower;
     if (!path.startsWith(own)) {
       try { path = (await dbx('files/move_v2', {from_path: f.path_lower, to_path: `${own}/${f.name}`, autorename: true})).metadata.path_lower; }
       catch (e) { continue; }           // another device took it
     }
-    syncHud('Importing ' + f.name + '…');
+    syncHud(rcpts.length ? `Reading receipts ${rcpts.length + 1}…` : 'Importing ' + f.name + '…');
     const file = new File([await dbxDown(path)], f.name);
+    if (/\.pdf$/i.test(f.name)) { const r = await readReceipt(file); if (r) { rcpts.push({r, path, file}); continue; } }
     let msg = null, err = '';
     try { msg = await importInboxFile(file); } catch (e) { err = e.message; console.warn('inbox', f.name, e); }
     if (msg) {
@@ -458,6 +472,20 @@ async function syncInbox() {
       await dbx('files/move_v2', {from_path: path, to_path: `/Inbox/Not imported/${f.name}`, autorename: true}).catch(() => {});
       SY.log.unshift({at: Date.now(), name: f.name, msg: 'not imported: ' + (err || 'Lifelog doesn’t recognise this file')});
     }
+    await loadState();
+  }
+  if (rcpts.length) {        // saved first, then taken out of the Inbox: nothing is lost if this stops half-way
+    syncHud('Matching receipts to your purchases…');
+    let dup = 0; for (const {r} of rcpts) { if (S.rcpt.has(r.id)) { dup++; r.tx = S.rcpt.get(r.id).tx || null; } S.rcpt.set(r.id, r); }
+    const res = await applyReceipts();
+    let i = 0;
+    for (const {path, file} of rcpts) {
+      syncHud(`Archiving receipts ${++i}/${rcpts.length}…`);
+      await dbxUp(`/archive/receipts/${file.name.replace(/[^\w.\-]+/g, '_')}.lls`, await sealBlob(file));
+      await dbxDel(path); n++;
+    }
+    const msg = `${rcpts.length} ICA receipt${rcpts.length === 1 ? '' : 's'}${dup ? ` (${dup} were copies or already there)` : ''}: ${res.matched} match a purchase, ${res.timed} got their exact time, ${res.linked} linked to a visit, ${res.made} store visit${res.made === 1 ? '' : 's'} added`;
+    SY.log.unshift({at: Date.now(), name: 'Receipts', msg}); toast(`Imported from Dropbox: ${msg}`, 9000);
     await loadState();
   }
   return n;
@@ -507,7 +535,7 @@ async function renderSyncCard() {
     <tr><td>Edits waiting to upload</td><td>${waiting.toLocaleString(LANG)}</td></tr>
     ${others.map(o => `<tr><td>${esc(o.name)}</td><td>last edit ${ago(o.at)}</td></tr>`).join('')}</table>
     ${SY.err ? `<p class="warn"><small>${esc(SY.err)}</small></p>` : ''}
-    <p class="mute"><small>To add new data, put the file in <b>Dropbox → Apps → ${esc(DBX_FOLDER || 'your Lifelog folder')} → Inbox</b>: a Google Timeline export, a bank export (.xlsx, .csv, or an American Express PDF invoice), photo locations, a setlist.fm list. The next device that syncs imports it and keeps an encrypted copy in “archive”. A full backup is made daily (30 days, then monthly for a year).</small></p>
+    <p class="mute"><small>To add new data, put the file in <b>Dropbox → Apps → ${esc(DBX_FOLDER || 'your Lifelog folder')} → Inbox</b>: a Google Timeline export, a bank export (.xlsx, .csv, or an American Express PDF invoice), ICA digital receipts (PDF, as many as you like), photo locations, a setlist.fm list. The next device that syncs imports it and keeps an encrypted copy in “archive”. A full backup is made daily (30 days, then monthly for a year).</small></p>
     ${SY.log.length ? `<ol class="mlist">${SY.log.slice(0, 5).map(l => `<li><small>${esc(l.name)} · ${esc(l.msg)}</small></li>`).join('')}</ol>` : ''}
     <div class="btns"><button class="primary" id="syNow">Sync now</button><button id="syOff">Disconnect this device</button></div>`;
   $('#syNow').onclick = () => syncNow('button');

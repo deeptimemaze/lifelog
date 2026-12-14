@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 76, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 77, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -819,6 +819,7 @@ async function importTimelineText(text, onProg = () => {}) {
   computeEff();
   onProg('Checking lunches that Google made last all afternoon…'); await cutAllLongLunches();
   if (Object.keys(S.shopGeo || {}).length) { onProg('Checking shops you placed on the map…'); await applyGeo(); }
+  if (S.rcpt?.size) { onProg('Placing your grocery receipts…'); indexItems(); await applyReceipts(); }
   onProg(`Done: ${days.size.toLocaleString()} days, ${places.size.toLocaleString()} places.`);
   return days.size;
 }
@@ -3378,7 +3379,8 @@ async function applyReceipts(only) {
   await saveReceipts(); indexItems();
   return res;
 }
-async function saveReceipts() { await dbPut('meta', [...S.rcpt.values()], 'receipts'); }
+async function saveReceipts() { await dbPut('meta', Object.fromEntries(S.rcpt), 'receipts'); }
+const rcptList = d => Array.isArray(d) ? d : Object.values(d || {});      // stored as a list up to v76
 async function importReceipts(files, onProg) {
   const added = new Set(), bad = []; let dup = 0, n = 0;
   for (const f of files) {
@@ -3400,9 +3402,14 @@ async function removeReceipts() {
     if (!it.pid) { it.t = it.day + 'T00:00'; it.allDay = true; }
     await dbPut('items', it);
   }
-  for (const d of await dbKeys('days')) { const rec = await dbGet('days', d); if (rec?.v?.some(v => v.gps?.rcpt)) { rec.v = rec.v.filter(v => !v.gps?.rcpt); await dbPut('days', rec); S.summary[d] = summarizeDay(rec); } }
+  await dropReceiptVisits();
   S.rcpt = new Map(); S.rcptByTx = new Map(); await saveReceipts(); indexItems();
 }
+async function dropReceiptVisits() {
+  for (const d of await dbKeys('days')) { const rec = await dbGet('days', d); if (rec?.v?.some(v => v.gps?.rcpt)) { rec.v = rec.v.filter(v => !v.gps?.rcpt); await dbPut('days', rec); S.summary[d] = summarizeDay(rec); } }
+}
+// reading one receipt PDF: the receipt, or null when it isn't one
+async function readReceipt(f) { try { return parseIcaReceipt(await pdfTextItems(await f.arrayBuffer())); } catch (e) { console.warn(e); return null; } }
 // a picked set of files that are all ICA receipts goes here instead of becoming documents
 async function receiptFileDialog(files) {
   if (!files.length || !files.every(f => /\.pdf$/i.test(f.name))) return false;
@@ -4248,7 +4255,7 @@ async function renderData() {
 
     <div class="card"><h3>Grocery receipts</h3>
       <p>Add your ICA digital receipts (the “Kvittokopia” PDFs) to see what you buy, your prices over time and your shopping habits. Each receipt is matched to its bank purchase, which gets the exact time and, where it fits, the visit to the store. Receipts are never counted as costs of their own.</p>
-      <p class="mute"><small>Read on this device; nothing is sent anywhere. ${S.rcpt.size ? `Now: ${S.rcpt.size} receipts, ${[...S.rcpt.values()].filter(r => r.tx).length} matched to a purchase. <a href="#/groceries">Open Groceries →</a>` : ''}</small></p>
+      <p class="mute"><small>Read on this device. You can also put them in the Dropbox Inbox; with sync on, your other devices get them, encrypted like the rest. ${S.rcpt.size ? `Now: ${S.rcpt.size} receipts, ${[...S.rcpt.values()].filter(r => r.tx).length} matched to a purchase. <a href="#/groceries">Open Groceries →</a>` : ''}</small></p>
       <div class="btns"><label class="btn primary"><input type="file" id="rcIn" accept=".pdf,application/pdf" multiple hidden>Add receipts…</label>${S.rcpt.size ? '<button id="rcDel">Remove all receipts</button>' : ''}</div>
       <p id="rcProg" class="mute"></p></div>
 
@@ -4405,7 +4412,7 @@ async function importBackup(file, onProg) {
   if (d.modeFix) await dbPut('meta', {...S.modeFix, ...d.modeFix}, 'modeFix');
   if (d.visitFix) await dbPut('meta', {...S.visitFix, ...d.visitFix}, 'visitFix');
   if (d.noLunch) await dbPut('meta', {...S.noLunch, ...d.noLunch}, 'noLunch');
-  if (d.receipts?.length) { const m = new Map(((await dbGet('meta', 'receipts')) || []).map(r => [r.id, r])); for (const r of d.receipts) m.set(r.id, r); await dbPut('meta', [...m.values()], 'receipts'); }
+  if (rcptList(d.receipts).length) { const m = new Map(rcptList(await dbGet('meta', 'receipts')).map(r => [r.id, r])); for (const r of rcptList(d.receipts)) m.set(r.id, r); await dbPut('meta', Object.fromEntries(m), 'receipts'); }
   if (d.prodGroup) await dbPut('meta', {...((await dbGet('meta', 'prodGroup')) || {}), ...d.prodGroup}, 'prodGroup');
   if (d.photoPts) { onProg('Restoring photo locations…'); await dbPut('meta', {...(S.pp || {}), ...d.photoPts}, 'photoPts'); }
   if (d.weather) {
@@ -4439,7 +4446,8 @@ async function loadState() {
   S.noLunch = (await dbGet('meta', 'noLunch')) || {};
   S.billFix = (await dbGet('meta', 'billFix')) || {};
   S.shopGeo = (await dbGet('meta', 'shopGeo')) || {}; geoKeyCache.clear();
-  S.rcpt = new Map(((await dbGet('meta', 'receipts')) || []).map(r => [r.id, r])); S.rcptByTx = new Map([...S.rcpt.values()].filter(r => r.tx).map(r => [r.tx, r]));
+  { const d = await dbGet('meta', 'receipts'); S.rcpt = new Map(rcptList(d).map(r => [r.id, r])); if (Array.isArray(d)) await saveReceipts(); }
+  S.rcptByTx = new Map([...S.rcpt.values()].filter(r => r.tx).map(r => [r.tx, r]));
   S.prodGroup = (await dbGet('meta', 'prodGroup')) || {}; pgCache.clear();
   computeEff();
   indexItems();
