@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 80, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 81, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -3226,16 +3226,16 @@ const PG = {
   drinks: ['☕', 'Drinks and coffee'], household: ['🧻', 'Household and hygiene'], deposit: ['♻️', 'Bottle deposit'], other: ['📦', 'Other']};
 const PG_RULES = [
   ['deposit', /^pant\b|\bpant$|^pant/],
-  ['household', /rengöring|svampduk|disksvamp|disk(medel|borste|tab|maskin)|tvätt|sköljmedel|toa(lett)?pap|hushållspap|papper|servett|folie|cellofan|påse|kasse|bärkass|soppås|batteri|\bled\b|lampa|\bljus\b|värmeljus|tändst|tandkräm|tandborst|schampo|shampoo|balsam|dusch|tvål|\bdeo|rakhyvel|gillette|blöj|bindor|tampong|\btops\b|plåster|rosett|present|tidning|blomm|tulpan|bukett|krukväxt|kattmat|hundmat|kattsand|alvedon|ipren|panodil|nässpray|handkräm|hudkräm|lotion|solkräm|mjukgörare|ajax|fairy|libero|pampers|zewa|lambi|tork|handske|sopsäck|fryspåse|bakplåtspap|grillkol|tändvätska|påsar|toalett|hushåll|bomullspinn|shower|exfoliat|skölj|strumpa|boxer|t-shirt|tandb|tandk|colgate|pepsod|aquafr|wettex|bestick|skärbräda|såpa|h&s|lypsyl|cerat|treo|korsord|plackers|tvättlapp|duschkr|rakgel|deodorant|mascara|rengör|kökspap/],
-  ['snacks', /chips|chip\b|godis|choklad|daim|snickers|twix|marabou|kexchok|\bkex|kakor|cookie|glass|popcorn|nötter|nötmix|cashew|jordnöt(?!ssmör)|mandlar|lösvikt|ahlgrens|polly|bilar\b|lakrits|tuggummi|pastill|toffee|dumle|kinder|m&m|bounty|ben ?& ?jerry|ben&j|topped|magnum|piggelin|cheez|ostbåg|ostkrok|saltstäng|dipmix|nougat|pralin|fazer|haribo|malaco|skumtom|munk|muffin|kanelbull|wienerbr|semla|semlor|tårta|bakelse|chokladboll|delicato|singoalla|ballerina|brago|digestive|kexet|kladdkaka|godispåse|plopp|japp|kvikk|center|riesen|geisha|tutti|sour|gott ?& ?blandat|bridgeblandn|chocolate|candy|snack|winegums|gott & bl|enjoy mix|festival mix|kokosdröm|rings\b|fudge|excellence|excel |pingvstång|vrål|djävulskt|västkust|estrella|olw|sourcream|grillchips|nachochips|tortillachips|oreo|prinsessbit|s-märke|cone\b|bake rolls/],
+  ['household', /rengöring|svampduk|disksvamp|disk(medel|borste|tab|maskin)|tvätt|sköljmedel|toa(lett)?pap|hushållspap|papper|servett|folie|cellofan|påse|kasse|bärkass|soppås|batteri|\bled\b|lampa|\bljus\b|värmeljus|tändst|tandkräm|tandborst|schampo|shampoo|balsam|dusch|tvål|\bdeo|rakhyvel|gillette|blöj|bindor|tampong|\btops\b|plåster|rosett|present|tidning|blomm|tulpan|bukett|krukväxt|kattmat|hundmat|kattsand|alvedon|ipren|panodil|nässpray|handkräm|hudkräm|lotion|solkräm|mjukgörare|ajax|fairy|libero|pampers|zewa|lambi|tork|handske|sopsäck|fryspåse|bakplåtspap|grillkol|tändvätska|påsar|toalett|hushåll|bomullspinn|shower|exfoliat|skölj|strumpa|boxer|t-shirt|tandb|tandk|colgate|pepsod|aquafr|wettex|bestick|skärbräda|såpa|h&s|lypsyl|cerat|treo|korsord|plackers|tvättlapp|duschkr|rakgel|deodorant|mascara|rengör|kökspap|filter 1x4|maskind|max fresh|spolarvätska/],
+  ['snacks', /chips|chip\b|godis|choklad|daim|snickers|twix|marabou|kexchok|\bkex|kakor|cookie|glass|popcorn|nötter|nötmix|cashew|jordnöt(?!ssmör)|mandlar|lösvikt|ahlgrens|polly|bilar\b|lakrits|tuggummi|pastill|toffee|dumle|kinder|m&m|bounty|ben ?& ?jerry|ben&j|topped|magnum|piggelin|cheez|ostbåg|ostkrok|saltstäng|dipmix|nougat|pralin|fazer|haribo|malaco|skumtom|munk|muffin|kanelbull|wienerbr|semla|semlor|tårta|bakelse|chokladboll|delicato|singoalla|ballerina|brago|digestive|kexet|kladdkaka|godispåse|plopp|japp|kvikk|center|riesen|geisha|tutti|sour|gott ?& ?blandat|bridgeblandn|chocolate|candy|snack|winegums|gott & bl|enjoy mix|festival mix|kokosdröm|rings\b|fudge|excellence|excel |pingvstång|vrål|djävulskt|västkust|estrella|olw|sourcream|grillchips|nachochips|tortillachips|oreo|prinsessbit|s-märke|cone\b|bake rolls|lussekatt|saffransläng|donut|brownie|wafers|godingar|gruvi|supersur|filidutter|doritos|\bsmash\b|\bbridge\b|dippmix/],
   ['frozen', /fryst|frozen|pommes|grandiosa|findus|wokgrönsak|frysta|onion rings|crunch|fries|super crunch|skinnyfries/],
   ['ready', /färdigrätt|sushi|matlåda|lunchlåda|\bwrap\b|smörgås|sandwich|pizza(?!sås|deg|kit|\/pasta)|pirog|lasagne|dumpling|gyoza|soppa|\bpaj\b|quiche|dagens|kycklingsallad|räksallad|pastasallad|sallad m|sallad med|bowl\b|noodlebox|sallad kyckl|caesar|coleslaw/],
-  ['drinks', /juice|\bnfc\b|\bfk\b|(^|[^f])läsk|cola|pepsi|fanta|sprite|loka|ramlösa|bonaqua|vatten\b|kaffe|espresso|cappuccino|(^|\s)te(\s|$)|tepåse|\bipa\b|lager\b|cider|saft|zoégas|zoegas|gevalia|löfbergs|nocco|red ?bull|energidr|smoothie|festis|proviva|trocadero|julmust|påskmust|\bmust\b|kombucha|celsius|monster|powerade|vitamin well|mer\b|apelsindryck|zingo|7up|schweppes|tonic|ginger ale|dryck|(^|\s)öl(\s|$)|fun |lemonad|elderf|ginger beer|kahawa|kolsyre|bryggkaffe|mellanrost/],
-  ['dairy', /mjölk|yoghurt|yogh|filmj|gräddfil|grädde|crème|creme|fraiche|smör(?!gås)|bregott|becel|\bost\b|ost\b|cheddar|mozzarella|parmesan|halloumi|\bfeta|brie|chèvre|chevre|mascarpone|ricotta|cottage|keso|kvarg|\bägg|havredr|oatly|skyr|turkisk|prästost|grevé|herrgård|västerbotten|philadelphia|kesella|yalla|arla|matlagningsgr|vispgr|ägg|drickyog|onaka|parmigia|port salut|cott cheese|sarek|billinge|gruyere|gruýere|(?<!färs |färs)\b\d\d%|guldgula|\bm\/l\b|matfett|grädd skiv|cheese|mjukost|kvibille|pecorino|gorgonzola|manchego|comté|burrata/],
-  ['bread', /bröd(?<!strö)|limpa|baguette|fralla|frallor|brioche|bulle|bullar|croissant|toast|knäck|tunnbr|pitabr|ciabatta|levain|surdeg|skorpor|rågbr|polarbr|pågen|skogaholm|bagel|hamburgerbr|korvbr|tortillabr|focaccia|rosta\b|jollekaka|\bbun\b|kavring|kringla|rågkaka|mini-rut|runda|petit vallmo|chia&|rågrut|levain|fikonbr|tekaka|lingongrova|bröd|naan|giffel|butterkaka|buns|havrerundel|ciabat/],
-  ['meat', /kyckling|bacon|korv|chorizo|fläsk|kött|färs|filé|file\b|entrecote|entrecôte|biff|lamm|skinka|salami|prosciutto|serrano|spareribs|revben|kotlett|blodpudd|lever|pastej|\blax|torsk|\bsill|räk|tonfisk|makrill|fisk|kalkon|köttbull|schnitzel|pulled|rostbiff|kassler|karré|\bbog\b|hamburgare|grillkorv|wiener|falukorv|prinskorv|chicken|kebab|pålägg|rökt|gravad|surströmm|kaviar|krabba|musslor|scampi|ansjovis|anjovis|sejfil|pangasius|regnbåg|röding|hjort|vilt|älg|ox\b|oxfil|nöt\b|högrev|fransyska|innanlår|ytterlår|grillspett|chark|burgare|nugget|nürnberger|mortadella|flankstek|salame|pancett|fuet|kabanoss|kamben|salsiccia|merguez|lincolnshire|welsh dragon|salchichon|pepperoni|kräftstjärt|skagenröra|chick|wings|vingar|hot dog\b|grillad kyck|bratwurst|chipolata|bresaola|coppa|nduja|lufttork|pance|isterband|oxpytt|kalles|gambas|räkor/],
-  ['pantry', /pasta|spaghetti|makaron|penne|fusilli|tagliatelle|\bris\b|jasmin|basmati|mjöl|socker|havregryn|gryn|flingor|müsli|musli|granola|buljong|fond|sås|ketchup|senap|majonnäs|majo|dressing|krydd|\bsalt|peppar|olja|vinäger|konserv|krossade|passata|tomatpuré|bönor|linser|kikärt|kokosmj|taco|tortilla|salsa|nudlar|soja|sylt|marmelad|honung|nutella|jordnötssmör|piri|curry|paprikapulv|kanel|vanilj|bakpulver|jäst|oliver|kapris|pesto|sambal|sriracha|tabasco|wasabi|teriyaki|bearnaise|hollandaise|sirap|kakao|risotto|couscous|bulgur|quinoa|ströbröd|panko|gelatin|russin|dadlar|torkad|cornflakes|special k|frukostfl|gröt|välling|barnmat|semp|nestle|ketchup|heinz|felix|kavli|santa maria|risifrutti|mannagryn|pommac|chili|spice|rub\b|sauce|bbq|chimichurri|aioli|dress|mirin|sesam|frön|timjan|rosmarin|oliv|noodle|ramyun|ramen|bucatini|maccaronetti|strozzapreti|fiocchi|radiatori|chilli|coconut milk|tärnad vitl|enchilada|fajita|guacamole|sweet chili|gochujang|harissa|tahini|hummus|kimchi|cajun|feferoni|spiskummin|garam|masala|stjärnanis|valnöt|pinjenöt|remoulad|pizzasås|pastasås|pizzadeg|jalfrezi|tortiglioni|girandole|fusilloni|mezze|nötkärn/],
-  ['fruitveg', /frukt|banan|äpple|apelsin|clementin|mandarin|citron|lime|grape|vindruv|druvor|päron|melon|jordgubb|blåbär|hallon|björnbär|lingon|mango|ananas|kiwi|nektarin|persika|plommon|avokado|avocado|potatis|lök|purjo|tomat|gurka|sallad|isberg|ruccola|rucola|spenat|paprika|morot|morötter|broccoli|blomkål|kål\b|vitkål|rödkål|zucchini|aubergine|svamp|champinjon|ingefära|örter|persilja|dill|basilika|koriander|rädis|selleri|fänkål|sparris|majs|ärtor|sötpotatis|rödbet|palsternacka|squash|pumpa|granatäpple|fikon|physalis|groddar|bladspenat|salladsmix|cocktailtomat|gurkor|potatisar|druva|plocksallat|salladsk|sallat|vitlök|chilipeppar|jalapeno|shiitake|citrus|orange\b/],
+  ['drinks', /juice|\bnfc\b|\bfk\b|(^|[^f])läsk|cola|pepsi|fanta|sprite|loka|ramlösa|bonaqua|vatten\b|kaffe|espresso|cappuccino|(^|\s)te(\s|$)|tepåse|\bipa\b|lager\b|cider|saft|zoégas|zoegas|gevalia|löfbergs|nocco|red ?bull|energidr|smoothie|festis|proviva|trocadero|julmust|påskmust|\bmust\b|kombucha|celsius|monster|powerade|vitamin well|mer\b|apelsindryck|zingo|7up|schweppes|tonic|ginger ale|dryck|(^|\s)öl(\s|$)|fun |lemonad|elderf|ginger beer|kahawa|kolsyre|bryggkaffe|mellanrost|intenzo|super solo|exotic zero|dr pepper|antioxidant|melograno/],
+  ['dairy', /mjölk|yoghurt|yogh|filmj|gräddfil|grädde|crème|creme|fraiche|smör(?!gås)|bregott|becel|\bost\b|ost\b|cheddar|mozzarella|parmesan|halloumi|\bfeta|brie|chèvre|chevre|mascarpone|ricotta|cottage|keso|kvarg|\bägg|havredr|oatly|skyr|turkisk|prästost|grevé|herrgård|västerbotten|philadelphia|kesella|yalla|arla|matlagningsgr|vispgr|ägg|drickyog|onaka|parmigia|port salut|cott cheese|sarek|billinge|gruyere|gruýere|(?<!färs |färs)\b\d\d%|guldgula|\bm\/l\b|matfett|grädd skiv|cheese|mjukost|kvibille|pecorino|gorgonzola|manchego|comté|burrata|präst|gammald ideal|texmex riven/],
+  ['bread', /bröd(?<!strö)|limpa|baguette|fralla|frallor|brioche|bulle|bullar|croissant|toast|knäck|tunnbr|pitabr|ciabatta|levain|surdeg|skorpor|rågbr|polarbr|pågen|skogaholm|bagel|hamburgerbr|korvbr|tortillabr|focaccia|rosta\b|jollekaka|\bbun\b|kavring|kringla|rågkaka|mini-rut|runda|petit vallmo|chia&|rågrut|levain|fikonbr|tekaka|lingongrova|bröd|naan|giffel|butterkaka|buns|havrerundel|ciabat|mollbergs|fyrkant|panini|skärgårdskaka/],
+  ['meat', /kyckling|bacon|korv|chorizo|fläsk|kött|färs|filé|file\b|entrecote|entrecôte|biff|lamm|skinka|salami|prosciutto|serrano|spareribs|revben|kotlett|blodpudd|lever|pastej|\blax|torsk|\bsill|räk|tonfisk|makrill|fisk|kalkon|köttbull|schnitzel|pulled|rostbiff|kassler|karré|\bbog\b|hamburgare|grillkorv|wiener|falukorv|prinskorv|chicken|kebab|pålägg|rökt|gravad|surströmm|kaviar|krabba|musslor|scampi|ansjovis|anjovis|sejfil|pangasius|regnbåg|röding|hjort|vilt|älg|ox\b|oxfil|nöt\b|högrev|fransyska|innanlår|ytterlår|grillspett|chark|burgare|nugget|nürnberger|mortadella|flankstek|salame|pancett|fuet|kabanoss|kamben|salsiccia|merguez|lincolnshire|welsh dragon|salchichon|pepperoni|kräftstjärt|skagenröra|chick|wings|vingar|hot dog\b|grillad kyck|bratwurst|chipolata|bresaola|coppa|nduja|lufttork|pance|isterband|oxpytt|kalles|gambas|räkor|grillbit|top blade|grovmald grill/],
+  ['pantry', /pasta|spaghetti|makaron|penne|fusilli|tagliatelle|\bris\b|jasmin|basmati|mjöl|socker|havregryn|gryn|flingor|müsli|musli|granola|buljong|fond|sås|ketchup|senap|majonnäs|majo|dressing|krydd|\bsalt|peppar|olja|vinäger|konserv|krossade|passata|tomatpuré|bönor|linser|kikärt|kokosmj|taco|tortilla|salsa|nudlar|soja|sylt|marmelad|honung|nutella|jordnötssmör|piri|curry|paprikapulv|kanel|vanilj|bakpulver|jäst|oliver|kapris|pesto|sambal|sriracha|tabasco|wasabi|teriyaki|bearnaise|hollandaise|sirap|kakao|risotto|couscous|bulgur|quinoa|ströbröd|panko|gelatin|russin|dadlar|torkad|cornflakes|special k|frukostfl|gröt|välling|barnmat|semp|nestle|ketchup|heinz|felix|kavli|santa maria|risifrutti|mannagryn|pommac|chili|spice|rub\b|sauce|bbq|chimichurri|aioli|dress|mirin|sesam|frön|timjan|rosmarin|oliv|noodle|ramyun|ramen|bucatini|maccaronetti|strozzapreti|fiocchi|radiatori|chilli|coconut milk|tärnad vitl|enchilada|fajita|guacamole|sweet chili|gochujang|harissa|tahini|hummus|kimchi|cajun|feferoni|spiskummin|garam|masala|stjärnanis|valnöt|pinjenöt|remoulad|pizzasås|pastasås|pizzadeg|jalfrezi|tortiglioni|girandole|fusilloni|mezze|nötkärn|rigatoni|farfalle|linguine|orecchiette|nood\b|peanut|mayo|kummin|oregano|säsongs ?mix|ättiksprit|beans dip/],
+  ['fruitveg', /frukt|banan|äpple|apelsin|clementin|mandarin|citron|lime|grape|vindruv|druvor|päron|melon|jordgubb|blåbär|hallon|björnbär|lingon|mango|ananas|kiwi|nektarin|persika|plommon|avokado|avocado|potatis|lök|purjo|tomat|gurka|sallad|isberg|ruccola|rucola|spenat|paprika|morot|morötter|broccoli|blomkål|kål\b|vitkål|rödkål|zucchini|aubergine|svamp|champinjon|ingefära|örter|persilja|dill|basilika|koriander|rädis|selleri|fänkål|sparris|majs|ärtor|sötpotatis|rödbet|palsternacka|squash|pumpa|granatäpple|fikon|physalis|groddar|bladspenat|salladsmix|cocktailtomat|gurkor|potatisar|druva|plocksallat|salladsk|sallat|vitlök|chilipeppar|jalapeno|shiitake|citrus|orange\b|trinidad scorpion|chilli ?peppar/],
 ];
 const CHAINS = [        // checked in this order: Apotek Hjärtat's receipts name the ICA Maxi they are in
   {k: 'apotekhjartat', l: 'Apotek Hjärtat', re: /apotek ?hj(ä|a)rtat|apotekhjartat/i, tx: /apotek ?hj(ä|a)rtat/i},
@@ -3279,12 +3279,18 @@ async function pdfTextItems(buf) {
     }
     if (!/\)\s*Tj/.test(t)) continue;
     page++;
+    const n0 = out.length;
     for (const x of t.matchAll(/BT\s+(?:\/\S+\s+[\d.]+\s+Tf\s+)?([\d.]+)\s+([\d.]+)\s+Td\s*\(((?:\\.|[^\\)])*)\)\s*Tj/g)) out.push({p: page, x: +x[1], y: +x[2], s: pdfStr(x[3])});
+    if (out.length === n0) for (const b of t.matchAll(/(?:^|\s)BT\s([\s\S]*?)\sET(?=\s|$)/g)) {      // ET on its own: “SPETSPAPRIKA” is not the end
+      const at = b[1].match(/1 0 0 1 ([\d.]+) ([\d.]+) Tm/), s = [...b[1].matchAll(/\(((?:\\.|[^\\)])*)\)\s*Tj/g)].map(m => pdfStr(m[1])).join('');
+      if (at && s.trim()) out.push({p: page, x: +at[1], y: +at[2], s});
+    }
   }
   return out;
 }
 const rNum = s => { const n = parseFloat(String(s || '').replace(/\s/g, '').replace(',', '.')); return isFinite(n) ? n : null; };
-function parseReceipt(items) {
+const parseReceipt = items => parseKivra(items) || parseWillys(items);
+function parseKivra(items) {
   if (!items.some(i => /^(Kvittokopia|Returkvitto)/.test(i.s)) || !items.some(i => i.s.trim() === 'Beskrivning')) return null;
   const ret = items.some(i => /^Returkvitto/.test(i.s));      // a return: matched to the refund
   const rows = [];
@@ -3326,6 +3332,44 @@ function parseReceipt(items) {
   const idp = [ch.k === 'ica' ? 'ica' : ch.k, org, date, time.replace(':', ''), no, kassa].map(x => ch.k === 'ica' ? x : String(x).replace(/[^\w\-]+/g, '_'));
   return {id: idp.join('-'), ...(ch.k === 'ica' ? {} : {chain: ch.k, chainL: ch.l}), ...(ret ? {ret: 1} : {}), store: ch.k === 'ica' || ch.re?.test(left[0] || '') || !ch.re ? left[0] || ch.l : `${ch.l} ${left[0] || ''}`.trim(), addr: left.slice(1, 3).join(', '), date, time: at, total, ...(paid != null && Math.abs(paid - total) > 0.01 ? {paid} : {}), ...(bonus ? {bonus: Math.abs(bonus)} : {}), disc: Math.round(disc * 100) / 100,
     card: card ? card.replace(/^AMERICAN EXPRESS$/i, 'Amex').replace(/^(\w)(\w+)$/, (_, a, b) => a + b.toLowerCase()) : '', lines, tx: null};
+}
+
+// Willys' own receipts: printed lines of fixed width ("MELLANMJÖLK 1L        2st*13,90      27,80"), discounts on a
+// line of their own ("  Willys Plus:OLIVOLJA   -20,00"), the total, what Willys Plus saved, and the card slip with the time
+function parseWillys(items) {
+  const L = [...items].sort((a, b) => a.p - b.p || b.y - a.y).map(i => i.s.replace(/\s+$/, ''));
+  if (!L.some(t => /willys|556163-2232/i.test(t))) return null;
+  const tot = L.map(t => t.match(/^\s*Totalt\s+(-?[\d ]*\d,\d\d)\s*SEK/)).find(Boolean); if (!tot) return null;
+  const when = L.map(t => t.match(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d)(:\d\d)?\b/) || t.match(/Kassa:.*?(\d{4}-\d\d-\d\d)\s+(\d\d:\d\d)/)).find(Boolean); if (!when) return null;
+  const org = (L.map(t => t.match(/Org:\s*([\d-]+)/)).find(Boolean) || [])[1] || '';
+  const head = L.slice(0, L.findIndex(t => /^\s*(Tfn|Org):/.test(t))).map(t => t.trim()).filter(Boolean);
+  const lines = []; let on = false, pend = '';
+  for (const raw of L) {
+    const t = raw.trim();
+    if (/^-{10,}$/.test(t)) { if (on && lines.length) break; on = true; continue; }
+    if (!on || !t || /^={5,}/.test(t)) continue;
+    if (/^Totalt\s/.test(t)) break;
+    // weighed: the name on its own line, then "0,948kg*127,76kr/kg   121,12"
+    const w = t.match(/^(\d+(?:,\d+)?)\s*kg\s*\*\s*([\d ]*\d,\d\d)\s*(?:kr)?\/kg\s+(-?[\d ]*\d,\d\d)$/);
+    if (w) { lines.push({n: pend || 'Lösvikt', e: '', p: rNum(w[2]), q: rNum(w[1]), u: 'kg', s: rNum(w[3])}); pend = ''; continue; }
+    const m = t.match(/^(.*?)\s{2,}(?:(\d+(?:,\d+)?)\s*(st|kg)\s*\*\s*([\d ]*\d,\d\d)(?:kr)?(?:\/kg)?\s+)?(-?[\d ]*\d,\d\d)$/);
+    if (!m) { if (!/:/.test(t)) pend = t; continue; }
+    pend = '';
+    const s = rNum(m[5]), last = lines[lines.length - 1];
+    if (s < 0 && last && /:/.test(m[1])) { last.d = Math.round(((last.d || 0) + s) * 100) / 100; last.dn = m[1].split(':')[0].trim(); continue; }      // "Willys Plus:OLIVOLJA", "Rabatt:GURKA"
+    let n = m[1].trim(), q = m[2] ? rNum(m[2]) : 1, p = m[4] ? rNum(m[4]) : s;
+    const g = !m[2] && n.match(/^(.*?)(?:\.\.|\s)*(\d+)\s*st\s*\*\s*([\d ]*\d,\d\d)$/);      // "+PANT ALUMINIUMBU..2st*1,00": the count stuck to the name
+    if (g) { n = g[1]; q = rNum(g[2]); p = rNum(g[3]); }
+    lines.push({n: n.replace(/^\+\s*/, '').replace(/\.+$/, ''), e: '', p, q, u: m[3] === 'kg' ? 'kg' : 'st', s});
+  }
+  if (!lines.length) return null;
+  const total = rNum(tot[1]), saved = rNum((L.map(t => t.match(/sparat:\s*([\d ]*\d,\d\d)/)).find(Boolean) || [])[1]);
+  const paidM = L.map(t => t.match(/^Mottaget\s+Kontokort\s+(-?[\d ]*\d,\d\d)/)).find(Boolean), paid = paidM ? rNum(paidM[1]) : null;
+  const card = (L.join(' ').match(/\b(MASTERCARD|VISA|AMERICAN EXPRESS|MAESTRO|AMEX)\b/i) || [])[1] || (L.some(t => /swish/i.test(t)) ? 'Swish' : L.some(t => /^Mottaget\s+Kontant/i.test(t)) ? 'Cash' : '');
+  const ref = (L.map(t => t.match(/Ref:\s*(\d+)/)).find(Boolean) || [])[1] || (L.map(t => t.match(/Kassa:\s*([\d/]+)/)).find(Boolean) || [])[1] || '';
+  const store = 'Willys ' + (head[0] || '').replace(/^willys\s*/i, '');
+  return {id: ['willys', org, when[1], when[2].replace(':', ''), ref.replace(/\W+/g, '_')].join('-'), chain: 'willys', chainL: 'Willys', store: store.trim(), addr: head.slice(1).join(', '), date: when[1], time: when[2], total,
+    ...(paid != null && Math.abs(paid - total) > 0.01 ? {paid} : {}), disc: saved || -lines.reduce((t, l) => t + (l.d || 0), 0), card: card ? card.replace(/^AMERICAN EXPRESS$/i, 'Amex').replace(/^(\w)(\w+)$/, (_, x, y) => x + y.toLowerCase()) : '', lines, tx: null};
 }
 
 // ---- matching to the bank purchase, giving it the exact time and, where it fits, the visit
@@ -3550,14 +3594,14 @@ function receiptHtml(r) {
 function groMonthHtml(ym) {
   const R = [...S.rcpt.values()].filter(r => r.date.startsWith(ym) && isFood(r)); if (!R.length) return '';
   const gs = rcptGroups(R.flatMap(r => r.lines)).filter(x => x[1] > 0), mx = gs[0]?.[1] || 1, tot = gs.reduce((t, x) => t + x[1], 0);
-  return `<div class="card gro"><h3>🛒 In the grocery bags <small class="mute">${R.length} ICA receipt${R.length === 1 ? '' : 's'} · ${fmtMoney(R.reduce((t, r) => t + r.total, 0))}</small></h3>
+  return `<div class="card gro"><h3>🛒 In the grocery bags <small class="mute">${R.length} grocery receipt${R.length === 1 ? '' : 's'} · ${fmtMoney(R.reduce((t, r) => t + r.total, 0))}</small></h3>
     ${gs.map(([g, v]) => `<div class="grow"><span>${pgI(g)} ${esc(pgL(g))}</span><div class="gbar"><i style="width:${Math.max(1, v / mx * 100).toFixed(1)}%"></i></div><span class="r">${Math.round(v / tot * 100)} % · ${fmtMoney(v)}</span></div>`).join('')}
     <p class="mute"><small>Already counted under Groceries above; the receipts show what was in the bags. <a href="#/groceries/${ym.slice(0, 4)}">Your grocery shopping in ${ym.slice(0, 4)} →</a></small></p></div>`;
 }
 function renderGroceries(arg) {
   const el = $('#v-groceries'), every = [...S.rcpt.values()].sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1)), all = every.filter(isFood);
   const other = otherStoresHtml(every.filter(r => !isFood(r)));
-  if (!all.length) { el.innerHTML = `<div class="gro"><div class="card"><h3>Groceries</h3><p>Add your digital grocery receipts (the PDFs from the ICA app or Kivra, “Kvittokopia”) on the <a href="#/data">Data</a> page, or pick them with “Choose files…”. Lifelog reads them on this device and shows what you buy, your prices over time and your shopping habits.</p></div>${other}</div>`; return; }
+  if (!all.length) { el.innerHTML = `<div class="gro"><div class="card"><h3>Groceries</h3><p>Add your digital grocery receipts (the PDFs from the ICA app or Kivra, “Kvittokopia”, or Willys' own receipts) on the <a href="#/data">Data</a> page, or pick them with “Choose files…”. Lifelog reads them on this device and shows what you buy, your prices over time and your shopping habits.</p></div>${other}</div>`; return; }
   const years = [...new Set(all.map(r => r.date.slice(0, 4)))].sort(), y = years.includes(arg) ? arg : null;
   const R = y ? all.filter(r => r.date.startsWith(y)) : all;
   const line = (r, l) => ({...l, r, v: l.s + (l.d || 0), g: prodGroup(l)});
@@ -3613,7 +3657,7 @@ function renderGroceries(arg) {
       return `<tr><td><a href="#/groceries/${yy}">${yy}</a></td><td>${rr.length}</td><td>${fmtMoney(rr.reduce((t, r) => t + r.total, 0))}</td><td>${fmtMoney(median(rr.map(r => r.total)))}</td><td>${tg ? pgI(tg[0]) + ' ' + esc(pgL(tg[0])) : ''}</td></tr>`; }).join('')}</table>`) : '';
   el.innerHTML = `<div class="gro">
     <div class="ghead"><h2>Groceries</h2><div class="yrs"><a href="#/groceries" class="${y ? '' : 'on'}">All years</a>${years.map(yy => `<a href="#/groceries/${yy}" class="${yy === y ? 'on' : ''}">${yy}</a>`).join('')}</div></div>
-    <p class="mute"><small>From ${R.length} ICA receipt${R.length === 1 ? '' : 's'}${y ? ' in ' + y : `, ${years[0]}–${years[years.length - 1]}`}. These purchases are already counted from your bank files; the receipts only add what was in the bag.</small></p>
+    <p class="mute"><small>From ${R.length} grocery receipt${R.length === 1 ? '' : 's'}${new Set(R.map(r => chainOf(r).l)).size > 1 ? ` (${[...new Set(R.map(r => chainOf(r).l))].join(', ')})` : ''}${y ? ' in ' + y : `, ${years[0]}–${years[years.length - 1]}`}. These purchases are already counted from your spreadsheet or bank files (or from the receipt, where they are missing); the receipts add what was in the bag.</small></p>
     <div class="gtiles"><div><b>${R.length}</b><span>shops with a receipt · ${fmtMoney(sum)}</span></div><div><b>${fmtMoney(median(R.map(r => r.total)))}</b><span>a typical shop</span></div>
       <div><b>${WD[tw]} ${th}–${th + 2}</b><span>your most usual time</span></div><div><b>${fmtMoney(saved + bonus)}</b><span>saved: ${fmtMoney(saved)} on offers${bonus ? `, ${fmtMoney(bonus)} in ICA bonus` : ''}</span></div></div>
     <div class="datagrid">
@@ -4400,7 +4444,7 @@ async function renderData() {
     ${sourcesHtml()}
     ${minusHtml()}
     <div class="card"><h3>Digital receipts</h3>
-      <p>Add receipt copies from Kivra or the ICA app (the “Kvittokopia” PDFs), from any store. Each receipt is matched to its bank purchase, which gets the exact time and, where it fits, the visit to the store. Grocery receipts also show what you buy, your prices over time and your shopping habits. Receipts are never counted as costs of their own.</p>
+      <p>Add receipt copies from Kivra or the ICA app (the “Kvittokopia” PDFs), from any store, and Willys' own receipts (PDF). Each receipt is matched to its bank purchase, which gets the exact time and, where it fits, the visit to the store. Grocery receipts also show what you buy, your prices over time and your shopping habits. Receipts are never counted as costs of their own.</p>
       <p class="mute"><small>Read on this device. You can also put them in the Dropbox Inbox; with sync on, your other devices get them, encrypted like the rest. ${S.rcpt.size ? (() => { const all = [...S.rcpt.values()], f = all.filter(isFood).length, o = all.length - f; return `Now: ${f ? `${f} grocery receipt${f === 1 ? '' : 's'}` : ''}${f && o ? ', ' : ''}${o ? `${o} from other stores` : ''}; ${all.filter(r => r.tx && !r.tx.startsWith(RX)).length} matched to a bank purchase, ${all.filter(r => r.tx?.startsWith(RX)).length} counted from the receipt alone. <a href="#/groceries">Open Groceries →</a>`; })() : ''}</small></p>
       <div class="btns"><label class="btn primary"><input type="file" id="rcIn" accept=".pdf,application/pdf" multiple hidden>Add receipts…</label>${S.rcpt.size ? '<button id="rcDel">Remove all receipts</button>' : ''}</div>
       <p id="rcProg" class="mute"></p></div>
