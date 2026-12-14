@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 63, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 64, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -178,9 +178,17 @@ function dayVisitsOf(rec) {   // the day's visits, resolved, with back-to-back s
   }
   return out;
 }
+// Can this visit be where you paid? Not a pass-by of a minute or two, and a lunch not at 06:48.
+const isLunchTx = it => it.kind === 'transaction' && /\blunch/i.test((it.tags || []).join(' ') + ' ' + (it.meta?.Category || ''));
+function visitFitsTx(it, v) {
+  if (it.kind !== 'transaction') return true;
+  if (minsBetween(v.s, v.e) < 2) return false;
+  if (isLunchTx(it)) { const d = it.day, a = v.s.slice(0, 10) < d ? '00:00' : v.s.slice(11, 16), b = v.e.slice(0, 10) > d ? '23:59' : v.e.slice(11, 16); if (b < '10:30' || a > '15:00') return false; }
+  return true;
+}
 function linkItem(it, pid, how, visits) {
-  const inV = (v) => v.s <= it.t && it.t <= v.e ? 0 : 1;
-  const v = visits.filter(x => x.pid === rootOf(pid)).sort((a, b) => inV(a) - inV(b))[0];
+  const inV = (v) => v.s <= it.t && it.t <= v.e ? 0 : 1, fit = v => how === 'manual' || visitFitsTx(it, v) ? 0 : 1;
+  const v = visits.filter(x => x.pid === rootOf(pid)).sort((a, b) => fit(a) - fit(b) || inV(a) - inV(b))[0];
   it.pid = pid; it.link = how;
   const p = S.places.get(pid); if (p?.ll && (!it.ll || it.llSrc === 'timeline')) { it.ll = p.ll; it.llSrc = 'timeline'; }
   if (v && (it.allDay || (it.kind === 'transaction' && (it.t < v.s || it.t > v.e)))) { it.t = v.s.slice(0, 10) === it.day ? v.s : it.day + 'T00:00'; it.allDay = false; }
@@ -236,7 +244,7 @@ async function applyShopRules(only) {
     if (!pid || (it.pid && rootOf(it.pid) === rootOf(pid))) continue;
     const rec = await dbGet('days', it.day); if (!rec) continue;
     const visits = dayVisitsOf(rec);
-    if (!visits.some(v => v.pid === rootOf(pid))) continue;
+    if (!visits.some(v => v.pid === rootOf(pid) && visitFitsTx(it, v))) continue;
     linkItem(it, pid, 'rule', visits); it.updated = Date.now(); await dbPut('items', it); n++;
   }
   indexItems();
@@ -524,7 +532,7 @@ function inferLunch(date, v, vis) {
   if (v.purpose !== 'workday' && !backAfter && !longDay && !(isWorkPlace(w) && vm1 - vm0 >= 120 && vm0 <= 780 && vm1 >= 690)) return null;
   if (vis.some(x => x.purpose === 'lunch' || x.lunchAtWork || (x.inferred && !x.gps))) return null;
   let c = lunchPlace(date, w);
-  if (c && vis.some(x => x.pid === c.pid)) return null;
+  if (c && vis.some(x => x.pid === c.pid && minsBetween(x.s, x.e) >= 2)) return null;
   // a lunch purchase at a shop Google never recorded: still a lunch, at an unknown spot near work
   if (!c) {
     const u = (S.byDay.get(date) || []).find(i => i.kind === 'transaction' && !i.pid && i.link !== 'none' && !S.recurring.has(i.id) && /\blunch/i.test((i.tags || []).join(' ')));
@@ -1778,7 +1786,7 @@ async function renderDay(date) {
     if (it.kind !== 'transaction' || it.pid || it.link === 'none' || lunchTx.has(it) || (it.trip && it.trip !== 'none') || S.recurring?.has(it.id)) continue;
     const ll = geoOf(it); if (!ll) continue;
     const tm = it.allDay ? null : it.t;
-    const near = vis.filter(v => { const q = S.places.get(v.pid); return q?.ll && !v.lunchAtWork && placeCat(q) !== 'home' && !isWorkPlace(q) && hav(q.ll, ll) <= GEO_R; })
+    const near = vis.filter(v => { const q = S.places.get(v.pid); return q?.ll && !v.lunchAtWork && visitFitsTx(it, v) && placeCat(q) !== 'home' && !isWorkPlace(q) && hav(q.ll, ll) <= GEO_R; })
       .sort((a, b) => tm ? (a.s <= tm && tm <= a.e ? 0 : 1) - (b.s <= tm && tm <= b.e ? 0 : 1) : 0);
     if (near.length) { lunchTx.set(it, near[0]); continue; }
   }
@@ -2340,14 +2348,14 @@ async function persistGpsVisits0(date, rec, only) {
   for (const it of its) {
     if (it.pid) continue;                    // linked together with an earlier purchase
     const ll = geoOf(it), visits = dayVisitsOf(rec), tm = it.allDay ? null : it.t;
-    const cand = visits.filter(v => { const q = S.places.get(v.pid); return !v.lunchAtWork && q?.ll && placeCat(q) !== 'home' && !isWorkPlace(q) && hav(q.ll, ll) <= GEO_R; })
+    const cand = visits.filter(v => { const q = S.places.get(v.pid); return !v.lunchAtWork && visitFitsTx(it, v) && q?.ll && placeCat(q) !== 'home' && !isWorkPlace(q) && hav(q.ll, ll) <= GEO_R; })
       .sort((a, b) => (tm ? (a.s <= tm && tm <= a.e ? 0 : 1) - (b.s <= tm && tm <= b.e ? 0 : 1) : 0) || hav(S.places.get(a.pid).ll, ll) - hav(S.places.get(b.pid).ll, ll));
     if (cand.length) {
       linkItem(it, cand[0].pid, 'geo', visits); it.linkWhy = `you placed “${it.title}” on the map, ${Math.round(hav(S.places.get(cand[0].pid).ll, ll))} m from this visit`;
       it.updated = Date.now(); await dbPut('items', it); n++; continue;
     }
     if (!routes) { routes = []; if (S.settings.snap) for (const a of rec.a || []) { const sn = SNAP_PROFILE[effMode(a)] && await dbGet('meta', snapKey(a)); if (sn?.g?.length > 1) routes.push({g: sn.g, s: minOfDay(a.s, date), e: dayOf(a.e) > date ? 1440 : minOfDay(a.e, date)}); } }
-    const st = gpsStay(date, rec, ll, it, routes); if (!st) continue;
+    const st = gpsStay(date, rec, ll, it, routes); if (!st || minsBetween(st.s, st.e) < 3 || !visitFitsTx(it, st)) continue;   // a drive past, or a lunch at 06:48: not where you paid
     const ov = visits.filter(v => v.s < st.e && st.s < v.e && minsBetween(v.s < st.s ? st.s : v.s, v.e < st.e ? v.e : st.e) > 5);
     if (ov.some(v => { const q = S.places.get(v.pid); return !q?.ll || hav(q.ll, ll) < 1000; })) continue;    // Google has you near there anyway, or the place is unknown
     const pid = nearestPlace(ll, 150); if (!pid) continue;
@@ -2411,6 +2419,33 @@ async function cutAllLongLunches(onProg) {
   let n = 0;
   for (const d of [...days].sort()) { const rec = await dbGet('days', d); if (rec && await cutLongLunches(d, rec)) { await dbPut('days', rec); S.summary[d] = summarizeDay(rec); n++; } }
   if (n) { await dbPut('meta', S.summary, 'summary'); computeEff(); }
+  return n;
+}
+async function unlinkMisfits() {
+  let n = 0;
+  // stops found in the GPS track for a purchase that couldn't have been made there (a drive past, a lunch at dawn)
+  const recs = new Map();
+  for (const it of [...S.items.values()]) {
+    if (it.kind !== 'transaction' || it.link !== 'geo') continue;
+    const rec = recs.get(it.day) || await dbGet('days', it.day); if (!rec) continue; recs.set(it.day, rec);
+    const gv = rec.v.find(v => v.gps?.tx?.includes(it.id)); if (!gv || (minsBetween(gv.s, gv.e) >= 3 && visitFitsTx(it, gv))) continue;
+    gv.gps.tx = gv.gps.tx.filter(id => id !== it.id);
+    if (!gv.gps.tx.length) rec.v = rec.v.filter(v => v !== gv);
+    await dbPut('days', rec); S.summary[it.day] = summarizeDay(rec);
+    if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; }
+    it.pid = null; delete it.link; delete it.linkWhy; it.t = it.day + 'T00:00'; it.allDay = true; it.updated = Date.now(); await dbPut('items', it); n++;
+  }
+  if (n) await dbPut('meta', S.summary, 'summary');
+  for (const it of [...S.items.values()]) {
+    if (it.kind !== 'transaction' || !it.pid || !['auto', 'rule', 'geo'].includes(it.link)) continue;
+    const rec = await dbGet('days', it.day); if (!rec) continue;
+    const vs = dayVisitsOf(rec).filter(v => v.pid === rootOf(it.pid));
+    if (!vs.length || vs.some(v => visitFitsTx(it, v))) continue;
+    if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; }
+    it.pid = null; delete it.link; delete it.linkWhy; it.t = it.day + 'T00:00'; it.allDay = true; it.updated = Date.now();
+    await dbPut('items', it); n++;
+  }
+  if (n) indexItems();
   return n;
 }
 async function applyGeo(only) {
@@ -3431,7 +3466,7 @@ async function movePlace(ph, name) {
   if (ph.shop && name === ph.shop.title) {
     for (const it of S.items.values()) {
       if (it.kind !== 'transaction' || it.pid || it.link === 'none' || it.title !== ph.shop.title || !ph.days.includes(it.day)) continue;
-      const rec = await dbGet('days', it.day); if (!rec) continue;
+      const rec = await dbGet('days', it.day); if (!rec || !dayVisitsOf(rec).some(v => v.pid === p.id && visitFitsTx(it, v))) continue;
       linkItem(it, p.id, 'auto', dayVisitsOf(rec)); it.linkWhy = 'same shop as your visits here'; await dbPut('items', it); n++;
       S.shopFix[itemShopKey(it)] = p.id;
     }
@@ -3818,6 +3853,7 @@ async function boot() {
   setTimeout(() => findPhantoms().catch(console.error), 2500);
   setTimeout(() => updateWeatherQuietly(), 6000);
   // shops placed before visits from the GPS track were saved: save them once
+  setTimeout(async () => { if ((await dbGet('meta', 'txFitV')) >= 64) return; const n = await unlinkMisfits(); await dbPut('meta', 64, 'txFitV'); if (n) { toast(`${n} purchase${n > 1 ? 's' : ''} no longer tied to a pass-by or a visit outside lunch time`, 6000); route(); } }, 7000);
   setTimeout(async () => { if ((await dbGet('meta', 'lunchCutV')) >= 60) return; const n = await cutAllLongLunches(); await dbPut('meta', 60, 'lunchCutV'); if (n) { toast(`${n} lunch${n > 1 ? 'es' : ''} that Google made last all afternoon cut back to their usual length`, 6000); route(); } }, 6000);
   setTimeout(async () => { if (!Object.keys(S.shopGeo).length || (await dbGet('meta', 'gpsVisitsV')) >= 46) return;
     const n = await applyGeo(); await dbPut('meta', 46, 'gpsVisitsV'); if (n) { toast(`${n} purchase${n > 1 ? 's' : ''} at shops you placed linked to visits`); route(); } }, 4500);
