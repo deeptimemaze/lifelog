@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 78, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 79, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -3352,18 +3352,53 @@ function matchReceipts() {
   S.rcptByTx = new Map(); const taken = new Set();
   const all = [...S.rcpt.values()].sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1));
   for (const r of all) { const it = r.tx && S.items.get(r.tx);
-    if (it && !taken.has(it.id) && rcptAmt(r, it)) { taken.add(it.id); S.rcptByTx.set(it.id, r); } else r.tx = null; }
+    if (it && !ownTx(it) && !taken.has(it.id) && rcptAmt(r, it)) { taken.add(it.id); S.rcptByTx.set(it.id, r); } else r.tx = null; }
   for (const r of all) if (!r.tx) {
     let hit = null;
-    for (let k = 0; k <= 4 && !hit; k++) hit = (S.byDay.get(addDays(r.date, k)) || []).find(it => it.kind === 'transaction' && !taken.has(it.id) && !S.rcptByTx.has(it.id) && chainOf(r).tx.test(it.title || '') && rcptAmt(r, it));
+    for (let k = 0; k <= 4 && !hit; k++) hit = (S.byDay.get(addDays(r.date, k)) || []).find(it => it.kind === 'transaction' && !ownTx(it) && !taken.has(it.id) && !S.rcptByTx.has(it.id) && chainOf(r).tx.test(it.title || '') && rcptAmt(r, it));
     if (hit) { r.tx = hit.id; taken.add(hit.id); S.rcptByTx.set(hit.id, r); }
   }
+}
+// ---- receipts with no bank purchase: the receipt is proof of the purchase, so it counts as one, made from the
+// receipt, until a bank file brings it (then the bank's takes over). Not when the money is already counted
+// elsewhere (the ICA app is paid from top-ups the bank file has), nor when a bank purchase of about the same
+// amount at the same store is near (that may be it: you look), nor when you said not to.
+const RX = 'rtx-', ownTx = it => it?.src === 'receipt', rtxId = r => RX + r.id;
+const GAP = {app: 'paid with the ICA app: the money is counted when you top up the app', check: 'a bank purchase of about the same amount at this store is within 10 days: it may be this one',
+  off: 'you chose not to count it'};
+function gapStatus(r, used) {
+  if (r.skip) return 'off';
+  if (/ica app/i.test(r.card || '')) return 'app';
+  const c = chainOf(r), a = Math.abs(r.paid ?? r.total);
+  for (let k = -10; k <= 10; k++) for (const it of S.byDay.get(addDays(r.date, k)) || [])
+    if (it.kind === 'transaction' && !ownTx(it) && !used.has(it.id) && c.tx.test(it.title || '') && Math.abs(amountOf(it) - a) <= Math.max(5, a * .03)) return 'check';
+  return 'count';
+}
+async function syncGapItems() {
+  const used = new Set([...S.rcpt.values()].filter(r => r.tx).map(r => r.tx));
+  const vote = (m, k, v) => { if (!v) return; const o = m.get(k) || new Map(); o.set(v, (o.get(v) || 0) + 1); m.set(k, o); }, best = (m, k) => { const o = m.get(k); return o ? [...o.entries()].sort((x, y) => y[1] - x[1])[0][0] : null; };
+  const nm = new Map(), cat = new Map();      // the name and category the bank gives the same store
+  for (const r of S.rcpt.values()) { const it = r.tx && S.items.get(r.tx); if (it) { vote(nm, r.store, it.title); vote(cat, chainOf(r).k, it.meta?.Category); } }
+  for (const it of S.items.values()) if (it.kind === 'transaction' && !ownTx(it)) for (const c of CHAINS) if (c.tx.test(it.title || '')) { vote(cat, c.k, it.meta?.Category); break; }
+  const want = new Map();
+  for (const r of S.rcpt.values()) { if (r.tx) { delete r.gap; continue; } r.gap = gapStatus(r, used); if (r.gap === 'count') want.set(rtxId(r), r); }
+  for (const it of [...S.items.values()]) if (ownTx(it) && !want.has(it.id)) { await dbDel('items', it.id); S.items.delete(it.id); }
+  const PAID = {Amex: 'American Express', Mastercard: 'Master Card'};
+  for (const [id, r] of want) {
+    const a = r.paid ?? r.total, amount = `${a < 0 ? '-' : ''}${Math.abs(a).toLocaleString('en', {minimumFractionDigits: 2, maximumFractionDigits: 2}).replace(/,/g, ' ')} SEK`, old = S.items.get(id);
+    const it = {...(old || {ll: null, llSrc: null, tags: [], url: '', created: 0}), id, kind: 'transaction', src: 'receipt', rcpt: r.id, title: old?.title || best(nm, r.store) || r.store, text: amount,
+      meta: {...(old?.meta || {}), Amount: amount, ...(best(cat, chainOf(r).k) ? {Category: best(cat, chainOf(r).k)} : {}), ...(PAID[r.card] || r.card ? {'Paid with': PAID[r.card] || r.card} : {}), From: 'your receipt'},
+      day: old?.day || r.date, t: old?.t || r.date + 'T' + r.time, allDay: false};
+    if (JSON.stringify(it) !== JSON.stringify(old)) { await dbPut('items', it); S.items.set(id, it); txCatCache.delete(id); }
+    r.tx = id; S.rcptByTx.set(id, r);
+  }
+  return want.size;
 }
 function txReset(it) {   // a purchase without a visit: back to its receipt's time, or to the whole day
   if (it.rt) { it.t = it.rt; it.allDay = false; } else { it.t = it.day + 'T00:00'; it.allDay = true; }
 }
 async function applyReceipts(only) {
-  matchReceipts();
+  matchReceipts(); await syncGapItems();
   const sp = storePlaces(), res = {matched: 0, timed: 0, linked: 0, made: 0};
   const recs = new Map(), getRec = async d => { if (!recs.has(d)) recs.set(d, await dbGet('days', d)); return recs.get(d); }, changed = new Set();
   for (const r of S.rcpt.values()) {
@@ -3420,6 +3455,7 @@ async function importReceipts(files, onProg) {
 }
 async function removeReceipts() {
   const days = new Set();
+  for (const it of [...S.items.values()]) if (ownTx(it)) { await dbDel('items', it.id); S.items.delete(it.id); }
   for (const it of S.items.values()) if (it.rt || it.rcpt) {
     delete it.rt; delete it.rcpt;
     if (it.link === 'receipt') { if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; } it.pid = null; delete it.link; delete it.linkWhy; }
@@ -3442,8 +3478,8 @@ async function receiptFileDialog(files) {
   return true;
 }
 async function runReceiptImport(files, prog) {
-  const r = await importReceipts(files, prog);
-  const msg = `${r.n} receipt${r.n === 1 ? '' : 's'} read${r.dup ? ` (${r.dup} already there)` : ''}. ${r.matched} match a purchase: ${r.timed} got their exact time, ${r.linked} linked to a visit, ${r.made} visit${r.made === 1 ? '' : 's'} added that Google Timeline missed.${r.unmatched ? ` ${r.unmatched} have no matching purchase.` : ''}${r.bad.length ? ` ${r.bad.length} could not be read: ${r.bad.slice(0, 3).join(', ')}${r.bad.length > 3 ? '…' : ''}` : ''}`;
+  const r = await importReceipts(files, prog), own = [...S.rcpt.values()].filter(x => x.tx?.startsWith(RX)).length;
+  const msg = `${r.n} receipt${r.n === 1 ? '' : 's'} read${r.dup ? ` (${r.dup} already there)` : ''}. ${r.matched - own} match a bank purchase${own ? `, ${own} counted from the receipt alone (no bank purchase)` : ''}: ${r.timed} got their exact time, ${r.linked} linked to a visit, ${r.made} visit${r.made === 1 ? '' : 's'} added that Google Timeline missed.${r.unmatched ? ` ${r.unmatched} not counted (see Groceries).` : ''}${r.bad.length ? ` ${r.bad.length} could not be read: ${r.bad.slice(0, 3).join(', ')}${r.bad.length > 3 ? '…' : ''}` : ''}`;
   prog(msg); toast(msg, 9000); route();
   return r;
 }
@@ -3460,16 +3496,24 @@ document.addEventListener('click', e => {
   sel.onblur = () => sel.isConnected && sel.replaceWith(b);
   b.replaceWith(sel); sel.focus();
 });
+document.addEventListener('click', async e => {
+  const b = e.target.closest?.('button[data-rskip], button[data-rcount]'); if (!b) return;
+  e.preventDefault(); const r = S.rcpt.get(b.dataset.rskip || b.dataset.rcount); if (!r) return;
+  if (b.dataset.rskip) r.skip = 1; else delete r.skip;
+  b.disabled = true; await applyReceipts(); closeModal?.(); toast(b.dataset.rskip ? 'Not counted: the receipt stays, without a purchase' : 'Counted from the receipt'); route();
+});
 const rcptGroups = lines => { const m = new Map(); for (const l of lines) { const g = prodGroup(l); m.set(g, (m.get(g) || 0) + l.s + (l.d || 0)); } return [...m.entries()].filter(x => Math.abs(x[1]) >= 0.5).sort((a, b) => b[1] - a[1]); };
 const rcptN = r => r.lines.filter(l => r.total < 0 ? l.s < 0 : l.s > 0).reduce((t, l) => t + (l.u === 'st' ? Math.max(1, Math.round(Math.abs(l.q))) : 1), 0);
 const rcptTop = r => [...r.lines].sort((x, y) => Math.abs(y.s) - Math.abs(x.s))[0];
-const rcptBrief = r => { const n = rcptN(r), rt = r.total < 0 ? 'return · ' : '';
+const rcptBrief = r => rcptBrief0(r) + (r.tx?.startsWith(RX) ? ' · from your receipt, not in your bank files' : '');
+const rcptBrief0 = r => { const n = rcptN(r), rt = r.total < 0 ? 'return · ' : '';
   if (!isFood(r)) { const b = rcptTop(r); return `${rt}${n} item${n === 1 ? '' : 's'}${b ? ' · ' + esc(b.n) : ''}`; }
   const g = rcptGroups(r.lines)[0]; return `${n} item${n === 1 ? '' : 's'}${g ? ' · mostly ' + pgL(g[0]).toLowerCase() : ''}`; };
 const kr2 = n => n.toLocaleString(LANG, {minimumFractionDigits: 2, maximumFractionDigits: 2});
 function receiptHtml(r) {
   const food = isFood(r), gs = food ? rcptGroups(r.lines) : [], items = rcptN(r);
   return `<div class="linkbox rcpt"><b>🧾 ${r.total < 0 ? 'Return' : 'Receipt'} · ${esc(r.store)} · ${r.time}</b> <span class="mute"><small>${items} item${items === 1 ? '' : 's'} · ${kr2(r.total)} kr${r.card ? ' · ' + esc(r.card) : ''}${r.disc ? ` · saved ${kr2(r.disc)} kr on offers` : ''}${r.bonus ? ` · ${kr2(r.bonus)} kr paid with ICA bonus, so the card paid ${kr2(r.paid ?? r.total - r.bonus)} kr` : ''}</small></span>
+    ${r.tx?.startsWith(RX) ? `<p class="rgap"><small>Counted from your receipt: no bank purchase${r.card ? ` (${esc(r.card)})` : ''} matches it within four days, and none of about the same amount is within ten. If a bank file brings it later, the bank's purchase takes over.</small> <button data-rskip="${esc(r.id)}">Don't count this</button></p>` : ''}
     <div class="pgchips">${gs.map(([g, s]) => `<span class="chip">${pgI(g)} ${esc(pgL(g))} ${fmtMoney(s)}</span>`).join('')}</div>
     <table class="rlines">${r.lines.map(l => { const g = food && prodGroup(l);
       return `<tr>${food ? `<td><button class="pgb" data-pg="${esc(pgKey(l))}" data-g="${g}" data-n="${esc(l.n)}" title="${esc(pgL(g))}: tap to change">${pgI(g)}</button></td>` : ''}<td>${esc(l.n)}${l.d ? ` <small class="mute">${esc(l.dn || 'offer')} ${kr2(l.d)}</small>` : ''}</td><td class="r mute">${l.u === 'kg' ? kr2(l.q) + ' kg' : l.q !== 1 ? '×' + Math.round(l.q * 100) / 100 : ''}</td><td class="r">${kr2(l.s + (l.d || 0))}</td></tr>`; }).join('')}</table>
@@ -3535,7 +3579,7 @@ function renderGroceries(arg) {
   if (y) { const prev = years[years.indexOf(y) - 1];
     fresh = [...P.values()].filter(o => (o.byY.get(y)?.size || 0) >= 3 && ![...o.byY.keys()].some(k => k < y)).sort((a, b) => b.byY.get(y).size - a.byY.get(y).size).slice(0, 10);
     if (prev) gone = [...P.values()].filter(o => (o.byY.get(prev)?.size || 0) >= 3 && !o.byY.has(y) && ![...o.byY.keys()].some(k => k > y)).sort((a, b) => b.byY.get(prev).size - a.byY.get(prev).size).slice(0, 10); }
-  const unm = R.filter(r => !r.tx);
+  const unm = R.filter(r => !r.tx), own = R.filter(r => r.tx?.startsWith(RX));
   const pct = (a, b) => { const p = (b / a - 1) * 100; return `<span class="${p > 0.5 ? 'up' : p < -0.5 ? 'down' : 'mute'}">${p > 0 ? '+' : ''}${Math.round(p)} %</span>`; };
   const card = (h, sub, body) => `<div class="card"><h3>${h}${sub ? ` <small class="mute">${sub}</small>` : ''}</h3>${body}</div>`;
   const byYear = !y && years.length > 1 ? card('Year by year', 'from your receipts', `<table class="gtab"><tr><th></th><th>Receipts</th><th>Spent</th><th>A typical shop</th><th>Most on</th></tr>${years.map(yy => { const rr = all.filter(r => r.date.startsWith(yy)), m = new Map();
@@ -3559,11 +3603,29 @@ function renderGroceries(arg) {
     ${card('What you buy most', y ? 'in ' + y : 'all years', `<table class="gtab">${topP.map(o => `<tr><td>${pgI(o.g)} ${esc(nameOf(o))}</td><td class="mute">${o.nY.size} time${o.nY.size === 1 ? '' : 's'}</td><td class="r">${fmtMoney(o.sumY)}</td></tr>`).join('')}</table>`)}
     ${fresh.length || gone.length ? card('New and gone', `${y} compared with the years before`, `${fresh.length ? `<p><b>New in ${y}:</b> ${fresh.map(o => `${pgI(o.g)} ${esc(nameOf(o))} <span class="mute">(${o.byY.get(y).size})</span>`).join(', ')}</p>` : ''}${gone.length ? `<p><b>Stopped buying:</b> ${gone.map(o => `${pgI(o.g)} ${esc(nameOf(o))}`).join(', ')}</p>` : ''}`) : ''}
     ${other}
-    ${unm.length ? card('Receipts without a purchase', `${unm.length}`, `<p class="mute"><small>No ICA purchase with the same amount in your bank files within four days: paid with a card whose purchases aren't all in your files (often Amex), or after your bank files end. They are not counted anywhere.</small></p><p>${unm.map(r => `<a href="#/day/${r.date}">${esc(fmtDay(r.date, {day: 'numeric', month: 'short', year: 'numeric'}))}</a> ${esc(r.store.replace(/^(Maxi )?ICA /, ''))} ${fmtMoney(r.total)}`).join(' · ')}</p><div class="btns"><button id="gMatch">Match again</button></div>`) : ''}
+    ${own.length ? card('Counted from receipts', `${own.length} · ${fmtMoney(own.reduce((t, r) => t + (r.paid ?? r.total), 0))}`, `<p class="mute"><small>No bank purchase matches these receipts, so each counts as a purchase of its own, marked “from your receipt”. A bank file that brings the purchase takes over. Most are paid with a card whose purchases aren't all in your bank files, or are newer than your bank files.</small></p>`) : ''}
+    ${unm.length ? card('Receipts not counted', `${unm.length}`, Object.keys(GAP).map(k => { const l = unm.filter(r => r.gap === k); return l.length ? `<p><b>${l.length}</b> <small class="mute">${GAP[k]}</small><br>${l.map(r => `<a href="#/day/${r.date}">${esc(fmtDay(r.date, {day: 'numeric', month: 'short', year: 'numeric'}))}</a> ${esc(r.store.replace(/^(Maxi )?ICA /, ''))} ${fmtMoney(r.total)}${k !== 'app' ? ` <button class="mini" data-rcount="${esc(r.id)}">Count</button>` : ''}`).join(' · ')}</p>` : ''; }).join('') + `<div class="btns"><button id="gMatch">Match again</button></div>`) : ''}
     </div></div>`;
   if ($('#gMatch')) $('#gMatch').onclick = async () => { const r = await applyReceipts(); toast(`${r.matched} receipts match a purchase`); renderGroceries(arg); };
 }
 
+// where purchases come from, year by year: the bank file, receipts that fill its gaps, receipts not counted
+function sourcesHtml() {
+  if (!S.rcpt?.size) return '';
+  const Y = new Map(), y = d => { const k = d.slice(0, 4); if (!Y.has(k)) Y.set(k, {bank: 0, own: 0, ownKr: 0, not: 0}); return Y.get(k); };
+  for (const it of S.items.values()) if (it.kind === 'transaction' && !ownTx(it)) y(it.day).bank++;
+  for (const r of S.rcpt.values()) { if (r.tx?.startsWith(RX)) { const o = y(r.date); o.own++; o.ownKr += r.paid ?? r.total; } else if (!r.tx) y(r.date).not++; }
+  const ys = [...Y.keys()].filter(k => Y.get(k).own || Y.get(k).not).sort();
+  if (!ys.length) return '';
+  const own = [...S.rcpt.values()].filter(r => r.tx?.startsWith(RX)), byCard = new Map();
+  for (const r of own) { const k = r.card || 'an unknown card'; if (!byCard.has(k)) byCard.set(k, []); byCard.get(k).push(r.date); }
+  const top = [...byCard.entries()].sort((a, b) => b[1].length - a[1].length)[0], last = [...S.items.values()].filter(it => it.kind === 'transaction' && !ownTx(it)).reduce((m, it) => it.day > m ? it.day : m, '');
+  const old = top && top[1].filter(d => d <= last).sort(), tip = old?.length >= 3 ? `Most purchases counted from receipts were paid with ${esc(top[0])} (${old.length}, ${old[0].slice(0, 4)}–${old[old.length - 1].slice(0, 4)}): your bank file has only some of that card's purchases then.${/amex/i.test(top[0]) ? ' Your American Express invoices (PDF) for those years would fill the rest: add them with “Choose files…” or in the Dropbox Inbox, and the receipts step aside for them.' : ' That card\'s statements for those years would fill the rest; the receipts step aside for them.'}` : '';
+  return `<div class="card"><h3>Where your purchases come from</h3>
+    <table class="gtab"><tr><th></th><th>Bank file</th><th>From receipts</th><th>Receipts not counted</th></tr>${ys.map(k => { const o = Y.get(k); return `<tr><td>${k}</td><td>${o.bank.toLocaleString(LANG)}</td><td>${o.own ? `+${o.own} · ${fmtMoney(o.ownKr)}` : '–'}</td><td>${o.not || '–'}</td></tr>`; }).join('')}</table>
+    <p class="mute"><small>Each purchase counts once, from your bank file when it has it, else from its receipt. Only years with receipts are shown.${last ? ` Your bank files end ${esc(fmtDay(last, {day: 'numeric', month: 'short', year: 'numeric'}))}; newer receipts count until bank files bring them.` : ''}</small></p>
+    ${tip ? `<p class="warn"><small>${tip}</small></p>` : ''}</div>`;
+}
 function otherStoresHtml(R) {
   if (!R.length) return '';
   const by = new Map(); for (const r of R) { const k = chainOf(r).l; if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
@@ -3572,11 +3634,11 @@ function otherStoresHtml(R) {
     const n = rr.filter(r => !r.tx).length;
     return `<details><summary><span>${esc(st)}</span><span>${rr.length}</span><span>${fmtMoney(rr.reduce((t, r) => t + r.total, 0))}</span><span class="mute">${day(rr[rr.length - 1].date)}</span></summary>
       <table class="gtab">${[...rr].reverse().map(r => { const b = rcptTop(r);
-        return `<tr><td><a href="#/day/${r.date}">${day(r.date)}</a> ${r.time}</td><td>${r.total < 0 ? '<span class="mute">return:</span> ' : ''}${esc(b?.n || '')}${r.lines.length > 1 ? ` <span class="mute">+${r.lines.length - 1}</span>` : ''}</td><td class="r">${fmtMoney(r.total)}${r.tx ? '' : ' <span class="mute" title="no matching purchase in your bank files, so not counted">*</span>'}</td></tr>`; }).join('')}</table></details>`; }).join('');
-  const un = R.filter(r => !r.tx).length;
+        return `<tr><td><a href="#/day/${r.date}">${day(r.date)}</a> ${r.time}</td><td>${r.total < 0 ? '<span class="mute">return:</span> ' : ''}${esc(b?.n || '')}${r.lines.length > 1 ? ` <span class="mute">+${r.lines.length - 1}</span>` : ''}</td><td class="r">${fmtMoney(r.total)}${r.tx?.startsWith(RX) ? ' <span class="mute" title="counted from the receipt: not in your bank files">†</span>' : r.tx ? '' : ` <span class="mute" title="${esc(GAP[r.gap] || 'not counted')}">*</span>${r.gap !== 'app' ? ` <button class="mini" data-rcount="${esc(r.id)}">Count</button>` : ''}`}</td></tr>`; }).join('')}</table></details>`; }).join('');
+  const un = R.filter(r => !r.tx).length, ow = R.filter(r => r.tx?.startsWith(RX)).length;
   return `<div class="card ostores"><h3>Other stores <small class="mute">${R.length} receipt${R.length === 1 ? '' : 's'}</small></h3>
     <div class="ohead"><span>Store</span><span>Receipts</span><span>Paid</span><span>Last</span></div>${rows}
-    <p class="mute"><small>Tap a store to see its receipts.${un ? ` * ${un} ha${un === 1 ? 's' : 've'} no matching purchase in your bank files (after they end, or a card that isn't in them), so ${un === 1 ? 'it isn’t' : 'they aren’t'} counted anywhere.` : ''}</small></p></div>`;
+    <p class="mute"><small>Tap a store to see its receipts.${ow ? ` † ${ow} counted from the receipt: not in your bank files.` : ''}${un ? ` * ${un} not counted.` : ''}</small></p></div>`;
 }
 
 // File picking + review
@@ -4298,9 +4360,10 @@ async function renderData() {
       <p class="mute"><small>Photos · videos · PDFs and documents (receipts, tickets) · .eml emails · .ics calendars · .csv/.json tables (needs a time/date column; title, text, lat, lng, type columns are used if present) · setlist.fm concert exports.</small></p>
       <button class="primary" id="addBtn">Choose files…</button></div>
 
+    ${sourcesHtml()}
     <div class="card"><h3>Digital receipts</h3>
       <p>Add receipt copies from Kivra or the ICA app (the “Kvittokopia” PDFs), from any store. Each receipt is matched to its bank purchase, which gets the exact time and, where it fits, the visit to the store. Grocery receipts also show what you buy, your prices over time and your shopping habits. Receipts are never counted as costs of their own.</p>
-      <p class="mute"><small>Read on this device. You can also put them in the Dropbox Inbox; with sync on, your other devices get them, encrypted like the rest. ${S.rcpt.size ? (() => { const all = [...S.rcpt.values()], f = all.filter(isFood).length, o = all.length - f; return `Now: ${f ? `${f} grocery receipt${f === 1 ? '' : 's'}` : ''}${f && o ? ', ' : ''}${o ? `${o} from other stores` : ''}; ${all.filter(r => r.tx).length} matched to a purchase. <a href="#/groceries">Open Groceries →</a>`; })() : ''}</small></p>
+      <p class="mute"><small>Read on this device. You can also put them in the Dropbox Inbox; with sync on, your other devices get them, encrypted like the rest. ${S.rcpt.size ? (() => { const all = [...S.rcpt.values()], f = all.filter(isFood).length, o = all.length - f; return `Now: ${f ? `${f} grocery receipt${f === 1 ? '' : 's'}` : ''}${f && o ? ', ' : ''}${o ? `${o} from other stores` : ''}; ${all.filter(r => r.tx && !r.tx.startsWith(RX)).length} matched to a bank purchase, ${all.filter(r => r.tx?.startsWith(RX)).length} counted from the receipt alone. <a href="#/groceries">Open Groceries →</a>`; })() : ''}</small></p>
       <div class="btns"><label class="btn primary"><input type="file" id="rcIn" accept=".pdf,application/pdf" multiple hidden>Add receipts…</label>${S.rcpt.size ? '<button id="rcDel">Remove all receipts</button>' : ''}</div>
       <p id="rcProg" class="mute"></p></div>
 

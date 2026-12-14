@@ -700,7 +700,7 @@ async function importBankFiles(files, dry) {
   const have = new Map(), w1 = t => shopKey(t).split(' ')[0];
   // rows from the files being added now must match by shop too: two cards can both have a 149 kr purchase that day
   const put = (day, a, t, now) => { const k = day + '|' + Math.abs(a).toFixed(2); if (!have.has(k)) have.set(k, []); have.get(k).push(now ? '\u0001' + w1(t) : w1(t)); };
-  for (const it of S.items.values()) if (it.kind === 'transaction') { const a = amountOf(it); if (a) put(it.day, a, it.title); }
+  for (const it of S.items.values()) if (it.kind === 'transaction' && it.src !== 'receipt') { const a = amountOf(it); if (a) put(it.day, a, it.title); }
   const taken = (day, amt, title) => {
     const at = d => have.get(d + '|' + Math.abs(amt).toFixed(2)) || [];
     const w = w1(title); let l = at(day), i = l.findIndex(x => x === w || x === '\u0001' + w);
@@ -733,6 +733,7 @@ async function importBankFiles(files, dry) {
   await dbPutMany('items', add);
   for (const it of add) S.items.set(it.id, it);
   indexItems(); await applyShopRules(); await applyGeo();
+  if (S.rcpt?.size) await applyReceipts();      // receipts counted on their own step aside for the bank's purchases
   const days = [...new Set(add.map(i => i.day))].sort();
   return `${add.length} new purchase${add.length > 1 ? 's' : ''} · ${days[0]}${days.length > 1 ? ' – ' + days[days.length - 1] : ''}`;
 }
@@ -745,7 +746,7 @@ const rawShop = t => shopKey(String(t).replace(/([AO])\.(?=[A-Z])/g, '$1')).spli
 function bankShopIndex() {
   const by = new Map();      // first word of the name -> branches: name + address
   for (const it of S.items.values()) {
-    if (it.kind !== 'transaction' || it.src === 'bank' || !it.title) continue;
+    if (it.kind !== 'transaction' || it.src === 'bank' || it.src === 'receipt' || !it.title) continue;
     const tk = shopKey(it.title).split(' ').filter(Boolean); if (!tk.length) continue;
     let l = by.get(tk[0]); if (!l) by.set(tk[0], l = new Map());
     const k = it.title + '|' + (it.meta?.Address || ''), e = l.get(k);

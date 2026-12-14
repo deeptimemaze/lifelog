@@ -620,3 +620,6 @@ html.dark .dayhead.m-concert{--sky1:#1a0f2e;--sky2:#4a1f52;--tink:#fbf0ff}
 .ostores details > .gtab { margin: 2px 0 8px 1.1em; width: calc(100% - 1.1em); }
 @media (max-width: 520px) { .ostores .ohead, .ostores summary { grid-template-columns: minmax(0, 1fr) 2.5em 5.5em; } .ostores .ohead > :nth-child(4), .ostores summary > :nth-child(4) { display: none; } }
 .datagrid > .ostores { grid-column: 1 / -1; }
+/* receipts counted on their own */
+button.mini { font-size: .78em; padding: .1em .5em; margin-left: .2em; }
+.rcpt .rgap { margin: .4em 0; padding: .4em .6em; border: 1px dashed var(--line); border-radius: 8px; display: flex; gap: .6em; align-items: center; justify-content: space-between; flex-wrap: wrap; }
