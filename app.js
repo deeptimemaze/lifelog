@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 62, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 63, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1236,7 +1236,8 @@ async function qualTile(date, rec) {
   if (!Q_HIST) await ensureQuality();
   const q = dayQuality(rec, date); if (S.day !== date || !el.isConnected) return;
   if (!q) { el.hidden = true; return; }
-  el.innerHTML = `<b><i class="qdot" style="background:${qCol(q.score)}"></i>${q.score}</b><span>data quality${q.iss.length ? ` · ${q.iss.length} to check` : ''}</span>`;
+  el.innerHTML = `<b>${q.score}</b><span>data quality${q.iss.length ? ` · ${q.iss.length} to check` : ''}</span>`;
+  el.style.background = qCol(q.score); el.classList.add('qset');
   el.onclick = () => openQuality(date, q);
 }
 function openQuality(date, q) {
@@ -1499,6 +1500,165 @@ async function renderMonth(ym) {
     ${card('Spending by category', tagSum.size ? `<table class="mtable">${[...tagSum].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([t, v]) => `<tr><td>${esc(t)}</td>${barTd(v, tagMax)}<td>${fmtMoney(v)}</td></tr>`).join('')}</table><p class="mute"><small>Bank categories of this month's purchases, bills left out.</small></p>` : '')}
     </div>`;
 }
+// ---- Day themes: the day's weather, what kind of day it was, where, and what stood out, as a title and a sky
+const HOL = new Map();
+function swHolidays(y) {
+  if (HOL.has(y)) return HOL.get(y);
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const em = Math.floor((h + l - 7 * m + 114) / 31), ed = ((h + l - 7 * m + 114) % 31) + 1, easter = Date.UTC(y, em - 1, ed);
+  const at = (t, n) => new Date(t + n * 864e5).toISOString().slice(5, 10);
+  const out = {'01-01': "New Year's Day", '01-06': 'Epiphany', '04-30': 'Walpurgis Night', '05-01': 'May Day', '06-06': 'National Day',
+    '12-24': 'Christmas Eve', '12-25': 'Christmas Day', '12-26': 'Boxing Day', '12-31': "New Year's Eve"};
+  out[at(easter, -2)] = 'Good Friday'; out[at(easter, 0)] = 'Easter Sunday'; out[at(easter, 1)] = 'Easter Monday'; out[at(easter, 39)] = 'Ascension Day';
+  for (let dd = 19; dd <= 25; dd++) if (new Date(Date.UTC(y, 5, dd)).getUTCDay() === 5) { out['06-' + dd] = 'Midsummer Eve'; out['06-' + (dd + 1)] = 'Midsummer Day'; }
+  HOL.set(y, out); return out;
+}
+const THRIFT = /myrorna|stadsmission|erikshjälpen|röda korset|emmaus|humana|loppis|second ?hand|antik|vintage|återbruk|kupan|björkarnas|retro|bok ?& ?bild|pingst ?second|beyond retro|artilleriet/i;
+let regionName;
+function dayTheme(date, rec, items) {
+  const vis = rec?.v?.length ? dayVisitsOf(rec) : [], acts = rec?.a || [];
+  const wd = new Date(date + 'T12:00Z').getUTCDay(), weekend = wd === 0 || wd === 6;
+  const wdName = new Date(date + 'T12:00Z').toLocaleDateString('en-GB', {weekday: 'long', timeZone: 'UTC'});
+  const hol = swHolidays(+date.slice(0, 4))[date.slice(5)];
+  // weather
+  const w = S.wxDays?.[date]?.d; let wx = 'none', dusk = false;
+  if (w) {
+    const [tx, tn, pr, sn, , co, su, sr, ss] = w;
+    const len = sr && ss ? (+ss.slice(0, 2) * 60 + +ss.slice(3, 5)) - (+sr.slice(0, 2) * 60 + +sr.slice(3, 5)) : 720;
+    dusk = len < 8 * 60;
+    wx = sn >= 0.5 || (co >= 71 && co <= 77) || co === 85 || co === 86 ? 'snow' : co >= 95 ? 'storm' : pr >= 4 || (pr >= 1 && ((co >= 51 && co <= 67) || (co >= 80 && co <= 82))) ? 'rain'
+      : co === 45 || co === 48 ? 'fog' : co <= 1 || (su || 0) / 60 > len * 0.55 ? 'sun' : 'cloud';
+  }
+  const adj = {sun: w && w[0] >= 26 ? 'hot sunny' : 'sunny', cloud: 'grey', rain: 'rainy', snow: 'snowy', fog: 'foggy', storm: 'stormy', none: ''}[wx] + (w && w[0] <= -8 && wx !== 'snow' ? (wx === 'none' ? '' : ', ') + 'freezing' : '');
+  // where: minutes per country and city
+  const span = v => Math.max(0, minOfDay(v.e, date) - minOfDay(v.s, date));
+  const cc = new Map(), city = new Map(); let homeM = 0, workM = 0, far = 0;
+  const homes = homePlaces(), homeCC = homes.map(h => h.g?.cc).find(Boolean) || 'SE';
+  for (const v of vis) {
+    const q = S.places.get(v.pid), m = span(v); if (!q) continue;
+    if (placeCat(q) === 'home') homeM += m;
+    if (isWorkPlace(q) || v.purpose === 'workday') workM += m;
+    if (q.g?.cc) cc.set(q.g.cc, (cc.get(q.g.cc) || 0) + m);
+    if (q.g?.city && placeCat(q) !== 'home') city.set(q.g.city, (city.get(q.g.city) || 0) + m);
+    if (q.ll && homes.length) far = Math.max(far, Math.min(...homes.map(h => hav(h.ll, q.ll))) / 1000);
+  }
+  const topCC = [...cc].sort((a, b) => b[1] - a[1])[0]?.[0], abroad = !!topCC && topCC !== homeCC;
+  const topCity = [...city].sort((a, b) => b[1] - a[1])[0]?.[0];
+  try { regionName ||= new Intl.DisplayNames(['en'], {type: 'region'}); } catch {}
+  const country = abroad ? regionName?.of(topCC) || topCC : null;
+  // a workday: hours at a work place, or 4 h or more on a weekday at a place you go to often (not home, not food)
+  const byPid = new Map(); for (const v of vis) { const q = S.places.get(v.pid); if (!q || placeCat(q) === 'home' || /restaurant|cafe|bar|fastfood|grocery/.test(placeCat(q) || '')) continue; byPid.set(v.pid, (byPid.get(v.pid) || 0) + span(v)); }
+  const regular = [...byPid].filter(([pid, m]) => m >= 240 && (isWorkPlace(S.places.get(pid)) || (S.places.get(pid).days?.length || 0) >= 15)).sort((a, b) => b[1] - a[1])[0];
+  if (regular && regular[1] > workM) workM = regular[1];
+  const work = !weekend && !hol && workM >= 180, flight = acts.some(a => effMode(a) === 'FLYING');
+  const s = S.summary[date], km = s?.km || 0, atHome = !abroad && far < 30 && (homeM >= 15 * 60 || (km < 3000 && vis.length <= 2));
+  // what stood out
+  const tx = items.filter(i => i.kind === 'transaction' && !S.dupOf?.has(i.id));
+  const thriftKeys = new Set([...vis.filter(v => placeCat(S.places.get(v.pid)) === 'secondhand').map(v => v.pid), ...tx.filter(i => THRIFT.test(i.title) || /second/i.test(i.meta?.Category || '')).map(i => i.pid || shopKey(i.title))]);
+  const thriftTx = tx.filter(i => THRIFT.test(i.title) || /second/i.test(i.meta?.Category || '') || (i.pid && placeCat(S.places.get(rootOf(i.pid))) === 'secondhand'));
+  const recTx = tx.filter(i => /skivor/i.test(i.meta?.Category || '') || (i.pid && placeCat(S.places.get(rootOf(i.pid))) === 'records'));
+  const recShops = new Set([...vis.filter(v => placeCat(S.places.get(v.pid)) === 'records').map(v => v.pid), ...recTx.map(i => i.pid || shopKey(i.title))]);
+  const concert = items.find(i => i.kind === 'concert'), museum = vis.some(v => /museum|gallery/.test(placeCat(S.places.get(v.pid)) || '')) || tx.some(i => /museum/i.test(i.meta?.Category || ''));
+  const photos = items.filter(i => i.kind === 'photo').length + (S.ppSum?.[date]?.n || 0);
+  const sum = a => a.reduce((t, i) => t + amountOf(i), 0);
+  const motifs = [];
+  if (thriftKeys.size >= 2) motifs.push('thrift');
+  if (recShops.size >= 2 || recTx.length >= 3) motifs.push('records');
+  if (concert) motifs.push('concert');
+  if (flight) motifs.push('flight');
+  if (museum) motifs.push('museum');
+  if (photos >= 40) motifs.push('photos');
+  if (hol === 'Christmas Eve' || hol === 'Christmas Day') motifs.push('xmas');
+  if (hol === 'Midsummer Eve') motifs.push('midsummer');
+  if (abroad) motifs.push('abroad');
+  // the title
+  const A = t => (/^[aeiou]/i.test(t) ? 'An ' : 'A ') + t, sp = x => x ? x + ' ' : '';
+  const where = topCity || country;
+  let title;
+  if (concert) title = `${concert.title.split(' (')[0]} live`;
+  else if (flight) title = abroad && where ? `Flying to ${where}` : 'A travel day';
+  else if (thriftKeys.size >= 3) title = A('thrift-store hunt');
+  else if (recShops.size >= 3) title = A('record hunt');
+  else if (hol) title = A(sp(adj) + hol);
+  else if (abroad) title = A(`${sp(adj)}${work ? 'workday' : 'holiday day'} in ${where}`);
+  else if (far >= 150 && where) title = A(`${sp(adj)}${weekend ? wdName : 'day'} in ${where}`);
+  else if (work) title = (motifs.length ? A(sp(adj) + 'workday') : 'An ordinary ' + sp(adj) + 'workday');
+  else if (atHome) title = A(`${sp(adj)}${weekend ? wdName : 'day'} at home`);
+  else if (vis.length || acts.length) title = A(`${sp(adj)}${weekend ? wdName : 'day'}${where ? ' around ' + where : ' out'}`);
+  else title = A(`${sp(adj)}${wdName}`);
+  title = title.replace(/^(An?) (hot sunny|grey, freezing)/, '$1 $2');
+  // the line under it
+  const sub = [];
+  if (w) {
+    sub.push(`${Math.round(w[0])}° / ${Math.round(w[1])}°`);
+    if (w[3] >= 0.5) sub.push(`${Math.round(w[3])} cm snow`); else if (w[2] >= 1) sub.push(`${Math.round(w[2])} mm rain`);
+    if (wx === 'sun' && w[6] >= 4 * 3600) sub.push(`${Math.round(w[6] / 3600)} h sun`);
+  }
+  if (abroad && country && !(title.includes(country))) sub.push(where === country ? country : `${where}, ${country}`);
+  if (work) sub.push(`${fmtDur(workM)} at work`);
+  const lunch = (rec?.v || []).map(x => ({x, q: S.places.get(rootOf(x.pid))})).find(({x, q}) => q && resolveVisit(x).purpose === 'lunch' && placeCat(q) !== 'home' && !isWorkPlace(q) && !x.back);
+  if (work && lunch) sub.push(`lunch at ${placeName(lunch.q.id)}`);
+  if (motifs.includes('thrift')) sub.push(`${thriftKeys.size} second-hand shops${thriftTx.length ? ' · ' + fmtMoney(sum(thriftTx)) : ''}`);
+  if (motifs.includes('records')) sub.push(`${recTx.length} record purchase${recTx.length === 1 ? '' : 's'}`);
+  const tour = concert?.text?.split('\n')[0]?.split(' · ')[1]; if (tour) sub.push(tour);
+  if (photos >= 20) sub.push(`${photos} photos`);
+  if (!work && !atHome && km >= 1000) sub.push(fmtKm(km));
+  let prime = work ? ['km', 'spent'] : motifs.includes('thrift') || motifs.includes('records') ? ['spent', 'places'] : abroad || far >= 150 ? ['km', photos ? 'photos' : 'places'] : atHome ? [photos ? 'photos' : 'places', 'spent'] : ['km', 'spent'];
+  if (!tx.length) prime = prime.map(k => k === 'spent' ? (photos ? 'photos' : 'moving') : k).filter((k, i, a) => a.indexOf(k) === i);
+  // one motif carries the picture: the one the title is about, else the first that stood out
+  const main = concert ? 'concert' : flight ? 'flight' : thriftKeys.size >= 3 ? 'thrift' : recShops.size >= 3 ? 'records' : motifs.find(m => m !== 'abroad') || null;
+  return {wx, dusk, adj, title, sub: sub.slice(0, 5), motifs: main ? [main, ...(abroad ? ['abroad'] : [])] : abroad ? ['abroad'] : [], all: motifs, cc: abroad ? topCC : null, prime, work, atHome};
+}
+// the sky: falling rain, drifting snow, a turning sun… drawn with plain elements and CSS animation
+function themeFx(t) {
+  const r = (a, b) => (a + Math.random() * (b - a)).toFixed(2);
+  let h = '';
+  if (t.wx === 'rain' || t.wx === 'storm') for (let i = 0; i < (t.wx === 'storm' ? 70 : 46); i++) h += `<i class="drop" style="left:${r(-5, 105)}%;animation-delay:-${r(0, 2)}s;animation-duration:${r(0.55, 0.9)}s;opacity:${r(.25, .6)}"></i>`;
+  if (t.wx === 'storm') h += '<i class="flash"></i>';
+  if (t.wx === 'snow') for (let i = 0; i < 42; i++) h += `<i class="flake" style="left:${r(-5, 102)}%;width:${r(3, 7)}px;height:auto;aspect-ratio:1;animation-delay:-${r(0, 9)}s;animation-duration:${r(6, 11)}s"></i>`;
+  if (t.wx === 'snow') h += '<i class="drift"></i>';
+  if (t.wx === 'sun') h += '<i class="sun"><b></b></i>';
+  if (t.wx === 'cloud' || t.wx === 'rain' || t.wx === 'storm') for (let i = 0; i < 3; i++) h += `<i class="cloud" style="top:${r(-8, 40)}%;animation-delay:-${r(0, 60)}s;animation-duration:${r(50, 80)}s;transform:scale(${r(.7, 1.3)})"></i>`;
+  if (t.wx === 'fog') for (let i = 0; i < 4; i++) h += `<i class="fogband" style="top:${i * 25}%;animation-delay:-${r(0, 30)}s"></i>`;
+  const svg = (cls, body, vb = '0 0 100 100') => `<svg class="mo ${cls}" viewBox="${vb}" aria-hidden="true">${body}</svg>`;
+  if (t.motifs.includes('thrift')) h += svg('tags', '<g fill="#f6c66a" stroke="#8a5a14" stroke-width="2"><path class="tg1" d="M20 30h34l12 13-12 13H20z"/><path class="tg2" d="M44 62h34l12 13-12 13H44z"/></g><circle cx="27" cy="43" r="3" fill="#8a5a14"/><circle cx="51" cy="75" r="3" fill="#8a5a14"/>');
+  if (t.motifs.includes('records')) h += svg('vinyl', '<circle cx="50" cy="50" r="44" fill="#1b1b1f"/><g fill="none" stroke="#3a3a42" stroke-width="1.5"><circle cx="50" cy="50" r="36"/><circle cx="50" cy="50" r="29"/><circle cx="50" cy="50" r="22"/></g><circle cx="50" cy="50" r="12" fill="#e2574c"/><circle cx="50" cy="50" r="2" fill="#111"/>');
+  if (t.motifs.includes('concert')) h += '<i class="beam b1"></i><i class="beam b2"></i>';
+  if (t.motifs.includes('flight')) h += svg('plane', '<path d="M10 55 L90 40 L94 46 L60 54 L48 78 L40 78 L46 56 L22 60 L16 70 L10 70 L14 58z" fill="currentColor"/>');
+  if (t.motifs.includes('xmas')) for (let i = 0; i < 5; i++) h += `<i class="star" style="left:${8 + i * 19}%;animation-delay:-${r(0, 3)}s"></i>`;
+  if (t.motifs.includes('midsummer')) h += svg('flowers', [0, 1, 2, 3, 4, 5].map(i => `<circle cx="${50 + 34 * Math.cos(i * 1.047)}" cy="${50 + 34 * Math.sin(i * 1.047)}" r="9" fill="${['#f4c0d1', '#fac775', '#ffffff', '#c0dd97', '#f4c0d1', '#b5d4f4'][i]}"/>`).join('') + '<circle cx="50" cy="50" r="34" fill="none" stroke="#639922" stroke-width="3"/>');
+  if (t.motifs.includes('photos') && !t.motifs.includes('thrift') && !t.motifs.includes('records')) h += '<i class="pola p1"></i><i class="pola p2"></i>';
+  if (t.cc) h += `<span class="wm">${esc(t.cc)}</span>`;
+  return h;
+}
+function renderTheme(date, rec, items) {
+  const head = $('#v-day .dayhead'), on = S.settings.dayThemes !== false;
+  const t = S.dayTheme = dayTheme(date, rec, items);
+  head.className = 'dayhead' + (on ? ` themed th-${t.wx}${t.dusk ? ' th-dusk' : ''}${t.motifs.map(m => ' m-' + m).join('')}` : '');
+  $('#dThT').textContent = t.title;
+  $('#dThS').textContent = t.sub.join(' · ');
+  $('#dTfx').innerHTML = on ? themeFx(t) : '';
+}
+function openDayMenu() {
+  const date = S.day, raw = $('#dRaw'), snap = $('#dSnap');
+  modal(`<div class="mute"><small>${fmtDay(date)}</small></div><h2>This day</h2>
+    <div class="dmenu">
+      <label>Go to date <input type="date" id="mPick" value="${date}"></label>
+      <a href="#/month/${date.slice(0, 7)}" id="mMonth">📅 ${esc(new Date(date + 'T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'}))}</a>
+      <div class="btns"><button data-a="dAddNote">+ Note</button><button data-a="dAddFiles">+ Photos / files</button><button data-a="dAddLink">+ Link</button></div>
+      ${raw ? `<label><input type="checkbox" id="mRaw" ${raw.checked ? 'checked' : ''}> Show raw GPS (with drift)</label>` : ''}
+      ${snap ? `<label><input type="checkbox" id="mSnap" ${snap.checked ? 'checked' : ''}> Snap trips to roads</label>` : ''}
+      <label><input type="checkbox" id="mTheme" ${S.settings.dayThemes !== false ? 'checked' : ''}> Themed days (weather, place and what you did)</label>
+    </div>`);
+  const b = $('#mBody');
+  $('#mPick', b).onchange = e => { if (e.target.value) { closeModal(); go('#/day/' + e.target.value); } };
+  $('#mMonth', b).onclick = () => closeModal();
+  $$('button[data-a]', b).forEach(x => x.onclick = () => { closeModal(); $('#' + x.dataset.a).click(); });
+  const mirror = (id, el) => { const m = $('#' + id, b); if (m) m.onchange = () => { el.checked = m.checked; el.dispatchEvent(new Event('change')); closeModal(); }; };
+  if (raw) mirror('mRaw', raw); if (snap) mirror('mSnap', snap);
+  $('#mTheme', b).onchange = async e => { S.settings.dayThemes = e.target.checked; await dbPut('meta', S.settings, 'settings'); closeModal(); renderTheme(S.day, S.dayRec, (S.byDay.get(S.day) || []).filter(i => i.kind !== 'diary')); };
+}
 async function renderDay(date) {
   endPlacing();
   S.day = date; workNear.clear(); renderTour(date);
@@ -1512,11 +1672,12 @@ async function renderDay(date) {
   if (S.day !== date) return;
   S.dayRec = rec;
   const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary' && !S.recurring?.has(i.id));
+  renderTheme(date, rec, items);
   const nBills = (S.byDay.get(date) || []).filter(i => S.recurring?.has(i.id)).length;
   $('#dMonth').innerHTML = `<a href="#/month/${date.slice(0, 7)}">📅 ${esc(new Date(date + 'T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'}))}${nBills ? ` · ${nBills} bill${nBills > 1 ? 's' : ''} paid` : ''}</a>`;
   const diary = S.items.get('diary-' + date);
   const ta = $('#dDiary'); ta.value = diary ? diary.text : ''; ta.dataset.day = date;
-  ta.style.height = 'auto'; ta.style.height = Math.max(70, ta.scrollHeight + 2) + 'px';
+  ta.style.height = 'auto'; ta.style.height = (ta.value ? Math.max(70, ta.scrollHeight + 2) : 40) + 'px';
 
   // stats
   const s = S.summary[date];
@@ -1779,7 +1940,7 @@ async function renderDay(date) {
     const ps = pnodes.filter(n => n.c);
     if (!S.summary[date] && ps.length) {
       const km = ps.slice(1).reduce((t, n, i) => t + hav(ps[i].b, n.a), 0);
-      $('#dStats').insertAdjacentHTML('beforeend', `<span title="No Google Timeline this day: worked out from where your photos were taken">📷 ${ps.length} place${ps.length > 1 ? 's' : ''} from photos${km >= 100 ? ' · at least ' + fmtKm(km) : ''}</span>`);
+      $('#dStats').insertAdjacentHTML('beforeend', `<span data-keep title="No Google Timeline this day: worked out from where your photos were taken">📷 ${ps.length} place${ps.length > 1 ? 's' : ''} from photos${km >= 100 ? ' · at least ' + fmtKm(km) : ''}</span>`);
     }
   }
   for (const v of vis) { const pc = !v.lunchAtWork && photoCheck(v, date); if (pc?.far) { const p = S.places.get(v.pid);
@@ -1811,14 +1972,14 @@ function renderDayVisuals(date, rec, vis, hidden, items) {
   const out = vis.filter(v => placeCat(S.places.get(v.pid)) !== 'home').reduce((t, v) => t + span(v.s, v.e), 0);
   const tx = items.filter(i => i.kind === 'transaction'), spent = tx.reduce((t, i) => t + amountOf(i), 0);
   const photos = items.filter(i => i.kind === 'photo').length + (S.ppSum?.[date]?.n || 0);
-  const tile = (v, l, src) => `<div title="${esc(src)}"><b>${v}</b><span>${l}</span></div>`;
+  const pr = S.dayTheme?.prime || ['km', 'spent'], tile = (v, l, src, k) => `<div title="${esc(src)}"${pr.includes(k) ? ' class="prime"' : ''}><b>${v}</b><span>${l}</span></div>`;
   $('#dKpi').innerHTML = (s || tx.length || photos) ? [
-    tile(s ? fmtKm(s.km) : '–', 'distance', 'Sum of the day’s trips in Google Timeline (your corrections included)'),
-    tile(new Set(vis.map(v => v.pid)).size, 'places', 'Distinct places in the day’s timeline below, including visits worked out from purchases'),
-    tile(moving ? fmtDur(moving) : '–', 'moving', 'Time in trips (walking, driving, transit…) between 00:00 and 24:00'),
-    tile(out ? fmtDur(out) : '–', 'away from home', 'Time at places other than home between 00:00 and 24:00'),
-    tile(tx.length ? fmtMoney(spent) : '–', `spent · ${tx.length} purchase${tx.length === 1 ? '' : 's'}`, 'Purchases from your bank files on this day; monthly bills and double-imported purchases are not counted'),
-    ...(photos ? [tile(photos, 'photos', 'Photos added to Lifelog plus photo locations from your library')] : []),
+    tile(s ? fmtKm(s.km) : '–', 'distance', 'Sum of the day’s trips in Google Timeline (your corrections included)', 'km'),
+    tile(new Set(vis.map(v => v.pid)).size, 'places', 'Distinct places in the day’s timeline below, including visits worked out from purchases', 'places'),
+    tile(moving ? fmtDur(moving) : '–', 'moving', 'Time in trips (walking, driving, transit…) between 00:00 and 24:00', 'moving'),
+    tile(out ? fmtDur(out) : '–', 'away from home', 'Time at places other than home between 00:00 and 24:00', 'away'),
+    tile(tx.length ? fmtMoney(spent) : '–', `spent · ${tx.length} purchase${tx.length === 1 ? '' : 's'}`, 'Purchases from your bank files on this day; monthly bills and double-imported purchases are not counted', 'spent'),
+    ...(photos ? [tile(photos, 'photos', 'Photos added to Lifelog plus photo locations from your library', 'photos')] : []),
     ...(s ? [`<div id="dQual" class="qtile" title="How well the day's sources agree. Click for details"><b>…</b><span>data quality</span></div>`] : []),
   ].join('') : '';
   if (s) qualTile(date, rec).catch(console.error);
@@ -1879,6 +2040,25 @@ function wireDay() {
   $('#dPrev').onclick = () => go('#/day/' + addDays(S.day, -1));
   $('#dNext').onclick = () => go('#/day/' + addDays(S.day, 1));
   $('#dPick').onchange = e => e.target.value && go('#/day/' + e.target.value);
+  $('#dMore').onclick = () => openDayMenu();
+  // on a touch screen: swipe left for the next day, right for the one before (the map pans as usual)
+  let sw = null;
+  const vd = $('#v-day');
+  vd.addEventListener('touchstart', e => {
+    const t = e.touches[0]; sw = e.touches.length === 1 && !e.target.closest('.map, input, textarea, select, .leaflet-container') ? {x: t.clientX, y: t.clientY, at: Date.now()} : null;
+  }, {passive: true});
+  vd.addEventListener('touchmove', e => {
+    if (!sw) return; const dx = e.touches[0].clientX - sw.x, dy = e.touches[0].clientY - sw.y;
+    if (Math.abs(dy) > 30 && Math.abs(dy) > Math.abs(dx)) { sw = null; vd.style.transform = ''; return; }
+    if (Math.abs(dx) > 12) { vd.style.transition = 'none'; vd.style.transform = `translateX(${dx * 0.35}px)`; vd.style.opacity = String(1 - Math.min(.35, Math.abs(dx) / 600)); }
+  }, {passive: true});
+  vd.addEventListener('touchend', e => {
+    const s0 = sw; sw = null; vd.style.transition = 'transform .18s, opacity .18s'; vd.style.transform = ''; vd.style.opacity = '';
+    if (!s0) return; const t = e.changedTouches[0], dx = t.clientX - s0.x, dy = t.clientY - s0.y;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5 || Date.now() - s0.at > 800) return;
+    vd.classList.remove('swl', 'swr'); void vd.offsetWidth; vd.classList.add(dx < 0 ? 'swl' : 'swr');
+    go('#/day/' + addDays(S.day, dx < 0 ? 1 : -1));
+  });
   document.addEventListener('keydown', e => {
     if (!$('#v-day').classList.contains('on') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || !$('#modal').hidden) return;
     if (e.key === 'ArrowLeft') $('#dPrev').click();

@@ -455,3 +455,114 @@ button.link,.feed .txgeo button.link{background:none;border:none;padding:0;color
 .qlist li[data-m]{cursor:pointer}
 .qlist li[data-m]:hover{background:rgba(127,127,127,.08)}
 .qpen{display:inline-block;width:2.6em;color:#dc2626;font-variant-numeric:tabular-nums}
+
+/* ---- day themes ---- */
+.dth{flex-basis:100%;display:none}
+.dayhead.themed{position:relative;overflow:hidden;border:none;border-radius:12px;padding:.9em 1em 1em;margin-bottom:.8em;min-height:7.2em;align-items:flex-start;
+  background:linear-gradient(165deg,var(--sky1),var(--sky2));color:var(--tink);transition:background .4s}
+.dayhead.themed>*:not(.dtfx){position:relative;z-index:1}
+.dayhead.themed .dth{display:block}
+.dayhead.themed h1{font-size:.9em;font-weight:500;color:var(--tink);opacity:.85}
+.dayhead.themed #dThT{font-size:1.45em;font-weight:650;line-height:1.2;margin:.1em 0 .25em;text-wrap:balance}
+.dayhead.themed #dThS{font-size:.9em;opacity:.9}
+.dayhead.themed button.icon,.dayhead.themed #dMonth a{color:var(--tink)}
+.dayhead.themed input[type=date]{background:rgba(255,255,255,.35);border-color:transparent;color:var(--tink)}
+.dtfx{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:0}
+.dtfx i,.dtfx svg,.dtfx span{position:absolute;display:block}
+.th-sun{--sky1:#8cc8f5;--sky2:#fbe3a6;--tink:#0d2b48}
+.th-cloud{--sky1:#c3ccd8;--sky2:#e9edf2;--tink:#1f2a36}
+.th-rain{--sky1:#55657f;--sky2:#8798b1;--tink:#f5f8fc}
+.th-storm{--sky1:#262d3d;--sky2:#545c72;--tink:#f3f5fa}
+.th-snow{--sky1:#d4e2f2;--sky2:#fbfdff;--tink:#1a2a40}
+.th-fog{--sky1:#c4c7cc;--sky2:#ebecee;--tink:#2a2d31}
+.th-none{--sky1:#dfe4ea;--sky2:#f3f5f7;--tink:#1f2328}
+.m-thrift{--sky2:#f4dfb4}
+.m-records{--sky2:#e9d6ee}
+.m-concert{--sky1:#22143a;--sky2:#5a2860;--tink:#fbf0ff}
+.m-xmas{--sky2:#f3d2cf}
+.m-midsummer{--sky2:#e2f2c4}
+html.dark .th-sun{--sky1:#163352;--sky2:#5b4a26;--tink:#f4f7fb}
+html.dark .th-cloud{--sky1:#2a313b;--sky2:#3d4552;--tink:#e8ecf1}
+html.dark .th-rain{--sky1:#1c2433;--sky2:#34425a;--tink:#e9eef6}
+html.dark .th-storm{--sky1:#11151f;--sky2:#2c3346;--tink:#eef1f7}
+html.dark .th-snow{--sky1:#22324a;--sky2:#41546f;--tink:#f2f6fb}
+html.dark .th-fog{--sky1:#2c2f34;--sky2:#43474e;--tink:#e9ebee}
+html.dark .th-none{--sky1:#23282e;--sky2:#2b3138;--tink:#e6e9ec}
+html.dark .m-thrift{--sky2:#4d3b1d} html.dark .m-records{--sky2:#3f2a48} html.dark .m-xmas{--sky2:#4a2523} html.dark .m-midsummer{--sky2:#2f4220}
+.th-dusk::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(25,20,70,.28),transparent 70%);pointer-events:none;z-index:0}
+.drop{top:-22%;width:1.5px;height:16px;background:rgba(255,255,255,.85);animation:llFall linear infinite;transform:rotate(12deg)}
+@keyframes llFall{to{transform:translate(-26px,190px) rotate(12deg)}}
+.flash{inset:0;background:#fff;opacity:0;animation:llFlash 9s infinite}
+@keyframes llFlash{0%,91%,95%,100%{opacity:0}92%{opacity:.35}93.5%{opacity:.08}94%{opacity:.25}}
+.flake{top:-8%;border-radius:50%;background:#fff;box-shadow:0 0 2px rgba(80,120,170,.6);animation:llSnow linear infinite}
+@keyframes llSnow{0%{transform:translate(0,0)}25%{transform:translate(9px,45px)}50%{transform:translate(-5px,90px)}75%{transform:translate(8px,135px)}100%{transform:translate(0,185px)}}
+.drift{left:-5%;right:-5%;bottom:-14px;height:24px;border-radius:50%;background:rgba(255,255,255,.85)}
+html.dark .drift{background:rgba(220,232,248,.25)}
+.sun{right:-38px;top:-46px;width:150px;height:150px}
+.sun::before{content:"";position:absolute;inset:0;border-radius:50%;background:repeating-conic-gradient(rgba(255,196,70,.4) 0 7deg,transparent 7deg 20deg);
+  -webkit-mask:radial-gradient(circle,transparent 30%,#000 31%,transparent 72%);mask:radial-gradient(circle,transparent 30%,#000 31%,transparent 72%);animation:llSpin 70s linear infinite}
+.sun b{position:absolute;inset:32%;border-radius:50%;background:#ffd25e;box-shadow:0 0 30px 10px rgba(255,205,90,.55);animation:llGlow 6s ease-in-out infinite}
+@keyframes llSpin{to{transform:rotate(360deg)}}
+@keyframes llGlow{50%{box-shadow:0 0 42px 16px rgba(255,205,90,.65)}}
+.cloud{left:-160px;width:130px;height:34px;border-radius:30px;background:rgba(255,255,255,.5);animation:llDrift linear infinite}
+.cloud::before{content:"";position:absolute;left:24px;top:-20px;width:58px;height:46px;border-radius:50%;background:inherit}
+.th-rain .cloud,.th-storm .cloud{background:rgba(40,50,70,.35)}
+html.dark .cloud{background:rgba(200,210,225,.12)}
+@keyframes llDrift{from{left:-160px}to{left:105%}}
+.fogband{left:-30%;width:160%;height:30%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);animation:llFog 26s ease-in-out infinite alternate}
+@keyframes llFog{to{transform:translateX(18%)}}
+.mo{right:.6em;bottom:.4em;width:78px;height:78px;opacity:.9}
+.tags .tg1{transform-origin:20px 43px;animation:llSway 4s ease-in-out infinite}
+.tags .tg2{transform-origin:44px 75px;animation:llSway 5s ease-in-out infinite reverse}
+@keyframes llSway{50%{transform:rotate(-9deg)}}
+.vinyl{right:-14px;bottom:-14px;width:96px;height:96px;animation:llSpin 4.5s linear infinite}
+.plane{top:18%;left:-15%;width:46px;height:46px;color:var(--tink);opacity:.55;animation:llFly 14s linear infinite}
+@keyframes llFly{from{left:-15%;transform:translateY(20px)}to{left:110%;transform:translateY(-14px)}}
+.beam{bottom:-30%;width:70px;height:170%;background:linear-gradient(0deg,rgba(255,230,150,.45),transparent 85%);transform-origin:50% 100%;animation:llBeam 5s ease-in-out infinite alternate}
+.beam.b1{right:24%}.beam.b2{right:6%;animation-delay:-2.5s;background:linear-gradient(0deg,rgba(210,140,255,.45),transparent 85%)}
+@keyframes llBeam{from{transform:rotate(-22deg)}to{transform:rotate(18deg)}}
+.star{top:-4px;width:10px;height:10px;background:#ffd25e;clip-path:polygon(50% 0,61% 35%,98% 35%,68% 57%,79% 91%,50% 70%,21% 91%,32% 57%,2% 35%,39% 35%);animation:llTwinkle 2.6s ease-in-out infinite;margin-top:12px}
+@keyframes llTwinkle{50%{transform:scale(.6);opacity:.5}}
+.flowers{animation:llSpin 40s linear infinite}
+.pola{right:1.2em;bottom:.8em;width:42px;height:48px;background:#fff;border:4px solid #fff;border-bottom-width:12px;box-shadow:0 2px 6px rgba(0,0,0,.25);background-clip:padding-box}
+.pola::before{content:"";position:absolute;inset:0;background:linear-gradient(160deg,#8cc8f5,#f6c66a)}
+.pola.p1{transform:rotate(-10deg);right:3.4em}.pola.p2{transform:rotate(8deg)}
+.wm{right:.25em;bottom:-.18em;font-size:5.2em;font-weight:800;letter-spacing:-.05em;opacity:.13;line-height:1;color:var(--tink)}
+.m-abroad .mo{right:5.2em}
+@media (prefers-reduced-motion:reduce){.dtfx *,.dtfx *::before{animation:none!important}.drop,.flake{display:none}}
+#dMore{font-size:1.3em;letter-spacing:.05em}
+.dmenu{display:flex;flex-direction:column;gap:.8em}
+.dmenu label{display:flex;gap:.5em;align-items:center}
+/* the quality card in its own colour */
+#dKpi .qtile.qset{border-color:transparent}
+#dKpi .qtile.qset b,#dKpi .qtile.qset span{color:#fff}
+#dKpi .qtile{order:-1}
+/* swiping between days */
+#v-day.swl{animation:llInL .22s ease-out}#v-day.swr{animation:llInR .22s ease-out}
+@keyframes llInL{from{transform:translateX(40px);opacity:.4}}
+@keyframes llInR{from{transform:translateX(-40px);opacity:.4}}
+@media (hover:none) and (pointer:coarse){#dPrev,#dNext{display:none}}
+/* the phone: the day's picture first, the tools in the ⋯ menu */
+@media (max-width:640px){
+  #v-day.on{display:flex;flex-direction:column}
+  #v-day .daybody,#v-day .mapcol{display:contents}
+  #v-day .dayhead{order:1;margin:0 0 .6em}
+  #dKpi{order:2;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.45em;margin:0 0 .6em}
+  #dKpi>div{padding:.5em .65em}
+  #dKpi>div:not(.prime):not(.qtile){display:none}
+  #dKpi b{font-size:1.25em}
+  #dMap{order:3;height:48vh;min-height:260px}
+  #dStrip{order:4;margin:.6em 0 0}
+  #dWx{order:5}
+  #dStats{order:6;margin:.2em 0 .4em}
+  #dStats>*:not([data-keep]){display:none}
+  .feedcol{order:7}
+  #dPick,#dMonth,.addrow{display:none}
+  .dayhead.themed{border-radius:14px}
+  .dayhead.themed #dThT{font-size:1.35em}
+  #dDiary{margin-top:.4em}
+}
+.dayhead.themed button.icon,html.dark .dayhead.themed button.icon{background:none;border:none;box-shadow:none}
+html.dark .dayhead.m-concert{--sky1:#1a0f2e;--sky2:#4a1f52;--tink:#fbf0ff}
+.dayhead.m-concert{--sky1:#22143a;--sky2:#5a2860;--tink:#fbf0ff}
+.beam{opacity:1}

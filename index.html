@@ -36,8 +36,11 @@ document.documentElement.classList.toggle('dark',dk);document.querySelector('met
 
   <section id="v-day" class="view">
     <div class="dayhead">
+      <div id="dTfx" class="dtfx" aria-hidden="true"></div>
       <button class="icon" id="dPrev" aria-label="Previous day">‹</button>
-      <div class="dtitle"><h1 id="dTitle"></h1><input type="date" id="dPick" aria-label="Pick date"><span id="dMonth" class="mlink"></span></div>
+      <div class="dtitle"><h1 id="dTitle"></h1><input type="date" id="dPick" aria-label="Pick date"><span id="dMonth" class="mlink"></span>
+        <div class="dth"><div id="dThT"></div><div id="dThS"></div></div></div>
+      <button class="icon" id="dMore" aria-label="More for this day">⋯</button>
       <button class="icon" id="dNext" aria-label="Next day">›</button>
     </div>
     <div id="dKpi" class="totals"></div>
