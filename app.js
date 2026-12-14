@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 64, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 65, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -2390,21 +2390,23 @@ const isEatPlace = q => q && (FOOD.has(placeCat(q)) || placeCat(q) === 'grocery'
 async function cutLongLunches(date, rec) {
   if (!rec?.v?.length) return false;
   let changed = false;
-  // you said Google was right: put the visit back the way it was
-  for (const v of rec.v.filter(v => v.cut && S.visitFix[visitKey({...v, e: v.cut.e})])) {
+  // a place you chose for the whole long visit: your work place agrees with the cut (lunch, then back to work);
+  // anything else (the restaurant itself, another place) puts the visit back the way it was
+  const toWork = fix => { const q = S.places.get(rootOf(fix)); return !!q && (isWorkPlace(q) || placeCat(q) === 'work'); };
+  for (const v of rec.v.filter(v => v.cut && S.visitFix[visitKey({...v, e: v.cut.e})] && !toWork(S.visitFix[visitKey({...v, e: v.cut.e})]))) {
     rec.v = rec.v.filter(x => !(x.back && x.s === v.e && x.back.from === v.pid)); v.e = v.cut.e; v.d = v.cut.d; delete v.cut; changed = true;
   }
   const wd = new Date(date + 'T12:00Z').getUTCDay(); if (wd < 1 || wd > 5) return changed;
   const vs = [...rec.v].sort((a, b) => a.s < b.s ? -1 : 1);
   for (let i = 1; i < vs.length; i++) {
     const v = vs[i], st = v.s.slice(11, 16), d = v.d ?? minsBetween(v.s, v.e);
-    if (v.cut || v.back || v.gps || dayOf(v.s) !== date || dayOf(v.e) !== date || st < '10:45' || st > '13:45' || d < 120 || S.visitFix[visitKey(v)]) continue;
+    if (v.cut || v.back || v.gps || dayOf(v.s) !== date || dayOf(v.e) !== date || st < '10:45' || st > '13:45' || d < 120 || (S.visitFix[visitKey(v)] && !toWork(S.visitFix[visitKey(v)]))) continue;
     const pid = rootOf(v.pid), q = S.places.get(pid); if (!isEatPlace(q) || !q.ll) continue;
     const u = await usualLunchMins(pid); if (!u || d < Math.max(120, 4 * u.p75)) continue;
     // where the rest of the time goes: the morning's stay just before, if it was close by, else your usual work place near the shop
     const pv = vs[i - 1], pq = S.places.get(rootOf(pv.pid));
     const morning = pq?.ll && placeCat(pq) !== 'home' && !isEatPlace(pq) && minsBetween(pv.e, v.s) <= 30 && (pv.d ?? minsBetween(pv.s, pv.e)) >= 45 && hav(pq.ll, q.ll) <= 600;
-    const W = morning ? pq.id : nearWork(pid); if (!W) continue;
+    const fx = S.visitFix[visitKey(v)], W = fx ? rootOf(fx) : morning ? pq.id : nearWork(pid); if (!W) continue;
     const cutAt = addMins(v.s, Math.max(5, u.med)), e0 = v.e, d0 = v.d;
     const note = `Google kept you at ${placeName(pid)} until ${hm(e0)}. Your lunch-time visits there usually take ${u.med} min (${u.n} visits), so after that you're counted as back at ${placeName(W)}.`;
     v.e = cutAt; v.d = minsBetween(v.s, cutAt); v.cut = {e: e0, d: d0, note: `cut after ${v.d} min: Google had you here until ${hm(e0)}`};
@@ -3854,7 +3856,7 @@ async function boot() {
   setTimeout(() => updateWeatherQuietly(), 6000);
   // shops placed before visits from the GPS track were saved: save them once
   setTimeout(async () => { if ((await dbGet('meta', 'txFitV')) >= 64) return; const n = await unlinkMisfits(); await dbPut('meta', 64, 'txFitV'); if (n) { toast(`${n} purchase${n > 1 ? 's' : ''} no longer tied to a pass-by or a visit outside lunch time`, 6000); route(); } }, 7000);
-  setTimeout(async () => { if ((await dbGet('meta', 'lunchCutV')) >= 60) return; const n = await cutAllLongLunches(); await dbPut('meta', 60, 'lunchCutV'); if (n) { toast(`${n} lunch${n > 1 ? 'es' : ''} that Google made last all afternoon cut back to their usual length`, 6000); route(); } }, 6000);
+  setTimeout(async () => { if ((await dbGet('meta', 'lunchCutV')) >= 65) return; const n = await cutAllLongLunches(); await dbPut('meta', 65, 'lunchCutV'); if (n) { toast(`${n} lunch${n > 1 ? 'es' : ''} that Google made last all afternoon cut back to their usual length`, 6000); route(); } }, 6000);
   setTimeout(async () => { if (!Object.keys(S.shopGeo).length || (await dbGet('meta', 'gpsVisitsV')) >= 46) return;
     const n = await applyGeo(); await dbPut('meta', 46, 'gpsVisitsV'); if (n) { toast(`${n} purchase${n > 1 ? 's' : ''} at shops you placed linked to visits`); route(); } }, 4500);
   setTimeout(() => learnLunch().then(() => { if ($('#v-day').classList.contains('on') && S.day) renderDay(S.day); }).catch(console.error), 3500);
