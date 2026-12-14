@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 60, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 61, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -316,6 +316,7 @@ function findDuplicates() {
   }
 }
 function indexItems() {
+  S.qual = null;
   S.byDay = new Map(); usualCache.clear();
   findDuplicates();
   for (const it of S.items.values()) {
@@ -749,7 +750,7 @@ async function importTimelineText(text, onProg = () => {}) {
   await dbPutMany('trips', trips);
   await dbPut('meta', summary, 'summary');
   await dbPut('meta', {at: Date.now(), visits: n.visits.length, acts: n.acts.length, pts: n.pts.length}, 'timelineInfo');
-  S.summary = summary; S.places = places; S.trips = trips; S.drift = null; S.pat = null;
+  S.summary = summary; S.places = places; S.trips = trips; S.drift = null; S.pat = S.qual = null;
   computeEff();
   onProg('Checking lunches that Google made last all afternoon…'); await cutAllLongLunches();
   if (Object.keys(S.shopGeo || {}).length) { onProg('Checking shops you placed on the map…'); await applyGeo(); }
@@ -1120,8 +1121,148 @@ function driftCard() {
   return `<div class="card"><h3>GPS drift</h3><p class="mute" style="margin:.2em 0 .6em"><small>Points where the phone's position jumped away: spikes out and back, impossible jumps, or points far from where you were staying. ${S.drift.size.toLocaleString(LANG)} days have some drift; on ${big.toLocaleString(LANG)} it adds 2 km or more of movement that never happened. Darker days = more fake movement. On the day map, drifted points are marked in red and left out of the route.</small></p>
     <ol>${worst.map(([d, x]) => `<li><a href="#/day/${d}"><b>${fmtDay(d, {day: 'numeric', month: 'short', year: 'numeric'})}</b> <span class="mute"><small>· ${fmtKm(x.fake)} of fake movement · ${x.n} points, up to ${fmtKm(x.maxErr)} off</small></span></a></li>`).join('')}</ol></div>`;
 }
+// ---- Data quality: how well the day's sources agree. 100 minus points for each thing that doesn't add up.
+let Q_HIST = null;
+const Q_GROUPS = {cover: 'Gaps in the timeline', trips: 'Trips', photo: 'Photos', pay: 'Purchases', event: 'Concerts', habit: 'Unusual for you'};
+async function qHistory(recs) {
+  const dur = new Map(), habit = new Map(), shop = new Map();
+  for (const rec of recs) {
+    const wd = new Date(rec.date + 'T12:00Z').getUTCDay(), wk = wd >= 1 && wd <= 5 ? 'w' : 'e';
+    for (const v of dayVisitsOf(rec)) {
+      if (dayOf(v.s) !== rec.date || dayOf(v.e) !== rec.date) continue;
+      const m0 = minOfDay(v.s, rec.date), d = minsBetween(v.s, v.e);
+      if (!(v.raws || []).some(x => x.cut || x.back)) { let a = dur.get(v.pid); if (!a) dur.set(v.pid, a = []); a.push(d); }
+      for (let h = Math.floor(m0 / 60); h * 60 < m0 + d && h < 24; h++) { const k = wk + h; let m = habit.get(k); if (!m) habit.set(k, m = new Map()); m.set(v.pid, (m.get(v.pid) || 0) + 1); }
+    }
+  }
+  // shops you've paid at that Lifelog has only ever linked to one spot
+  for (const it of S.items.values()) {
+    if (it.kind !== 'transaction' || !it.pid) continue; const q = S.places.get(rootOf(it.pid)); if (!q?.ll) continue;
+    const k = itemShopKey(it); let a = shop.get(k); if (!a) shop.set(k, a = []); a.push(q.ll);
+  }
+  for (const [k, a] of shop) { const c = [median(a.map(x => x[0])), median(a.map(x => x[1]))]; shop.set(k, a.length >= 2 && a.every(x => hav(x, c) < 300) ? {ll: c, n: a.length} : null); }
+  for (const [k, a] of dur) { const b = a.sort((x, y) => x - y); dur.set(k, b.length >= 8 ? {med: b[b.length >> 1], p90: b[Math.floor(b.length * .9)], n: b.length} : null); }
+  return Q_HIST = {dur, habit, shop};
+}
+function qLocAt(vis, P, date, m, to, acts) {
+  const v = vis.find(v => minOfDay(v.s, date) <= m && m <= minOfDay(v.e, date)), q = v && S.places.get(v.pid);
+  if (q?.ll) return {ll: q.ll, tol: 700, name: placeName(v.pid)};
+  // on the move: anywhere along the trip's own GPS points counts
+  const a = to && acts?.find(a => minOfDay(a.s, date) - 5 <= m && m <= minOfDay(a.e, date) + 5);
+  if (a) { const m0 = minOfDay(a.s, date) - 5, m1 = minOfDay(a.e, date) + 5; let b = null;
+    for (const p of P) if (p[2] >= m0 && p[2] <= m1) { const d = hav([p[0], p[1]], to); if (!b || d < b.d) b = {d, p}; }
+    if (b) return {ll: [b.p[0], b.p[1]], tol: 1200, name: `your ${mode(effMode(a)).l.toLowerCase()} trip`}; }
+  let best = null; for (const p of P) { const dt = Math.abs(p[2] - m); if (dt <= 15 && (!best || dt < best.dt)) best = {dt, p}; }
+  return best ? {ll: [best.p[0], best.p[1]], tol: 600 + 700 * best.dt, name: 'your GPS track'} : null;
+}
+function dayQuality(rec, date) {
+  const H = Q_HIST, vis = rec?.v?.length ? dayVisitsOf(rec) : [], P = rec?.p || [], acts = rec?.a || [];
+  if (!vis.length && !acts.length && P.length < 3) return null;      // no timeline: nothing to compare against
+  const items = S.byDay.get(date) || [], iss = [], ok = {photo: 0, pay: 0, event: 0};
+  const add = (g, pen, m, msg) => iss.push({g, pen, m, msg});
+  const mm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+  const today = new Date().toISOString().slice(0, 10), end = date === today ? new Date().getHours() * 60 : 1440;
+  // gaps: minutes covered by no visit, trip or GPS point
+  const cov = new Uint8Array(1440);
+  for (const x of [...vis, ...acts]) { const a = minOfDay(x.s, date), b = minOfDay(x.e, date); cov.fill(1, Math.max(0, a), Math.min(1440, b)); }
+  for (const p of P) cov.fill(1, Math.max(0, p[2] - 10), Math.min(1440, p[2] + 10));
+  let missing = 0;
+  for (let i = 0, g0 = null; i <= end; i++) {
+    if (i < end && !cov[i]) { missing++; if (g0 == null) g0 = i; continue; }
+    if (g0 != null && i - g0 >= 45) add('cover', Math.min(40, Math.round((i - g0) / 20)), g0, `No location ${mm(g0)}–${mm(Math.min(i, 1439))} (${fmtDur(i - g0)})`);
+    g0 = null;
+  }
+  // trips that can't be right, and jumps or overlaps between visits
+  for (const a of acts) { const c = checkAct(a); if (c) add('trips', 6, minOfDay(a.s, date), `${hm(a.s)} ${c.msg}`); }
+  for (let i = 1; i < vis.length; i++) {
+    const a = vis[i - 1], b = vis[i], pa = S.places.get(a.pid), pb = S.places.get(b.pid); if (!pa?.ll || !pb?.ll) continue;
+    const d = hav(pa.ll, pb.ll), gap = Math.max(1, minsBetween(a.e, b.s));
+    if (d > 3000 && !acts.some(x => x.s < b.s && x.e > a.e) && d / 1000 / (gap / 60) > 60) add('trips', 10, minOfDay(b.s, date), `${hm(b.s)} jump of ${fmtKm(d)} from ${placeName(a.pid)} to ${placeName(b.pid)} with no trip`);
+    if (minsBetween(b.s, a.e) > 10) add('trips', 5, minOfDay(b.s, date), `${hm(b.s)} ${placeName(b.pid)} overlaps ${placeName(a.pid)}`);
+  }
+  // photos: taken where the timeline says you were? Agreeing an hour or two off means the camera clock was off
+  const seen = new Set(), ph = (S.pp?.[date] || []).filter(x => x[1] != null && !seen.has(x[0] + x[1]) && seen.add(x[0] + x[1])); let phBad = 0, phShift = null;
+  for (const x of ph) {
+    const m = minOfDay(x[0], date), L = qLocAt(vis, P, date, m, [x[1], x[2]], acts); if (!L) continue;
+    const d = hav(L.ll, [x[1], x[2]]); if (d <= L.tol) { ok.photo++; continue; }
+    const sh = [-120, -60, 60, 120].find(s => { const L2 = qLocAt(vis, P, date, m + s, [x[1], x[2]], acts); return L2 && hav(L2.ll, [x[1], x[2]]) <= L2.tol; });
+    if (sh != null) { phShift = sh; continue; }
+    if (++phBad <= 3) add('photo', 10, m, `${x[0].slice(11, 16)} photo taken ${fmtKm(d)} from ${L.name}`);
+  }
+  if (phBad > 3) add('photo', 0, 1440, `…and ${phBad - 3} more photo${phBad > 4 ? 's' : ''} like that`);
+  if (phShift != null) add('photo', 3, 0, `Some photos fit the timeline ${Math.abs(phShift / 60)} h ${phShift > 0 ? 'later' : 'earlier'}: the camera clock may have been off`);
+  // purchases: at a shop you placed, or that has only ever been linked to one spot. Was the timeline near?
+  const near = ll => Math.min(1e9, ...vis.map(v => S.places.get(v.pid)?.ll ? hav(S.places.get(v.pid).ll, ll) : 1e9), ...P.filter((_, i) => i % 3 === 0).map(p => hav([p[0], p[1]], ll)));
+  for (const it of items) {
+    if (it.kind !== 'transaction' || S.dupOf?.has(it.id) || S.recurring?.has(it.id) || (it.trip && it.trip !== 'none') || it.link === 'none') continue;
+    if (it.pid) { ok.pay++; continue; }
+    const st = txMapState(it); if (st === 'online' || st === 'noplace' || st === 'none') continue;
+    const g = geoOf(it), h = !g && H.shop.get(itemShopKey(it)), ll = g || h?.ll; if (!ll) continue;
+    const d = near(ll);
+    if (d <= 1500) ok.pay++; else add('pay', 10, 1440, `Paid at ${it.title}${h ? ` (always at ${placeName(nearestPlace(ll, 300) || '') || 'one spot'} before)` : ''}, but the timeline is never closer than ${fmtKm(d)}`);
+  }
+  for (const it of items) {
+    if (it.kind !== 'concert' || !it.ll) continue;
+    const d = Math.min(1e9, ...vis.filter(v => minOfDay(v.e, date) >= 17 * 60).map(v => S.places.get(v.pid)?.ll ? hav(S.places.get(v.pid).ll, it.ll) : 1e9), ...P.filter(p => p[2] >= 17 * 60).map(p => hav([p[0], p[1]], it.ll)));
+    if (d <= 1500) ok.event++; else add('event', 15, 1200, `${it.title}: the evening's timeline ${d >= 1e9 ? 'is empty' : 'is ' + fmtKm(d) + ' from the venue'}`);
+  }
+  // unusual for you (a hint, not an error): much longer than ever at that place, or a rare place right next to your usual one
+  const wd = new Date(date + 'T12:00Z').getUTCDay(), wk = wd >= 1 && wd <= 5 ? 'w' : 'e';
+  for (const v of vis) {
+    if (v.purpose === 'night' || dayOf(v.s) !== dayOf(v.e) || S.visitFix[visitKey(v.raws?.[0] || v)]) continue;
+    const q = S.places.get(v.pid), m0 = minOfDay(v.s, date), d = minsBetween(v.s, v.e), u = H.dur.get(v.pid);
+    if (u && placeCat(q) !== 'home' && d >= 180 && d > 3 * u.p90) add('habit', 3, m0, `${hm(v.s)} ${fmtDur(d)} at ${placeName(v.pid)}; you're usually there ${fmtDur(u.med)}`);
+    const hab = q?.ll && H.habit.get(wk + Math.floor(m0 / 60)); if (!hab || (hab.get(v.pid) || 0) > 2) continue;
+    const tot = [...hab.values()].reduce((a, b) => a + b, 0);
+    const alt = [...hab].filter(([pid, n]) => pid !== v.pid && n >= Math.max(15, tot * 0.1) && S.places.get(pid)?.ll && hav(S.places.get(pid).ll, q.ll) < 300).sort((a, b) => b[1] - a[1])[0];
+    if (alt) add('habit', 3, m0, `${hm(v.s)} ${placeName(v.pid)}: rare for you, but you're often at ${placeName(alt[0])} ${Math.round(hav(S.places.get(alt[0]).ll, q.ll))} m away at this time`);
+  }
+  const pen = Math.min(100, iss.reduce((t, x) => t + x.pen, 0));
+  return {score: 100 - pen, iss: iss.sort((a, b) => a.m - b.m), ok, missing};
+}
+
+const qCol = sc => `hsl(${sc >= 95 ? 140 : sc >= 85 ? 95 : sc >= 70 ? 42 : sc >= 50 ? 20 : 0} ${sc >= 95 ? 45 : 70}% ${sc >= 95 ? 42 : 48}%)`;
+async function ensureQuality() {
+  if (S.qual) return S.qual;
+  const recs = await dbAll('days'); await qHistory(recs);
+  const out = {}; for (const r of recs) { const x = dayQuality(r, r.date); if (x) out[r.date] = x; }
+  return S.qual = out;
+}
+async function qualTile(date, rec) {
+  const el = $('#dQual'); if (!el) return;
+  if (!Q_HIST) await ensureQuality();
+  const q = dayQuality(rec, date); if (S.day !== date || !el.isConnected) return;
+  if (!q) { el.hidden = true; return; }
+  el.innerHTML = `<b><i class="qdot" style="background:${qCol(q.score)}"></i>${q.score}</b><span>data quality${q.iss.length ? ` · ${q.iss.length} to check` : ''}</span>`;
+  el.onclick = () => openQuality(date, q);
+}
+function openQuality(date, q) {
+  const agree = [[q.ok.photo, 'photo'], [q.ok.pay, 'purchase'], [q.ok.event, 'concert']].filter(([n]) => n).map(([n, l]) => `${n} ${l}${n > 1 ? 's' : ''}`);
+  const groups = Object.entries(Q_GROUPS).map(([g, l]) => [l, q.iss.filter(x => x.g === g)]).filter(([, a]) => a.length);
+  modal(`<div class="mute"><small>${fmtDay(date)}</small></div>
+    <h2 class="qhead"><span class="qbig" style="background:${qCol(q.score)}">${q.score}</span> Data quality</h2>
+    <p class="mute"><small>How well this day's sources agree: Google Timeline, your GPS track, photos, purchases and concerts, checked against each other and against your usual places and visit lengths. 100 minus points for each thing that doesn't add up.</small></p>
+    ${agree.length ? `<p>✓ <small>Agrees with the timeline: ${agree.join(' · ')}</small></p>` : ''}
+    ${groups.length ? groups.map(([l, a]) => `<h3>${l}</h3><ul class="qlist">${a.map(x => `<li${x.m < 1440 ? ` data-m="${x.m}"` : ''}><span class="qpen">${x.pen ? '−' + x.pen : ''}</span>${esc(x.msg)}</li>`).join('')}</ul>`).join('')
+      : '<p>Nothing that doesn\'t add up.</p>'}
+    ${groups.some(([l]) => l === Q_GROUPS.habit) ? '<p class="mute"><small>"Unusual for you" is only a hint: a long Christmas with family is real. The other groups are places where two sources disagree.</small></p>' : ''}`);
+  // a line with a time: show that moment in the day's list
+  $$('#mBody .qlist li[data-m]').forEach(li => li.onclick = () => {
+    const m = +li.dataset.m, rows = $$('#dFeed li.visit, #dFeed li.act').filter(x => x.querySelector('.tm'));
+    const t = rows.find(x => { const k = x.querySelector('.tm').textContent.match(/(\d\d):(\d\d)/); return k && +k[1] * 60 + +k[2] >= m - 5; }) || rows[rows.length - 1];
+    closeModal(); if (t) { t.scrollIntoView({behavior: 'smooth', block: 'center'}); t.classList.add('flash'); setTimeout(() => t.classList.remove('flash'), 1400); }
+  });
+}
+function qualCard() {
+  const real = x => x.iss.find(i => i.g !== 'habit' && i.g !== 'cover');
+  const worst = Object.entries(S.qual).filter(([, x]) => real(x)).sort((a, b) => a[1].score - b[1].score || (a[0] < b[0] ? 1 : -1)).slice(0, 15);
+  const low = Object.values(S.qual).filter(x => x.score < 85).length, n = Object.keys(S.qual).length;
+  return `<div class="card"><h3>Data quality</h3><p class="mute" style="margin:.2em 0 .6em"><small>${low.toLocaleString(LANG)} of ${n.toLocaleString(LANG)} days score under 85, mostly from gaps in the older timeline. The days where sources disagree most:</small></p>
+    <ol>${worst.map(([d, x]) => `<li><a href="#/day/${d}"><b>${fmtDay(d, {day: 'numeric', month: 'short', year: 'numeric'})}</b> <i class="qdot" style="background:${qCol(x.score)}"></i><small>${x.score}</small> <span class="mute"><small>· ${esc(real(x).msg)}</small></span></a></li>`).join('')}</ol></div>`;
+}
 async function renderOverview() {
   if (S.metric === 'drift' && !S.drift) await ensureDrift();
+  if (S.metric === 'quality' && !S.qual) { $('#v-overview').querySelector('#ovYears')?.classList.add('busy'); await ensureQuality(); }
   if (S.metric === 'pattern' && !S.pat) { $('#v-overview').querySelector('#ovYears')?.classList.add('busy'); await ensurePatterns(); }
   const pat = S.metric === 'pattern' ? S.pat : null;
   const el = $('#v-overview');
@@ -1158,8 +1299,9 @@ async function renderOverview() {
       const own = it && it.some(x => x.kind !== 'transaction');
       const wd = S.wxDays?.[ds]?.d, tcls = metric === 'temp' ? (wd ? 't' + [-10, -5, 0, 5, 10, 15, 20, 25].filter(x => (wd[0] + wd[1]) / 2 > x).length : '') : null;
       const wtip = wd ? ` · ${wxIcon(wd[5])} ${Math.round(wd[0])}°/${Math.round(wd[1])}°${wd[2] >= 0.1 ? ` · ${wd[2].toFixed(1)} mm` : ''}${wd[3] >= 0.1 ? ` · ${wd[3].toFixed(1)} cm snow` : ''}` : '';
+      const qd = metric === 'quality' ? S.qual?.[ds] : null, qtip = qd ? ` · data quality ${qd.score}${qd.iss.length ? ' · ' + qd.iss.slice(0, 2).map(x => x.msg).join('; ') : ''}` : '';
       const pt = pat?.[ds], ptip = pt ? ` · ${PAT_TYPES[pt.t].l}${pt.t !== 'work' && pt.t !== 'home' ? ` (${fmtKm(pt.far * 1000)} from home)` : ''}${pt.notes.length ? ' · ' + pt.notes.join(', ') : ''}` : '';
-      cells += `<i data-d="${ds}" title="${esc(tip + ptip + wtip)}"${pt ? ` style="background:${pt.col}"` : ''} class="${tcls ?? 'l' + level(v)}${own && !['items', 'temp', 'rain', 'snow', 'pattern'].includes(metric) ? ' it' : ''}${!s && S.ppSum?.[ds] && (metric === 'km' || metric === 'places') ? ' ph' : ''}${ds === today ? ' today' : ''}"></i>`;
+      cells += `<i data-d="${ds}" title="${esc(tip + ptip + qtip + wtip)}"${pt ? ` style="background:${pt.col}"` : qd ? ` style="background:${qCol(qd.score)}"` : ''} class="${tcls ?? 'l' + level(v)}${own && !['items', 'temp', 'rain', 'snow', 'pattern'].includes(metric) ? ' it' : ''}${!s && S.ppSum?.[ds] && (metric === 'km' || metric === 'places') ? ' ph' : ''}${ds === today ? ' today' : ''}"></i>`;
     }
     years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${metric === 'rain' || metric === 'snow' ? wxYear(y, metric) : metric === 'drift' ? (ydays ? `${ydrift} of ${ydays} days with drift` : '') : (ydays ? ydays + ' days · ' + fmtKm(ykm) : '') + (yph ? `${ydays ? ' · ' : ''}📷 ${yph} more from photos` : '')}</small></span></div>
       <div class="months">${months}</div><div class="cal">${cells}</div></div>`;
@@ -1193,9 +1335,10 @@ async function renderOverview() {
       <div><b>${nItems.toLocaleString(LANG)}</b><span class="mute">items</span></div>
       <div><b>${nDiary.toLocaleString(LANG)}</b><span class="mute">diary days</span></div>
     </div>
-    <div class="metric">${[['km', 'Distance'], ['places', 'Places visited'], ['pattern', 'Travel pattern'], ['items', 'My items'], ['drift', 'GPS drift'], ...(Object.keys(S.wxDays || {}).length ? [['temp', 'Temperature'], ['rain', 'Rain'], ['snow', 'Snow']] : [])].map(([k, l]) => `<button data-m="${k}" class="${k === metric ? 'on' : ''}">${l}</button>`).join('')}
+    <div class="metric">${[['km', 'Distance'], ['places', 'Places visited'], ['pattern', 'Travel pattern'], ['items', 'My items'], ['drift', 'GPS drift'], ['quality', 'Data quality'], ...(Object.keys(S.wxDays || {}).length ? [['temp', 'Temperature'], ['rain', 'Rain'], ['snow', 'Snow']] : [])].map(([k, l]) => `<button data-m="${k}" class="${k === metric ? 'on' : ''}">${l}</button>`).join('')}
       <button id="ovToday">Today →</button></div>
     ${metric === 'pattern' ? `<div class="legend pattern">${Object.entries(PAT_TYPES).map(([k, P]) => `<span title="${esc(P.c)}"><i style="background:hsl(${P.h} ${P.grey ? 10 : 72}% ${P.grey ? 34 : 50}%)"></i> ${P.l}</span>`).join(' ')} <small class="mute">&nbsp;lighter = more travel than usual for that kind of day, shifted shade = another work place or way of travelling</small></div>` :
+    metric === 'quality' ? `<div class="legend pattern">${[[100, '95–100'], [90, '85–94'], [75, '70–84'], [60, '50–69'], [30, 'under 50']].map(([v, l]) => `<span><i style="background:${qCol(v)}"></i> ${l}</span>`).join(' ')} <small class="mute">&nbsp;how well the day's sources agree; empty = no timeline</small></div>` :
     metric === 'temp' ? `<div class="legend temp">−10° <span class="cal" style="display:inline-flex;gap:3px">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => `<i class="t${i}"></i>`).join('')}</span> 25°+ <small>&nbsp;average of the day's high and low</small></div>` : `
     <div class="legend ${['drift', 'rain', 'snow'].includes(metric) ? metric : ''}">${metric === 'drift' ? 'no drift' : metric === 'rain' ? 'dry' : metric === 'snow' ? 'no snow' : 'less'} <span class="cal" style="display:inline-flex;gap:3px"><i class="e" style="background:var(--h0)"></i>${[1, 2, 3, 4, 5].map(i => `<i class="l${i}"></i>`).join('')}</span> ${metric === 'drift' ? 'lots of drift' : 'more'} ${!['items', 'temp', 'rain', 'snow'].includes(metric) ? '&nbsp; <i style="background:var(--warn);border-radius:50%"></i> has items' : ''}</div>`}
     <div class="ovgrid">
@@ -1203,6 +1346,7 @@ async function renderOverview() {
       <div class="side">
         ${perYear ? `<div class="card"><h3>Distance per year</h3><div class="ybars">${perYear}</div><p class="mute" style="margin:.6em 0 0"><small>From Google Timeline, your corrections included. Click a year to see its months.</small></p></div>` : ''}
         ${metric === 'drift' ? driftCard() : ''}
+        ${metric === 'quality' && S.qual ? qualCard() : ''}
         ${totDays ? `<div class="card"><h3>Transport check</h3><p class="mute" style="margin:.2em 0 .6em"><small>Find trips where Google probably got the transport mode wrong, like a flight inside a city or walking at car speed.</small></p><a href="#/review"><button>Review transport modes →</button></a></div>` : ''}
         ${otd ? `<div class="card"><h3>On this day</h3><ol>${otd}</ol></div>` : ''}
         ${recent ? `<div class="card"><h3>Recently added</h3><ol>${recent}</ol></div>` : ''}
@@ -1672,7 +1816,9 @@ function renderDayVisuals(date, rec, vis, hidden, items) {
     tile(out ? fmtDur(out) : '–', 'away from home', 'Time at places other than home between 00:00 and 24:00'),
     tile(tx.length ? fmtMoney(spent) : '–', `spent · ${tx.length} purchase${tx.length === 1 ? '' : 's'}`, 'Purchases from your bank files on this day; monthly bills and double-imported purchases are not counted'),
     ...(photos ? [tile(photos, 'photos', 'Photos added to Lifelog plus photo locations from your library')] : []),
+    ...(s ? [`<div id="dQual" class="qtile" title="How well the day's sources agree. Click for details"><b>…</b><span>data quality</span></div>`] : []),
   ].join('') : '';
+  if (s) qualTile(date, rec).catch(console.error);
   const pct = m => (m / 14.4).toFixed(3) + '%';
   const seg = (m0, m1, col, tip, attr, cls = '') => `<i class="${cls}" style="left:${pct(m0)};width:${pct(Math.max(m1 - m0, 1))};background:${col}" title="${esc(tip)}" ${attr}></i>`;
   const vrow = vis.map((v, vi) => {
@@ -2088,7 +2234,7 @@ async function applyGeo(only) {
   const days = [...new Set([...S.items.values()].filter(it => it.kind === 'transaction' && (!it.pid || it.link === 'geo') && it.link !== 'none' && geoOf(it) && (!only || only(it))).map(it => it.day))].sort();
   let n = 0;
   for (const d of days) { const rec = await dbGet('days', d); if (rec) n += await persistGpsVisits(d, rec, only); }
-  computeEff(); S.pat = null; await dbPut('meta', S.summary, 'summary'); indexItems();
+  computeEff(); S.pat = S.qual = null; await dbPut('meta', S.summary, 'summary'); indexItems();
   return n;
 }
 // a shop's location removed or moved: the visits found for it and the links that came from placing it go too
@@ -2106,7 +2252,7 @@ async function unplaceGeo(match) {
     if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; }
     it.pid = null; delete it.link; delete it.linkWhy; it.t = it.day + 'T00:00'; it.allDay = true; await dbPut('items', it);
   }
-  await dbPut('meta', S.summary, 'summary'); computeEff(); S.pat = null; indexItems();
+  await dbPut('meta', S.summary, 'summary'); computeEff(); S.pat = S.qual = null; indexItems();
   return {nv, nl: its.length};
 }
 async function removeGpsVisit(date, gv) {
@@ -2114,7 +2260,7 @@ async function removeGpsVisit(date, gv) {
   rec.v = rec.v.filter(v => !(v.gps && v.s === gv.s && v.pid === gv.pid)); await dbPut('days', rec);
   const q = S.places.get(gv.pid); if (q) { q.n = Math.max(0, (q.n || 1) - 1); if (!rec.v.some(v => rootOf(v.pid) === rootOf(q.id))) q.days = (q.days || []).filter(d => d !== date); await dbPut('places', q); }
   for (const id of gv.gps?.tx || []) { const it = S.items.get(id); if (!it) continue; if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; } it.pid = null; it.link = 'none'; it.linkWhy = 'you removed the visit found in the GPS track'; it.t = it.day + 'T00:00'; it.allDay = true; await dbPut('items', it); }
-  S.summary[date] = summarizeDay(rec); await dbPut('meta', S.summary, 'summary'); computeEff(); S.pat = null; indexItems();
+  S.summary[date] = summarizeDay(rec); await dbPut('meta', S.summary, 'summary'); computeEff(); S.pat = S.qual = null; indexItems();
 }
 
 let geoMap = null;
@@ -2547,7 +2693,7 @@ function nearbyPlaces(p, radius) {
 async function recomputeSummaries(dates) {
   const recs = dates ? (await Promise.all(dates.map(d => dbGet('days', d)))).filter(Boolean) : await dbAll('days');
   for (const rec of recs) S.summary[rec.date] = summarizeDay(rec);
-  S.drift = null; S.pat = null;
+  S.drift = null; S.pat = S.qual = null;
   await dbPut('meta', S.summary, 'summary');
 }
 async function mergePlace(pid, target) {    // target null = undo
@@ -2559,7 +2705,7 @@ async function mergePlace(pid, target) {    // target null = undo
   await recomputeSummaries(p.days);
 }
 async function reassignVisits(raws, target) {
-  S.pat = null;
+  S.pat = S.qual = null;
   // purchases linked to the visit follow it to its new place (and back again on undo)
   const moves = raws.map(v => ({v, from: rootOf(resolvePid(v)), to: rootOf(target || v.pid)}));
   for (const v of raws) { if (target) S.visitFix[visitKey(v)] = target; else delete S.visitFix[visitKey(v)]; }
@@ -2680,7 +2826,7 @@ async function setModes(changes) {
     recs.add(rec);
   }
   for (const rec of recs) S.summary[rec.date] = summarizeDay(rec);
-  S.drift = null; S.pat = null;
+  S.drift = null; S.pat = S.qual = null;
   await dbPut('meta', S.modeFix, 'modeFix');
   await dbPut('meta', S.summary, 'summary');
 }

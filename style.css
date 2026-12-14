@@ -444,3 +444,14 @@ button.link,.feed .txgeo button.link{background:none;border:none;padding:0;color
 #dMap.placing .leaflet-interactive{cursor:crosshair}
 .tourbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4em;border:1px solid var(--line);background:var(--panel);border-radius:var(--r);padding:.5em .7em;margin-bottom:.5em;font-size:.92em}
 .tourbar .btns{display:flex;gap:.35em;margin:0}
+/* data quality */
+.qtile{cursor:pointer}
+.qtile:hover{outline:1px solid #3b82f6}
+.qdot{display:inline-block;width:.62em;height:.62em;border-radius:50%;margin-right:.35em;vertical-align:.08em}
+.qhead{display:flex;align-items:center;gap:.5em;margin:.3em 0}
+.qbig{color:#fff;font-size:.9em;padding:.15em .45em;border-radius:6px;min-width:1.8em;text-align:center}
+.qlist{list-style:none;padding:0;margin:.2em 0 .8em}
+.qlist li{padding:.3em 0;border-bottom:1px solid rgba(127,127,127,.2);font-size:.92em}
+.qlist li[data-m]{cursor:pointer}
+.qlist li[data-m]:hover{background:rgba(127,127,127,.08)}
+.qpen{display:inline-block;width:2.6em;color:#dc2626;font-variant-numeric:tabular-nums}
