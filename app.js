@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 65, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 66, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1560,7 +1560,8 @@ function dayTheme(date, rec, items) {
   const regular = [...byPid].filter(([pid, m]) => m >= 240 && (isWorkPlace(S.places.get(pid)) || (S.places.get(pid).days?.length || 0) >= 15)).sort((a, b) => b[1] - a[1])[0];
   if (regular && regular[1] > workM) workM = regular[1];
   const work = !weekend && !hol && workM >= 180, flight = acts.some(a => effMode(a) === 'FLYING');
-  const s = S.summary[date], km = s?.km || 0, atHome = !abroad && far < 30 && (homeM >= 15 * 60 || (km < 3000 && vis.length <= 2));
+  const s = S.summary[date], km = s?.km || 0, awayM = vis.filter(v => placeCat(S.places.get(v.pid)) !== 'home').reduce((t, v) => t + span(v), 0);
+  const atHome = !abroad && far < 30 && ((homeM >= 15 * 60 && km < 8000 && awayM < 60) || (km < 3000 && vis.length <= 2));
   // what stood out
   const tx = items.filter(i => i.kind === 'transaction' && !S.dupOf?.has(i.id));
   const thriftKeys = new Set([...vis.filter(v => placeCat(S.places.get(v.pid)) === 'secondhand').map(v => v.pid), ...tx.filter(i => THRIFT.test(i.title) || /second/i.test(i.meta?.Category || '')).map(i => i.pid || shopKey(i.title))]);
@@ -1582,7 +1583,7 @@ function dayTheme(date, rec, items) {
   if (abroad) motifs.push('abroad');
   // the title
   const A = t => (/^[aeiou]/i.test(t) ? 'An ' : 'A ') + t, sp = x => x ? x + ' ' : '';
-  const where = topCity || country;
+  const homeCity = homes.map(h => h.g?.city).find(Boolean), where = topCity || country;
   let title;
   if (concert) title = `${concert.title.split(' (')[0]} live`;
   else if (flight) title = abroad && where ? `Flying to ${where}` : 'A travel day';
@@ -1593,7 +1594,7 @@ function dayTheme(date, rec, items) {
   else if (far >= 150 && where) title = A(`${sp(adj)}${weekend ? wdName : 'day'} in ${where}`);
   else if (work) title = (motifs.length ? A(sp(adj) + 'workday') : 'An ordinary ' + sp(adj) + 'workday');
   else if (atHome) title = A(`${sp(adj)}${weekend ? wdName : 'day'} at home`);
-  else if (vis.length || acts.length) title = A(`${sp(adj)}${weekend ? wdName : 'day'}${where ? ' around ' + where : ' out'}`);
+  else if (vis.length || acts.length) title = A(`${sp(adj)}${weekend ? wdName : 'day'}${where && where === homeCity ? ' in town' : where ? ' around ' + where : ' out'}`);
   else title = A(`${sp(adj)}${wdName}`);
   title = title.replace(/^(An?) (hot sunny|grey, freezing)/, '$1 $2');
   // the line under it
@@ -1610,6 +1611,10 @@ function dayTheme(date, rec, items) {
   if (motifs.includes('thrift')) sub.push(`${thriftKeys.size} second-hand shops${thriftTx.length ? ' · ' + fmtMoney(sum(thriftTx)) : ''}`);
   if (motifs.includes('records')) sub.push(`${recTx.length} record purchase${recTx.length === 1 ? '' : 's'}`);
   const tour = concert?.text?.split('\n')[0]?.split(' · ')[1]; if (tour) sub.push(tour);
+  // where you ate on a day off
+  if (!work) { const shop = t => t.replace(/\s+(scandinavi\w*|sverige|sweden|ab|stockholm)$/i, '').replace(/\s+\d+([,.]\d\d)?$/, '');
+    const food = [...new Set(tx.filter(i => /restaurang|lunch|café|cafe|fika|hamburgare|pizza|sushi|thai|indiskt/i.test((i.meta?.Category || '') + ' ' + (i.tags || []).join(' '))).map(i => shop(i.title)))];
+    if (food.length) sub.push(`ate at ${food.slice(0, 2).join(' and ')}`); }
   if (photos >= 20) sub.push(`${photos} photos`);
   if (!work && !atHome && km >= 1000) sub.push(fmtKm(km));
   let prime = work ? ['km', 'spent'] : motifs.includes('thrift') || motifs.includes('records') ? ['spent', 'places'] : abroad || far >= 150 ? ['km', photos ? 'photos' : 'places'] : atHome ? [photos ? 'photos' : 'places', 'spent'] : ['km', 'spent'];
