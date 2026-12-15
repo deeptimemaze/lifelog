@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 81, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 82, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -822,6 +822,7 @@ async function importTimelineText(text, onProg = () => {}) {
   S.summary = summary; S.places = places; S.trips = trips; S.drift = null; S.pat = S.qual = null;
   computeEff();
   onProg('Checking lunches that Google made last all afternoon…'); await cutAllLongLunches();
+  onProg('Checking for GPS jumps Google took as visits…'); await fixAllFlips();
   if (Object.keys(S.shopGeo || {}).length) { onProg('Checking shops you placed on the map…'); await applyGeo(); }
   if (S.rcpt?.size) { onProg('Placing your receipts…'); indexItems(); await applyReceipts(); }
   onProg(`Done: ${days.size.toLocaleString()} days, ${places.size.toLocaleString()} places.`);
@@ -1902,6 +1903,7 @@ async function renderDay(date) {
   const rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []};
   if (S.day !== date) return;
   if (await cutLongLunches(date, rec)) { await dbPut('days', rec); S.summary[date] = summarizeDay(rec); await dbPut('meta', S.summary, 'summary'); computeEff(); }
+  if (fixFlips(date, rec)) { await dbPut('days', rec); S.summary[date] = summarizeDay(rec); await dbPut('meta', S.summary, 'summary'); computeEff(); }
   if (rec.v.length || rec.p?.length) { const k = await persistGpsVisits(date, rec); if (k) { computeEff(); await dbPut('meta', S.summary, 'summary'); indexItems(); } }
   if (S.day !== date) return;
   S.dayRec = rec;
@@ -1946,7 +1948,7 @@ async function renderDay(date) {
         continue;
       }
     }
-    vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v], note: r.note || v.gps?.note || v.back?.note || v.cut?.note, from: r.from, purpose: r.purpose, lunchAtWork: r.lunchAtWork, paidTitle: r.paidTitle, inferred: !!v.gps, gps: v.gps,
+    vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v], note: r.note || v.gps?.note || v.back?.note || v.cut?.note || v.flipV?.note, from: r.from, purpose: r.purpose, lunchAtWork: r.lunchAtWork, paidTitle: r.paidTitle, inferred: !!v.gps, gps: v.gps,
       shop: v.gps && !S.places.get(pid)?.name && !placeCat(S.places.get(pid)) ? S.items.get(v.gps.tx?.[0])?.title : null, shopAt: !!v.gps && !S.places.get(pid)?.name && !placeCat(S.places.get(pid))});
   }
   for (const g of vis.filter(v => v.gps)) {
@@ -2199,7 +2201,7 @@ async function renderDay(date) {
   for (const v of vis) { const pc = !v.lunchAtWork && photoCheck(v, date); if (pc?.far) { const p = S.places.get(v.pid);
     L.polyline([p.ll, pc.ll], {color: '#7c3aed', weight: 2, dashArray: '4 6'}).bindTooltip(`📷 Your photos during ${esc(placeName(v.pid))} were taken here`).addTo(dLayer); bounds.push(pc.ll); } }
   // drift markers last, so they sit on top of places and routes
-  const why = {spike: 'jumped out and back', jump: 'impossible jump', stay: 'far from where you were'};
+  const why = {spike: 'jumped out and back', jump: 'impossible jump', stay: 'far from where you were', flip: 'jumped to a fixed spot far away'};
   for (const [i, reason] of drift.bad) {
     const p = rec.p[i];
     L.circleMarker([p[0], p[1]], {radius: 6, color: '#fff', weight: 1.5, fillColor: '#d6336c', fillOpacity: 1})
@@ -2684,6 +2686,94 @@ async function cutLongLunches(date, rec) {
   }
   if (changed) rec.v.sort((a, b) => a.s < b.s ? -1 : 1);
   return changed;
+}
+// Flip-flop drift: the phone keeps reporting one fixed spot far away (a wrong Wi-Fi or cell position) and
+// straight back, while you stay put. Google turns it into visits there and drives back and forth. Found when
+// the far-off points sit on top of each other, come back at least twice, and the points before, between and
+// after them all agree on one other place: that place is where you were.
+const atMin = (date, m) => `${date}T${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+function findFlips(rec) {
+  const P = rec.p || [], date = rec.date, out = [];
+  if (P.length < 6 || !rec.v?.length) return out;
+  const vs = [...rec.v].sort((a, b) => a.s < b.s ? -1 : 1);
+  for (const V of vs) {
+    if (V.flipV || V.gps || V.back || S.visitFix[visitKey(V)]) continue;
+    const X = S.places.get(resolvePid(V)); if (!X?.ll || placeCat(X) === 'home') continue;
+    if (out.some(f => f.x === X.id && f.s <= V.s && V.e <= f.e)) continue;
+    const m0 = Math.max(0, minOfDay(V.s, date) - 240), m1 = Math.min(1440, minOfDay(V.e, date) + 240);
+    const idx = []; for (let i = 0; i < P.length; i++) if (P[i][2] >= m0 && P[i][2] <= m1) idx.push(i);
+    const xs = idx.filter(i => hav(P[i], X.ll) < 200); if (xs.length < 3) continue;
+    if (Math.max(...xs.map(i => Math.max(...xs.map(j => hav(P[i], P[j]))))) > 60) continue;       // the far-off points sit on one spot
+    // the other place: a visit that day 1.5 km or more away, whose points surround and break up the stay "at X"
+    for (const W of vs) {
+      const Y = S.places.get(resolvePid(W)); if (!Y?.ll || Y.id === X.id || hav(X.ll, Y.ll) < 1500) continue;
+      const lab = idx.map(i => hav(P[i], X.ll) < 200 ? 'x' : hav(P[i], Y.ll) < 600 ? 'y' : '');
+      const seq = []; idx.forEach((i, k) => { if (!lab[k]) return; const l = seq[seq.length - 1]; if (l && l.l === lab[k]) l.e = i; else seq.push({l: lab[k], s: i, e: i}); });
+      const fx = seq.findIndex(r => r.l === 'x'), lx = seq.length - 1 - [...seq].reverse().findIndex(r => r.l === 'x');
+      if (fx < 1 || lx >= seq.length - 1 || seq.slice(fx, lx + 1).filter(r => r.l === 'x').length < 2) continue;
+      // nothing else between: every point from the stay before to the stay after is at X, at Y, or a straight stray
+      const lo = seq[fx - 1].s, hi = seq[lx + 1].e, mid = idx.filter(i => i >= lo && i <= hi);
+      if (mid.filter((i, k) => !lab[idx.indexOf(i)]).length > Math.max(2, mid.length * 0.2)) continue;
+      // when you got there: the first point of the run at Y just before the first jump, nearer than 400 m
+      let arr = seq[fx - 1].s; while (arr < seq[fx - 1].e && hav(P[arr], Y.ll) >= 400) arr++;
+      out.push({x: X.id, y: Y.id, d: Math.round(hav(X.ll, Y.ll)), arr: atMin(date, P[arr][2]), arrP: [P[arr][0], P[arr][1]], s: atMin(date, P[seq[fx].s][2]), e: atMin(date, P[seq[lx].e][2]), lastY: atMin(date, P[hi][2]), n: seq.slice(fx, lx + 1).filter(r => r.l === 'x').length, stray: mid.filter(i => !lab[idx.indexOf(i)]).map(i => [P[i][0], P[i][1]])});
+      break;
+    }
+  }
+  return out;
+}
+function fixFlips(date, rec) {
+  if (!rec?.v?.length) return false;
+  let changed = false;
+  // a place you chose yourself for the merged stay: put the day back the way Google had it
+  for (const f of [...(rec.flip || [])]) {
+    const mv = rec.v.find(v => v.flipV && v.s === f.ns && v.e === f.ne);
+    if (mv && !S.visitFix[visitKey(mv)]) continue;
+    rec.v = rec.v.filter(v => v !== mv).concat(f.v).sort((a, b) => a.s < b.s ? -1 : 1); rec.a = rec.a.filter(a => !(a.flipA && f.mod.includes(a.s))).concat(f.a).sort((a, b) => a.s < b.s ? -1 : 1);
+    rec.flip = rec.flip.filter(x => x !== f); f.undone = 1; (rec.flipOff ||= []).push(f.key); changed = true;
+  }
+  for (const f of findFlips(rec)) {
+    const key = f.x + '|' + f.s; if (rec.flipOff?.includes(key) || rec.flip?.some(x => x.key === key)) continue;
+    const X = S.places.get(f.x), Y = S.places.get(f.y);
+    // the stay at Y: from your arrival to the end of the last visit at X or Y around the jumps
+    const near = v => { const q = S.places.get(resolvePid(v)); return q?.ll && (q.id === f.x || q.id === f.y || hav(q.ll, Y.ll) < 600); };
+    const vs = [...rec.v].sort((a, b) => a.s < b.s ? -1 : 1);
+    const blk = vs.filter(v => near(v) && v.e > f.arr && v.s <= f.lastY);
+    if (!blk.length || !blk.some(v => resolvePid(v) === f.x)) continue;
+    // until you really set off: the first trip that goes on past the last point here, or ends somewhere else
+    const bEnd = blk.reduce((m, v) => v.e > m ? v.e : m, blk[0].e);
+    const dep = rec.a.filter(a => a.s >= bEnd).sort((a, b) => a.s < b.s ? -1 : 1).find(a => a.e > f.lastY || !(a.b && hav(a.b, Y.ll) < 600));
+    const ns = blk[0].s < f.arr && resolvePid(blk[0]) !== f.x ? blk[0].s : f.arr, ne = f.lastY > bEnd ? (dep && dep.s < f.lastY ? dep.s : f.lastY) : bEnd;
+    const fakeN = blk.filter(v => resolvePid(v) === f.x).length;
+    const note = `Google had you at ${placeName(f.x)} ${fakeN === 1 ? 'once' : fakeN === 2 ? 'twice' : fakeN + ' times'} and drove you there and back, but your phone kept jumping to one spot ${fmtKm(f.d)} away and straight back (${f.n} times). The points in between all put you here.`;
+    const inside = rec.a.filter(a => a.s >= ns && a.e <= ne), cutIn = rec.a.filter(a => a.s < ns && a.e > ns);
+    const nv = {s: ns, e: ne, pid: Y.id, d: minsBetween(ns, ne), flipV: {note}};
+    const P = rec.p || [];
+    const cutA = cutIn.map(a => {      // the trip in now ends where you arrived, without the jump at its end
+      const m0 = minOfDay(a.s, date), m1 = minOfDay(ns, date), pts = P.filter(p => p[2] >= m0 && p[2] <= m1 && hav(p, X.ll) >= 200);
+      let m = 0; for (let i = 1; i < pts.length; i++) m += hav(pts[i - 1], pts[i]);
+      return {...a, e: ns, d: minsBetween(a.s, ns), b: f.arrP, m: Math.round(m) || a.m, flipA: 1};
+    });
+    rec.v = rec.v.filter(v => !blk.includes(v)).concat(nv).sort((a, b) => a.s < b.s ? -1 : 1);
+    rec.a = rec.a.filter(a => !inside.includes(a) && !cutIn.includes(a)).concat(cutA).sort((a, b) => a.s < b.s ? -1 : 1);
+    const fl = {key, x: f.x, y: f.y, ns, ne, v: blk, a: [...inside, ...cutIn], mod: cutA.map(a => a.s), stray: f.stray};
+    (rec.flip ||= []).push(fl);
+    // the trip out: measured without the stray points (the jumps and other spikes) on it
+    const out = rec.a.find(a => a.s >= ne && minsBetween(ne, a.s) <= 5);
+    if (out && !out.flipA) {
+      const bad = analyzeDrift(rec).bad, m0 = minOfDay(out.s, date), m1 = minOfDay(out.e, date);
+      const pts = P.filter((p, i) => p[2] >= m0 && p[2] <= m1 && !bad.has(i)); let m = 0; for (let i = 1; i < pts.length; i++) m += hav(pts[i - 1], pts[i]);
+      if (pts.length >= 2 && m < out.m * 0.8) { rec.a = rec.a.map(a => a === out ? {...a, m: Math.round(m), flipA: 1} : a); fl.a.push(out); fl.mod.push(out.s); }
+    }
+    changed = true;
+  }
+  return changed;
+}
+async function fixAllFlips() {
+  let n = 0; const keys = await dbKeys('days');
+  for (const d of keys) { const rec = await dbGet('days', d); if (rec && fixFlips(d, rec)) { await dbPut('days', rec); S.summary[d] = summarizeDay(rec); n++; } }
+  if (n) { await dbPut('meta', S.summary, 'summary'); computeEff(); S.drift = null; S.pat = S.qual = null; }
+  return n;
 }
 async function cutAllLongLunches(onProg) {
   const days = new Set(); for (const q of S.places.values()) if (!q.alias && isEatPlace(q)) for (const d of q.days || []) days.add(d);
@@ -3951,6 +4041,14 @@ function analyzeDrift(rec) {
     if (sorted[sorted.length >> 1] > 250) continue;
     idx.forEach((i, k) => { if (!bad.has(i) && ds[k] > 500) bad.set(i, 'stay'); });
   }
+  // 4. flip-flop jumps put right: the points at the far-off spot during the stay
+  for (const f of rec.flip || []) {
+    const X = S.places.get(f.x); if (!X?.ll) continue;
+    const m0 = minOfDay(f.ns, rec.date), m1 = minOfDay(f.ne, rec.date);
+    for (let i = 0; i < P.length; i++) if (!bad.has(i) && P[i][2] >= m0 && P[i][2] <= m1 && hav(P[i], X.ll) < 250) bad.set(i, 'flip');
+    // the other wrong spots it strayed to during the stay, when it lands on them again within the next hour
+    for (let i = 0; i < P.length; i++) if (!bad.has(i) && P[i][2] >= m0 && P[i][2] <= m1 + 60 && (f.stray || []).some(q => hav(P[i], q) < 40)) bad.set(i, 'flip');
+  }
   // error size: distance from the nearest good point before it
   let maxErr = 0;
   for (const i of bad.keys()) {
@@ -4661,6 +4759,7 @@ async function boot() {
     for (const it of S.items.values()) if (it.kind === 'transaction' && /systembolag/i.test(it.title) && !(it.tags || []).includes('Alkohol')) { it.tags = [...(it.tags || []).filter(t => t !== 'Livsmedel'), 'Alkohol']; it.updated = Date.now(); await dbPut('items', it); n++; }
     await dbPut('meta', 68, 'alcCatV'); if (n) { indexItems(); route(); } }, 8000);
   setTimeout(async () => { if ((await dbGet('meta', 'txFitV')) >= 64) return; const n = await unlinkMisfits(); await dbPut('meta', 64, 'txFitV'); if (n) { toast(`${n} purchase${n > 1 ? 's' : ''} no longer tied to a pass-by or a visit outside lunch time`, 6000); route(); } }, 7000);
+  setTimeout(async () => { if ((await dbGet('meta', 'flipV')) >= 82) return; const n = await fixAllFlips(); await dbPut('meta', 82, 'flipV'); if (n) { toast(`${n} day${n > 1 ? 's' : ''} where GPS jumps had become visits put right`, 6000); route(); } }, 9000);
   setTimeout(async () => { if ((await dbGet('meta', 'lunchCutV')) >= 65) return; const n = await cutAllLongLunches(); await dbPut('meta', 65, 'lunchCutV'); if (n) { toast(`${n} lunch${n > 1 ? 'es' : ''} that Google made last all afternoon cut back to their usual length`, 6000); route(); } }, 6000);
   setTimeout(async () => { if (!Object.keys(S.shopGeo).length || (await dbGet('meta', 'gpsVisitsV')) >= 46) return;
     const n = await applyGeo(); await dbPut('meta', 46, 'gpsVisitsV'); if (n) { toast(`${n} purchase${n > 1 ? 's' : ''} at shops you placed linked to visits`); route(); } }, 4500);
