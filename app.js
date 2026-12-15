@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 89, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 90, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -260,7 +260,7 @@ async function applyShopRules(only) {
   if (!Object.keys(rules).length) return 0;
   let n = 0;
   for (const it of S.items.values()) {
-    if (it.kind !== 'transaction' || it.link === 'none' || it.link === 'manual' || (it.trip && it.trip !== 'none')) continue;
+    if (it.kind !== 'transaction' || it.link === 'none' || it.link === 'manual' || (it.trip && it.trip !== 'none') || it.epWhy === 'fee') continue;
     const pid = rules[itemShopKey(it)];
     if (!pid || (it.pid && rootOf(it.pid) === rootOf(pid))) continue;
     const rec = await dbGet('days', it.day); if (!rec) continue;
@@ -2182,7 +2182,7 @@ async function renderDay(date) {
       return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.drive ? '🚦' : v.gps && v.shop ? (CATS[shopCatOf(v)]?.i || '💳') : v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) && !(v.shop && !v.shopAt) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
         ${v.items?.some(i => AUTO_ATTACH.has(i.kind)) ? `<div class="strip">${v.items.filter(i => AUTO_ATTACH.has(i.kind)).map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy" title="${hm(i.t)}">`).join('')}</div>` : ''}
-        ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}${S.mailBy?.has(it.id) ? `<small class="mute">${mailNote(it)}</small>` : ''}${S.rcptByTx.has(it.id) ? ` <small class="mute">🧾 ${hm(it.t)} · ${rcptBrief(S.rcptByTx.get(it.id))}</small>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
+        ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}${S.mailBy?.has(it.id) ? `<small class="mute">${mailNote(it)}</small>` : ''}${it.payDay || it.epWhy === 'fee' ? `<small class="mute">${epNote(it)}</small>` : ''}${S.rcptByTx.has(it.id) ? ` <small class="mute">🧾 ${hm(it.t)} · ${rcptBrief(S.rcptByTx.get(it.id))}</small>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
     }
     if (e.type === 'act') {
       const a = e.a, M = mode(effMode(a)), iss = checkAct(a), fixed = S.modeFix[actKey(a)];
@@ -2205,15 +2205,15 @@ async function renderDay(date) {
         <div class="strip">${e.list.map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy">`).join('')}</div></div></li>`;
     }
     const it = e.it, K = kind(it.kind);
-    if (it.kind === 'parking' && it.meta?.Start) return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>Parked ${esc(it.meta.Start)} · ${esc(it.meta.Zone || '')} · ${esc(it.meta.Paid || '')}</small></div></li>`;
+    if (it.kind === 'parking' && it.meta?.Start) return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>Parked ${esc(it.meta.Start)} · ${esc(it.meta.Zone || '')} · ${esc(it.meta.Paid || '')}${(() => { const c = epChargeOf(date); return c && c.it === it.id ? ` · 💳 charged ${esc(fmtDay(c.c.payDay, {day: 'numeric', month: 'short'}))}${c.n > 1 ? ' with the rest of the day' : ''}` : ''; })()}</small></div></li>`;
     if (it.kind === 'parking') return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>${esc(it.title)} · ${hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}${it.meta?.Paid ? ' · ' + esc(it.meta.Paid) : ''} (${esc((it.meta?.From || '').replace('your email · ', ''))})</small></div></li>`;
     const tg = it.kind === 'transaction' ? txGeoHtml(it, rec) : '';
     return `<li class="item${tg.includes('txgeo open') ? ' txopen' : ''}" data-id="${it.id}"><span class="tm">${it.allDay ? '' : hm(it.t)}</span><span class="ic">${K.i}</span><div class="bd"><b>${esc(it.title || it.fname || K.l)}</b>
-      <div class="sub">${esc(K.l)}${S.rcptByTx.has(it.id) ? ' · 🧾 ' + rcptBrief(S.rcptByTx.get(it.id)) : ''}${mailNote(it)}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
+      <div class="sub">${esc(K.l)}${S.rcptByTx.has(it.id) ? ' · 🧾 ' + rcptBrief(S.rcptByTx.get(it.id)) : ''}${mailNote(it)}${it.kind === 'transaction' ? epNote(it) : ''}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
       ${it.text ? `<p>${esc(it.text.length > 280 ? it.text.slice(0, 280) + '…' : it.text)}</p>` : ''}${tg}</div></li>`;
   }).join('');
   // paid without a place: one line, opened on a click
-  { const offCar = (S.byDay.get(date) || []).filter(i => S.money?.get(i.id) === 'car' && S.offDay.has(i.id));
+  { const ep = epChargeOf(date), offCar = (S.byDay.get(date) || []).filter(i => S.money?.get(i.id) === 'car' && S.offDay.has(i.id) && i.id !== ep?.c.id);
     if (offCar.length) feed.insertAdjacentHTML('beforeend', `<li class="npline"><details><summary>🚗 ${offCar.length} car cost${offCar.length > 1 ? 's' : ''} without a place · ${fmtMoney(offCar.reduce((t, i) => t + amountOf(i), 0))}</summary>
         <div class="attached">${offCar.map(it => `<span class="att" data-id="${it.id}">💳 ${esc(it.title)} <b>${esc(it.meta?.Amount || '')}</b> <small class="mute">${esc(carSub(it).toLowerCase())}</small></span>`).join('')}</div></details></li>`); }
   { const np = (S.byDay.get(date) || []).filter(i => S.money?.get(i.id) === 'noplace' || S.money?.get(i.id) === 'transfer');
@@ -2522,6 +2522,7 @@ async function openItem(id) {
     ${view ? `<img class="big" src="${view}" alt="">` : ''}
     <div class="mute"><small>${K.i} ${esc(K.l)} · ${fmtDay(it.day)} ${it.allDay ? '' : hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}</small></div>
     <h2>${esc(it.title || it.fname || K.l)}</h2>
+    ${it.payDay ? `<div class="linkbox">🅿️ <b>Charged ${esc(fmtDay(it.payDay))}</b> <span class="mute"><small>· EasyPark charges your card the day after you park, so it's shown on the day you parked${it.epWhy === 'receipts' ? `: your parking receipts for ${it.epCover ? it.epCover.map(d => esc(fmtDay(d, {day: 'numeric', month: 'short'}))).join(' and ') : 'this day'} add up to it${it.epFee ? ' with the monthly 49 kr fee' : ''}` : ': the last day before it that the car was out'}</small></span></div>` : it.epWhy === 'fee' ? `<div class="linkbox">🅿️ <span class="mute"><small>EasyPark’s monthly fee, not a parking</small></span></div>` : ''}
     ${(() => { const r = S.mailBy?.get(it.id); if (!r) return '';
       const head = r.kind === 'event' ? `🎫 <b>${esc(r.title || '')}</b> <span class="mute"><small>· ${r.place ? esc(r.place) + ' · ' : ''}${r.time ? 'starts ' + r.time + ' · ' : ''}${r.total ? 'ticket ' + mailMoney(r.total, r.cur) + ' · ' : ''}${MAIL_SRC[r.src]}</small></span>`
         : `✉️ <b>${esc(r.place && r.kind !== 'pickup' ? r.place : MAIL_SRC[r.src])}</b> <span class="mute"><small>· ${r.kind === 'food' ? `ordered ${r.time}${r.pickup ? ', ready ' + r.pickup : ''}` : r.kind === 'pickup' ? `ordered ${r.date}${r.place ? ', picked up at ' + esc(r.place) : ''}` : 'receipt ' + (r.time || '')}${r.total ? ' · ' + mailMoney(r.total, r.cur) : ''} · from your email (${MAIL_SRC[r.src]})${r.place && r.kind === 'food' && shopKey(r.place) !== shopKey(it.title) ? ` · “${esc(it.title)}” in your spreadsheet` : ''}</small></span>`;
@@ -3788,6 +3789,51 @@ async function importMailReceipts(d) {
   if (recs.every(r => PARK_SRC.has(r.src))) return `${recs.length} parking${recs.length === 1 ? '' : 's'}${n < recs.length ? ` (${n} new)` : ''}: ${(n => n === 1 ? 'one short stop' : n + ' short stops')((sp => recs.filter(r => sp.has(r.ref)).length)(new Set([...S.mailPark.values()].map(x => x.ref))))} now marked as parking, the rest on their day`;
   return `${recs.length} receipts from your email${n < recs.length ? ` (${n} new)` : ''}: ${hit} add detail to purchases or concerts you had, ${made} are new on their day`;
 }
+// ---- EasyPark charges your card the day after you park: one charge for all of that day's parkings (now and then two days, or the
+// monthly 49 kr fee added). Each charge goes back to the day you parked: by the receipts where there are any, else to the last day the car was out.
+const EP_V = 2, EP_TX = /easy ?park/i, EP_FEE = 49;
+async function shiftEasyPark() {
+  const byDate = new Map(); for (const r of Object.values(S.mail || {})) if (r.src === 'easypark') { if (!byDate.has(r.date)) byDate.set(r.date, []); byDate.get(r.date).push(r); }
+  const sum = d => (byDate.get(d) || []).reduce((a, r) => a + (r.total || 0), 0), near = (x, y) => Math.abs(x - y) < 0.02;
+  const carOut = async d => { const r = await dbGet('days', d); return !!r?.a?.some(a => /VEHICLE|TAXI|DRIVING/.test(effMode(a))); };
+  let n = 0;
+  for (const it of S.items.values()) {
+    if (it.kind !== 'transaction' || it.src !== 'transactions' || !EP_TX.test(it.title || '') || it.link === 'manual' || it.link === 'none') continue;
+    const B = it.payDay || it.day, A = amountOf(it), d1 = addDays(B, -1), d2 = addDays(B, -2), d3 = addDays(B, -3);
+    const sig = `${EP_V}|${[d3, d2, d1].map(d => (byDate.get(d) || []).map(r => r.ref).join(',')).join(';')}`;
+    if (it.epSig === sig) continue;
+    let D = B, why = '', fee = 0, cover = [];
+    if (near(A, EP_FEE)) { why = 'fee'; if (it.link === 'rule' && it.pid) { if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; } it.pid = null; delete it.link; delete it.linkWhy; delete it.rt; it.t = B + 'T00:00'; it.allDay = true; } }
+    else {
+      for (const set of [[d1], [d2], [d2, d1], [d3], [d3, d2, d1], [d3, d2], [d3, d1]]) {
+        const t = set.reduce((a, d) => a + sum(d), 0); if (!t) continue;
+        if (near(t, A) || near(t + EP_FEE, A)) { D = set[set.length - 1]; cover = set; fee = near(t + EP_FEE, A) ? 1 : 0; why = 'receipts'; break; }
+      }
+      if (!why) { if (sum(d1) || (byDate.get(d1) || []).length) { D = d1; why = 'receipts'; cover = [d1]; }
+        else if (await carOut(d1)) { D = d1; why = 'car'; } else if (await carOut(d2)) { D = d2; why = 'car'; } }
+    }
+    const was = it.day;
+    it.epSig = sig; it.epWhy = why || undefined; it.epFee = fee || undefined; it.epCover = cover.length > 1 ? cover : undefined;
+    if (D !== B) it.payDay = B; else delete it.payDay;
+    if (D !== was) {
+      it.day = D;
+      if (it.pid && ['auto', 'rule', 'geo', 'receipt'].includes(it.link)) { if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; } it.pid = null; delete it.link; delete it.linkWhy; }
+      delete it.rt; it.t = D + 'T00:00'; it.allDay = true;
+    }
+    // the receipts know when: the first parking that day
+    const first = why === 'receipts' ? (byDate.get(D) || []).map(r => r.time).sort()[0] : null;
+    if (first && !it.pid) { it.rt = D + 'T' + first; it.t = it.rt; it.allDay = false; }
+    await dbPut('items', it); n++;
+  }
+  return n;
+}
+// the day's EasyPark charge that its parking receipts add up to, and the first parking it is shown on
+function epChargeOf(day) {
+  const its = S.byDay.get(day) || [], c = its.find(i => i.epWhy === 'receipts' && i.payDay && !i.pid); if (!c) return null;
+  const ps = its.filter(i => i.kind === 'parking' && i.meta?.Start).sort((a, b) => a.t < b.t ? -1 : 1);
+  return ps.length ? {c, it: ps[0].id, n: ps.length} : null;
+}
+const epNote = it => it.epWhy === 'fee' ? ' · EasyPark’s monthly fee' : it.payDay ? ` · 🅿️ charged ${fmtDay(it.payDay, {weekday: 'short', day: 'numeric', month: 'short'})}${it.epCover ? `, for ${it.epCover.length} days of parking` : ''}${it.epFee ? ', with the monthly fee' : ''}` : '';
 function txReset(it) {   // a purchase without a visit: back to its receipt's time, or to the whole day
   if (it.rt) { it.t = it.rt; it.allDay = false; } else { it.t = it.day + 'T00:00'; it.allDay = true; }
 }
@@ -5012,6 +5058,7 @@ async function loadState() {
   computeEff();
   indexItems();
   if (await applyMail()) indexItems();
+  if (await shiftEasyPark()) { indexItems(); await applyShopRules(); }
 }
 async function boot() {
   phoneSetup();
