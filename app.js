@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 84, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 85, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -498,7 +498,7 @@ function parkSide(v, acts) {
 }
 const parkKey = v => 'v:' + visitKey(v.raws?.[0] || v);
 function isParked(v) {
-  const k = S.parkFix[parkKey(v)]; if (k === 0) return false; if (k === 1) return true;
+  const k = S.parkFix[parkKey(v)]; if (k === 0) return false; if (k === 1 || S.mailPark?.has(parkKey(v))) return true;
   return !!(S.parkFix['p:' + v.pid] && v.parkSide && (v.d ?? minsBetween(v.s, v.e)) <= 30);
 }
 function rootOf(pid) {
@@ -2104,7 +2104,7 @@ async function renderDay(date) {
   else feed.innerHTML = grouped.map((e, idx) => {
     if (e.type === 'visit' && e.v.park) {
       const v = e.v, p = v.park, end = p.until && dayOf(p.until) === date ? hm(p.until) : p.until ? '→' : null;
-      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="parked"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>${p.side === 'out' ? 'Back at the car' : 'Parked'} at ${esc(placeName(v.pid))} · ${hm(v.s)}${p.side !== 'out' && end ? '–' + end : ''}</small></div></li>`;
+      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="parked"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>${p.side === 'out' ? 'Back at the car' : 'Parked'} at ${esc(placeName(v.pid))} · ${hm(v.s)}${p.side !== 'out' && end ? '–' + end : ''}${(r => r ? ` · paid from ${r.time} · ${esc(mailMoney(r.total))}` : '')(S.mailPark?.get(parkKey(v)))}</small></div></li>`;
     }
     if (e.type === 'visit') {
       const v = e.v;
@@ -2144,6 +2144,7 @@ async function renderDay(date) {
         <div class="strip">${e.list.map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy">`).join('')}</div></div></li>`;
     }
     const it = e.it, K = kind(it.kind);
+    if (it.kind === 'parking' && it.meta?.Start) return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>Parked ${esc(it.meta.Start)} · ${esc(it.meta.Zone || '')} · ${esc(it.meta.Paid || '')}</small></div></li>`;
     if (it.kind === 'parking') return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>${esc(it.title)} · ${hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}${it.meta?.Paid ? ' · ' + esc(it.meta.Paid) : ''} (${esc((it.meta?.From || '').replace('your email · ', ''))})</small></div></li>`;
     const tg = it.kind === 'transaction' ? txGeoHtml(it, rec) : '';
     return `<li class="item${tg.includes('txgeo open') ? ' txopen' : ''}" data-id="${it.id}"><span class="tm">${it.allDay ? '' : hm(it.t)}</span><span class="ic">${K.i}</span><div class="bd"><b>${esc(it.title || it.fname || K.l)}</b>
@@ -3410,12 +3411,21 @@ const pgL = g => (PG[g] || PG.other)[1], pgI = g => (PG[g] || PG.other)[0];
 
 // ---- reading the PDF: the text pieces with their positions
 const CP1252 = {128: '€', 130: '‚', 133: '…', 145: '‘', 146: '’', 147: '“', 148: '”', 150: '–', 151: '—'};
-const pdfStr = s => s.replace(/\\([nrtbf()\\]|[0-7]{1,3})/g, (_, c) => /\d/.test(c) ? String.fromCharCode(parseInt(c, 8)) : ({n: '\n', r: '\r', t: '\t', b: '', f: ''})[c] ?? c)
-  .replace(/[\x80-\x9f]/g, c => CP1252[c.charCodeAt(0)] || '');
+const pdfRaw = s => s.replace(/\\([nrtbf()\\]|[0-7]{1,3})/g, (_, c) => /\d/.test(c) ? String.fromCharCode(parseInt(c, 8)) : ({n: '\n', r: '\r', t: '\t', b: '', f: ''})[c] ?? c);
+const pdfStr = s => pdfRaw(s).replace(/[\x80-\x9f]/g, c => CP1252[c.charCodeAt(0)] || '');
+function pdfCmap(t, map) {   // a font's own table of which glyph is which letter (EasyPark writes glyph numbers, not letters)
+  const hx = h => parseInt(h, 16), uni = h => String.fromCharCode(...h.match(/.{4}/g).map(hx));
+  for (const b of t.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) for (const m of b[1].matchAll(/<([0-9a-f]+)>\s*<([0-9a-f]+)>/gi)) map.set(hx(m[1]), uni(m[2]));
+  for (const b of t.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) for (const m of b[1].matchAll(/<([0-9a-f]+)>\s*<([0-9a-f]+)>\s*(?:<([0-9a-f]+)>|\[([^\]]*)\])/gi)) {
+    const a = hx(m[1]), z = hx(m[2]);
+    if (m[3]) { const u = hx(m[3].slice(-4)), pre = m[3].length > 4 ? uni(m[3].slice(0, -4)) : ''; for (let c = a; c <= z; c++) map.set(c, pre + String.fromCharCode(u + c - a)); }
+    else [...m[4].matchAll(/<([0-9a-f]+)>/gi)].forEach((x, i) => map.set(a + i, uni(x[1])));
+  }
+}
 async function pdfTextItems(buf) {
   const u8 = new Uint8Array(buf); let s = '';
   for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
-  const out = []; let page = 0;
+  const out = [], cmap = new Map(); let page = 0;
   for (const m of s.matchAll(/<<([^>]*?)\/Length (\d+)([^>]*?)>>\s*stream\r?\n/g)) {
     let t = s.substr(m.index + m[0].length, +m[2]);
     if (/FlateDecode/.test(m[1] + m[3])) {   // compressed text (other PDF makers): unpack it
@@ -3423,15 +3433,19 @@ async function pdfTextItems(buf) {
       try { const b = Uint8Array.from(t, c => c.charCodeAt(0)); const r = new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('deflate')));
         const v = new Uint8Array(await r.arrayBuffer()); t = ''; for (let i = 0; i < v.length; i += 8192) t += String.fromCharCode.apply(null, v.subarray(i, i + 8192)); } catch { continue; }
     }
+    if (/begincmap/.test(t)) { pdfCmap(t, cmap); continue; }
     if (!/\)\s*Tj/.test(t)) continue;
     page++;
     const n0 = out.length;
-    for (const x of t.matchAll(/BT\s+(?:\/\S+\s+[\d.]+\s+Tf\s+)?([\d.]+)\s+([\d.]+)\s+Td\s*\(((?:\\.|[^\\)])*)\)\s*Tj/g)) out.push({p: page, x: +x[1], y: +x[2], s: pdfStr(x[3])});
+    for (const x of t.matchAll(/BT\s+(?:\/\S+\s+[\d.]+\s+Tf\s+)?([\d.]+)\s+([\d.]+)\s+Td\s*\(((?:\\.|[^\\)])*)\)\s*Tj/g)) out.push({p: page, x: +x[1], y: +x[2], s: pdfStr(x[3]), raw: pdfRaw(x[3])});
     if (out.length === n0) for (const b of t.matchAll(/(?:^|\s)BT\s([\s\S]*?)\sET(?=\s|$)/g)) {      // ET on its own: “SPETSPAPRIKA” is not the end
-      const at = b[1].match(/1 0 0 1 ([\d.]+) ([\d.]+) Tm/), s = [...b[1].matchAll(/\(((?:\\.|[^\\)])*)\)\s*Tj/g)].map(m => pdfStr(m[1])).join('');
-      if (at && s.trim()) out.push({p: page, x: +at[1], y: +at[2], s});
+      const at = b[1].match(/1 0 0 1 ([\d.]+) ([\d.]+) Tm/), tj = [...b[1].matchAll(/\(((?:\\.|[^\\)])*)\)\s*Tj/g)], s = tj.map(m => pdfStr(m[1])).join('');
+      if (at && s.trim()) out.push({p: page, x: +at[1], y: +at[2], s, raw: tj.map(m => pdfRaw(m[1])).join('')});
     }
   }
+  // two bytes a letter: glyph numbers, read with the fonts' tables
+  if (cmap.size) for (const o of out) if (o.raw.length % 2 === 0 && /\0/.test(o.raw)) { let r = ''; for (let i = 0; i < o.raw.length; i += 2) r += cmap.get(o.raw.charCodeAt(i) * 256 + o.raw.charCodeAt(i + 1)) ?? ''; o.s = r; }
+  for (const o of out) delete o.raw;
   return out;
 }
 const rNum = s => { const n = parseFloat(String(s || '').replace(/\s/g, '').replace(',', '.')); return isFinite(n) ? n : null; };
@@ -3605,7 +3619,7 @@ async function syncGapItems() {
   return want.size;
 }
 // ---- receipts from your email (a Gmail export): food orders, tickets, parking, store receipts
-const MAIL_SRC = {qopla: 'qopla', upngo: "Up 'n go", aimo: 'Aimo Park', ikea: 'IKEA', webhallen: 'Webhallen', tickster: 'Tickster', billetto: 'Billetto', ticketmaster: 'Ticketmaster', filmstaden: 'Filmstaden'};
+const MAIL_SRC = {easypark: 'EasyPark', qopla: 'qopla', upngo: "Up 'n go", aimo: 'Aimo Park', ikea: 'IKEA', webhallen: 'Webhallen', tickster: 'Tickster', billetto: 'Billetto', ticketmaster: 'Ticketmaster', filmstaden: 'Filmstaden'};
 const mailMoney = (n, cur) => n == null ? '' : cur === 'USD' ? '$' + n.toFixed(2) : n.toLocaleString('sv', {maximumFractionDigits: 2}) + ' kr';
 const MAIL_NAME = {ikea: /ikea/i, webhallen: /webhallen/i};
 function mailFind(r, taken) {   // the purchase or concert already in Lifelog this mail is about
@@ -3620,8 +3634,28 @@ function mailFind(r, taken) {   // the purchase or concert already in Lifelog th
 }
 const mailItems = r => (r.items || []).map(([n, q, a]) => `${q > 1 ? q + ' × ' : ''}${n} · ${mailMoney(a, r.cur)}`).join('\n');
 async function applyMail() {
-  S.mailBy = new Map(); const want = new Map(), taken = new Set(); let changed = 0;
+  S.mailBy = new Map(); S.mailPark = new Map(); const want = new Map(), taken = new Set(); let changed = 0;
+  // the spreadsheet's last purchase: parking after it is counted from the receipts (before it, the spreadsheet has EasyPark already)
+  let txEnd = ''; for (const it of S.items.values()) if (it.kind === 'transaction' && it.src === 'transactions' && it.day > txEnd) txEnd = it.day;
+  const CARM = /VEHICLE|TAXI|DRIVING|MOTORCYC/;
   for (const r of Object.values(S.mail || {})) {
+    if (r.src === 'easypark') {
+      const rec = await dbGet('days', r.date), t = r.date + 'T' + r.time, acts = rec?.a || [], vis = rec?.v ? dayVisitsOf(rec) : [];
+      // the car arrived just before you started paying (or, now and then, a few minutes after)
+      const car = acts.filter(a => CARM.test(effMode(a)) && minsBetween(a.e, t) >= -10 && minsBetween(a.e, t) <= 25).sort((x, y) => Math.abs(minsBetween(x.e, t)) - Math.abs(minsBetween(y.e, t)))[0];
+      const v = car && (vis.find(v => minsBetween(v.s, t) >= -10 && minsBetween(v.s, t) <= 25 && minsBetween(t, v.e) > 0) || vis.find(v => v.s <= t && t <= v.e));
+      const home = v && placeCat(S.places.get(v.pid)) === 'home';
+      if (v && !home && !isWorkPlace(S.places.get(v.pid)) && (v.d ?? minsBetween(v.s, v.e)) <= 20) S.mailPark.set(parkKey(v), r);   // a short stop: that was the parking
+      else {
+        const id = 'mail-' + r.ref, ft = v && v.s.slice(0, 16) <= t ? isoMinus(v.s, 1) : t;   // just before the visit it belongs to
+        want.set(id, {ll: null, llSrc: null, tags: [], url: '', created: 0, text: '', kind: 'parking', title: 'Parked', id, src: 'mail', mail: r.ref, day: r.date, t: ft, allDay: false,
+          meta: {Start: r.time, 'Paid until': r.end.slice(0, 10) === r.date ? r.end.slice(11) : r.end.replace('T', ' '), Zone: epZone(r), Paid: mailMoney(r.total), Car: r.car, From: 'your email · EasyPark'}});
+      }
+      if (txEnd && r.date > txEnd) { const id = 'mail-tx-' + r.ref, a = r.total.toFixed(2) + ' SEK';
+        want.set(id, {ll: null, llSrc: null, tags: [], url: '', created: 0, kind: 'transaction', title: 'EasyPark', text: a, id, src: 'mail', mail: r.ref, day: r.date, t, allDay: false,
+          meta: {Amount: a, Category: 'Bil / Parkering', From: 'your EasyPark receipt'}}); }
+      continue;
+    }
     const it = mailFind(r, taken);
     if (it) {
       taken.add(it.id); S.mailBy.set(it.id, r);
@@ -3662,6 +3696,7 @@ async function importMailReceipts(d) {
   for (const r of recs) old[r.ref] = r;
   await dbPut('meta', old, 'mail'); await loadState();
   const n = Object.keys(old).length - n0, refs = new Set([...S.mailBy.values()].map(r => r.ref)), hit = recs.filter(r => refs.has(r.ref)).length, made = recs.filter(r => S.items.has('mail-' + r.ref)).length;
+  if (recs.every(r => r.src === 'easypark')) return `${recs.length} parking${recs.length === 1 ? '' : 's'}${n < recs.length ? ` (${n} new)` : ''}: ${(sp => recs.filter(r => sp.has(r.ref)).length)(new Set([...S.mailPark.values()].map(x => x.ref)))} short stops now marked as parking, the rest on their day`;
   return `${recs.length} receipts from your email${n < recs.length ? ` (${n} new)` : ''}: ${hit} add detail to purchases or concerts you had, ${made} are new on their day`;
 }
 function txReset(it) {   // a purchase without a visit: back to its receipt's time, or to the whole day
@@ -3739,10 +3774,29 @@ async function dropReceiptVisits() {
   for (const d of await dbKeys('days')) { const rec = await dbGet('days', d); if (rec?.v?.some(v => v.gps?.rcpt)) { rec.v = rec.v.filter(v => !v.gps?.rcpt); await dbPut('days', rec); S.summary[d] = summarizeDay(rec); } }
 }
 // reading one receipt PDF: the receipt, or null when it isn't one
+// EasyPark's receipts: one or more parkings, each with its start (reliable), paid-until (often too long), zone and fee
+function parseEasyPark(items) {
+  const t = items.map(i => i.s).join(' ¦ '); if (!/EasyPark \| Kvitto/.test(t)) return null;
+  const out = [];
+  for (const m of t.matchAll(/Starttid: (\d\d)\.(\d\d)\.(\d{4}) (\d\d:\d\d) ¦ (.*?) ¦ ([\d ,]+) SEK ¦ [\d,]+ % ¦ [\d,]+ SEK ¦ ([\d ,]+) ¦ Sluttid: (\d\d)\.(\d\d)\.(\d{4}) (\d\d:\d\d) ¦ Regnr\.: (\w+) ¦ Transaktions ID: (\S+)/g)) {
+    const op = m[5].split(/\*|Organisationsnummer/)[0].trim(), area = ((m[5].match(/Områdesnamn: (.*)/) || [])[1] || '').trim();
+    out.push({kind: 'parking', src: 'easypark', ref: 'ep-' + m[13], date: `${m[3]}-${m[2]}-${m[1]}`, time: m[4], end: `${m[10]}-${m[9]}-${m[8]}T${m[11]}`, op, zone: area, total: rNum(m[7]), car: m[12]});
+  }
+  return out.length ? out : null;
+}
+async function readEasyPark(f) { try { return parseEasyPark(await pdfTextItems(await f.arrayBuffer())); } catch (e) { console.warn(e); return null; } }
+const epZone = r => { const z = (r.zone || '').replace(/(\d)(?=[A-ZÅÄÖ])/g, '$1 ').replace(/([a-zåäö])([A-ZÅÄÖ])/g, '$1 $2'), m = z.match(/^Taxa (\w+) Gatuparkering$/i);
+  const city = {'TK Stockholm': '', 'Solna Stad': 'Solna'}[r.op] ?? r.op.replace(/ (AB|kommun|Stad)$/i, '');
+  return (m ? 'street parking, rate ' + m[1] : z) + (city ? ' · ' + city : ''); };
+const isoMinus = (iso, min) => new Date(new Date(iso.slice(0, 16) + ':00Z') - min * 6e4).toISOString().slice(0, 16);
 async function readReceipt(f) { try { return parseReceipt(await pdfTextItems(await f.arrayBuffer())); } catch (e) { console.warn(e); return null; } }
 // a picked set of files that are all receipts goes here instead of becoming documents
 async function receiptFileDialog(files) {
   if (!files.length || !files.every(f => /\.pdf$/i.test(f.name))) return false;
+  if (await readEasyPark(files[0])) {
+    const recs = []; for (const f of files) recs.push(...((await readEasyPark(f)) || []));
+    toast(await importMailReceipts({recs}), 9000); route(); return true;
+  }
   try { if (!parseReceipt(await pdfTextItems(await files[0].arrayBuffer()))) return false; } catch { return false; }
   await runReceiptImport(files, m => toast(m, 0));
   return true;

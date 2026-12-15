@@ -461,7 +461,7 @@ async function syncInbox() {
     }
     syncHud(rcpts.length ? `Reading receipts ${rcpts.length + 1}…` : 'Importing ' + f.name + '…');
     const file = new File([await dbxDown(path)], f.name);
-    if (/\.pdf$/i.test(f.name)) { const r = await readReceipt(file); if (r) { rcpts.push({r, path, file}); continue; } }
+    if (/\.pdf$/i.test(f.name) && !(await readEasyPark(file))) { const r = await readReceipt(file); if (r) { rcpts.push({r, path, file}); continue; } }
     let msg = null, err = '';
     try { msg = await importInboxFile(file); } catch (e) { err = e.message; console.warn('inbox', f.name, e); }
     if (msg) {
@@ -492,6 +492,7 @@ async function syncInbox() {
 }
 async function importInboxFile(file) {
   const n = file.name.toLowerCase(), head = await file.slice(0, 400).text();
+  if (n.endsWith('.pdf')) { const ps = await readEasyPark(file); if (ps) return importMailReceipts({recs: ps}); }
   if (n.endsWith('.json')) {
     if (/"format":\s*"lifelog-photopoints"/.test(head)) return importPhotoPoints(JSON.parse(await file.text()), () => {});
     if (/"format":\s*"lifelog-mailreceipts"/.test(head)) return importMailReceipts(JSON.parse(await file.text()));
