@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 85, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 86, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -2104,7 +2104,7 @@ async function renderDay(date) {
   else feed.innerHTML = grouped.map((e, idx) => {
     if (e.type === 'visit' && e.v.park) {
       const v = e.v, p = v.park, end = p.until && dayOf(p.until) === date ? hm(p.until) : p.until ? '→' : null;
-      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="parked"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>${p.side === 'out' ? 'Back at the car' : 'Parked'} at ${esc(placeName(v.pid))} · ${hm(v.s)}${p.side !== 'out' && end ? '–' + end : ''}${(r => r ? ` · paid from ${r.time} · ${esc(mailMoney(r.total))}` : '')(S.mailPark?.get(parkKey(v)))}</small></div></li>`;
+      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="parked"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>${p.side === 'out' ? 'Back at the car' : 'Parked'} at ${esc(placeName(v.pid))} · ${hm(v.s)}${p.side !== 'out' && end ? '–' + end : ''}${(r => r ? ` · paid from ${r.time} · ${r.total ? esc(mailMoney(r.total)) : 'free'}` : '')(S.mailPark?.get(parkKey(v)))}</small></div></li>`;
     }
     if (e.type === 'visit') {
       const v = e.v;
@@ -3434,17 +3434,20 @@ async function pdfTextItems(buf) {
         const v = new Uint8Array(await r.arrayBuffer()); t = ''; for (let i = 0; i < v.length; i += 8192) t += String.fromCharCode.apply(null, v.subarray(i, i + 8192)); } catch { continue; }
     }
     if (/begincmap/.test(t)) { pdfCmap(t, cmap); continue; }
-    if (!/\)\s*Tj/.test(t)) continue;
+    if (!/\)\s*Tj|\]\s*TJ/.test(t)) continue;
     page++;
     const n0 = out.length;
     for (const x of t.matchAll(/BT\s+(?:\/\S+\s+[\d.]+\s+Tf\s+)?([\d.]+)\s+([\d.]+)\s+Td\s*\(((?:\\.|[^\\)])*)\)\s*Tj/g)) out.push({p: page, x: +x[1], y: +x[2], s: pdfStr(x[3]), raw: pdfRaw(x[3])});
     if (out.length === n0) for (const b of t.matchAll(/(?:^|\s)BT\s([\s\S]*?)\sET(?=\s|$)/g)) {      // ET on its own: “SPETSPAPRIKA” is not the end
-      const at = b[1].match(/1 0 0 1 ([\d.]+) ([\d.]+) Tm/), tj = [...b[1].matchAll(/\(((?:\\.|[^\\)])*)\)\s*Tj/g)], s = tj.map(m => pdfStr(m[1])).join('');
-      if (at && s.trim()) out.push({p: page, x: +at[1], y: +at[2], s, raw: tj.map(m => pdfRaw(m[1])).join('')});
+      // where: a text matrix or a move (ePark); what: (…) Tj, or [(…) -20 (…)] TJ
+      const at = b[1].match(/1 0 0 1 ([\d.]+) ([\d.]+) Tm/) || b[1].match(/([\d.]+)\s+([\d.]+)\s+Td/);
+      const tj = [...b[1].matchAll(/\(((?:\\.|[^\\)])*)\)\s*Tj|\[((?:\\.|\((?:\\.|[^\\)])*\)|[^\]])*)\]\s*TJ/g)].flatMap(m => m[2] != null ? [...m[2].matchAll(/\(((?:\\.|[^\\)])*)\)/g)].map(x => x[1]) : [m[1]]);
+      const s = tj.map(pdfStr).join('');
+      if (at && s.trim()) out.push({p: page, x: +at[1], y: +at[2], s, raw: tj.map(pdfRaw).join('')});
     }
   }
   // two bytes a letter: glyph numbers, read with the fonts' tables
-  if (cmap.size) for (const o of out) if (o.raw.length % 2 === 0 && /\0/.test(o.raw)) { let r = ''; for (let i = 0; i < o.raw.length; i += 2) r += cmap.get(o.raw.charCodeAt(i) * 256 + o.raw.charCodeAt(i + 1)) ?? ''; o.s = r; }
+  for (const o of out) if (o.raw.length % 2 === 0 && /\0/.test(o.raw)) { let r = ''; for (let i = 0; i < o.raw.length; i += 2) { const c = o.raw.charCodeAt(i) * 256 + o.raw.charCodeAt(i + 1); r += cmap.size ? cmap.get(c) ?? '' : String.fromCharCode(c); } o.s = r; }
   for (const o of out) delete o.raw;
   return out;
 }
@@ -3619,7 +3622,7 @@ async function syncGapItems() {
   return want.size;
 }
 // ---- receipts from your email (a Gmail export): food orders, tickets, parking, store receipts
-const MAIL_SRC = {easypark: 'EasyPark', qopla: 'qopla', upngo: "Up 'n go", aimo: 'Aimo Park', ikea: 'IKEA', webhallen: 'Webhallen', tickster: 'Tickster', billetto: 'Billetto', ticketmaster: 'Ticketmaster', filmstaden: 'Filmstaden'};
+const MAIL_SRC = {easypark: 'EasyPark', epark: 'ePark', qopla: 'qopla', upngo: "Up 'n go", aimo: 'Aimo Park', ikea: 'IKEA', webhallen: 'Webhallen', tickster: 'Tickster', billetto: 'Billetto', ticketmaster: 'Ticketmaster', filmstaden: 'Filmstaden'};
 const mailMoney = (n, cur) => n == null ? '' : cur === 'USD' ? '$' + n.toFixed(2) : n.toLocaleString('sv', {maximumFractionDigits: 2}) + ' kr';
 const MAIL_NAME = {ikea: /ikea/i, webhallen: /webhallen/i};
 function mailFind(r, taken) {   // the purchase or concert already in Lifelog this mail is about
@@ -3639,7 +3642,7 @@ async function applyMail() {
   let txEnd = ''; for (const it of S.items.values()) if (it.kind === 'transaction' && it.src === 'transactions' && it.day > txEnd) txEnd = it.day;
   const CARM = /VEHICLE|TAXI|DRIVING|MOTORCYC/;
   for (const r of Object.values(S.mail || {})) {
-    if (r.src === 'easypark') {
+    if (r.kind === 'parking' && PARK_SRC.has(r.src)) {
       const rec = await dbGet('days', r.date), t = r.date + 'T' + r.time, acts = rec?.a || [], vis = rec?.v ? dayVisitsOf(rec) : [];
       // the car arrived just before you started paying (or, now and then, a few minutes after)
       const car = acts.filter(a => CARM.test(effMode(a)) && minsBetween(a.e, t) >= -10 && minsBetween(a.e, t) <= 25).sort((x, y) => Math.abs(minsBetween(x.e, t)) - Math.abs(minsBetween(y.e, t)))[0];
@@ -3649,11 +3652,11 @@ async function applyMail() {
       else {
         const id = 'mail-' + r.ref, ft = v && v.s.slice(0, 16) <= t ? isoMinus(v.s, 1) : t;   // just before the visit it belongs to
         want.set(id, {ll: null, llSrc: null, tags: [], url: '', created: 0, text: '', kind: 'parking', title: 'Parked', id, src: 'mail', mail: r.ref, day: r.date, t: ft, allDay: false,
-          meta: {Start: r.time, 'Paid until': r.end.slice(0, 10) === r.date ? r.end.slice(11) : r.end.replace('T', ' '), Zone: epZone(r), Paid: mailMoney(r.total), Car: r.car, From: 'your email · EasyPark'}});
+          meta: {Start: r.time, 'Paid until': r.end.slice(0, 10) === r.date ? r.end.slice(11) : r.end.replace('T', ' '), Zone: epZone(r), Paid: r.total ? mailMoney(r.total) : 'free', Car: r.car, From: 'your email · ' + MAIL_SRC[r.src]}});
       }
-      if (txEnd && r.date > txEnd) { const id = 'mail-tx-' + r.ref, a = r.total.toFixed(2) + ' SEK';
-        want.set(id, {ll: null, llSrc: null, tags: [], url: '', created: 0, kind: 'transaction', title: 'EasyPark', text: a, id, src: 'mail', mail: r.ref, day: r.date, t, allDay: false,
-          meta: {Amount: a, Category: 'Bil / Parkering', From: 'your EasyPark receipt'}}); }
+      if (txEnd && r.date > txEnd && r.total) { const id = 'mail-tx-' + r.ref, a = r.total.toFixed(2) + ' SEK';
+        want.set(id, {ll: null, llSrc: null, tags: [], url: '', created: 0, kind: 'transaction', title: MAIL_SRC[r.src], text: a, id, src: 'mail', mail: r.ref, day: r.date, t, allDay: false,
+          meta: {Amount: a, Category: 'Bil / Parkering', From: `your ${MAIL_SRC[r.src]} receipt`}}); }
       continue;
     }
     const it = mailFind(r, taken);
@@ -3696,7 +3699,7 @@ async function importMailReceipts(d) {
   for (const r of recs) old[r.ref] = r;
   await dbPut('meta', old, 'mail'); await loadState();
   const n = Object.keys(old).length - n0, refs = new Set([...S.mailBy.values()].map(r => r.ref)), hit = recs.filter(r => refs.has(r.ref)).length, made = recs.filter(r => S.items.has('mail-' + r.ref)).length;
-  if (recs.every(r => r.src === 'easypark')) return `${recs.length} parking${recs.length === 1 ? '' : 's'}${n < recs.length ? ` (${n} new)` : ''}: ${(sp => recs.filter(r => sp.has(r.ref)).length)(new Set([...S.mailPark.values()].map(x => x.ref)))} short stops now marked as parking, the rest on their day`;
+  if (recs.every(r => PARK_SRC.has(r.src))) return `${recs.length} parking${recs.length === 1 ? '' : 's'}${n < recs.length ? ` (${n} new)` : ''}: ${(n => n === 1 ? 'one short stop' : n + ' short stops')((sp => recs.filter(r => sp.has(r.ref)).length)(new Set([...S.mailPark.values()].map(x => x.ref))))} now marked as parking, the rest on their day`;
   return `${recs.length} receipts from your email${n < recs.length ? ` (${n} new)` : ''}: ${hit} add detail to purchases or concerts you had, ${made} are new on their day`;
 }
 function txReset(it) {   // a purchase without a visit: back to its receipt's time, or to the whole day
@@ -3784,9 +3787,17 @@ function parseEasyPark(items) {
   }
   return out.length ? out : null;
 }
-async function readEasyPark(f) { try { return parseEasyPark(await pdfTextItems(await f.arrayBuffer())); } catch (e) { console.warn(e); return null; } }
-const epZone = r => { const z = (r.zone || '').replace(/(\d)(?=[A-ZÅÄÖ])/g, '$1 ').replace(/([a-zåäö])([A-ZÅÄÖ])/g, '$1 $2'), m = z.match(/^Taxa (\w+) Gatuparkering$/i);
-  const city = {'TK Stockholm': '', 'Solna Stad': 'Solna'}[r.op] ?? r.op.replace(/ (AB|kommun|Stad)$/i, '');
+// ePark (Electronic Parking AB): one parking a receipt, from–to, zone and the city or owner that runs it
+function parseEPark(items) {
+  const t = items.map(i => i.s).join(' ¦ '); if (!/Electronic Parking AB/.test(t)) return null;
+  const g = re => (t.match(re) || [])[1], id = g(/Kvitto ¦ #(\d+)/), from = g(/Från ¦ (\d{4}-\d\d-\d\d \d\d:\d\d)/), to = g(/Till ¦ (\d{4}-\d\d-\d\d \d\d:\d\d)/);
+  if (!id || !from) return null;
+  return [{kind: 'parking', src: 'epark', ref: 'epark-' + id, date: from.slice(0, 10), time: from.slice(11), end: (to || from).replace(' ', 'T'), op: g(/Förvaltare ¦ (.*?) ¦/) || '', zone: g(/Zon ¦ (.*?) ¦/) || '', total: rNum((g(/Totalt ¦ ([\d\s,.]+?)\s*kr/) || '').replace(/\s/g, '')), car: g(/Registreringsnummer ¦ (\w+)/)}];
+}
+const PARK_SRC = new Set(['easypark', 'epark']);
+async function readEasyPark(f) { try { const it = await pdfTextItems(await f.arrayBuffer()); return parseEasyPark(it) || parseEPark(it); } catch (e) { console.warn(e); return null; } }
+const epZone = r => { const z = (r.zone || '').replace(/\s*\(\d+\)$/, '').replace(/(\d)(?=[A-ZÅÄÖ])/g, '$1 ').replace(/([a-zåäö])([A-ZÅÄÖ])/g, '$1 $2'), m = z.match(/^Taxa (\w+) Gatuparkering$/i);
+  const city = /\(SFV\)/.test(r.op) ? '' : {'TK Stockholm': '', 'Solna Stad': 'Solna'}[r.op] ?? r.op.replace(/ (AB|kommun|Stad)$/i, '');
   return (m ? 'street parking, rate ' + m[1] : z) + (city ? ' · ' + city : ''); };
 const isoMinus = (iso, min) => new Date(new Date(iso.slice(0, 16) + ':00Z') - min * 6e4).toISOString().slice(0, 16);
 async function readReceipt(f) { try { return parseReceipt(await pdfTextItems(await f.arrayBuffer())); } catch (e) { console.warn(e); return null; } }
