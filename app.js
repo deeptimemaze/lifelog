@@ -19,7 +19,7 @@ const KINDS = {
   note:{i:'📝',l:'Note'}, photo:{i:'📷',l:'Photo'}, video:{i:'🎬',l:'Video'},
   receipt:{i:'🧾',l:'Receipt'}, ticket:{i:'🎫',l:'Ticket'}, email:{i:'✉️',l:'Email'},
   event:{i:'📅',l:'Event'}, document:{i:'📄',l:'Document'}, link:{i:'🔗',l:'Link'},
-  data:{i:'◆',l:'Data'}, diary:{i:'📔',l:'Diary'}, transaction:{i:'💳',l:'Transaction'}, concert:{i:'🎤',l:'Concert'},
+  data:{i:'◆',l:'Data'}, parking:{i:'🅿️',l:'Parking'}, diary:{i:'📔',l:'Diary'}, transaction:{i:'💳',l:'Transaction'}, concert:{i:'🎤',l:'Concert'},
 };
 const kind = k => KINDS[k] || {i:'◆', l:k||'Item'};
 const PTYPE = {HOME:'Home',INFERRED_HOME:'Home',WORK:'Work',INFERRED_WORK:'Work',
@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 83, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 84, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -167,6 +167,7 @@ const S = {
   shopFix: {},          // normalised shop name -> pid  (purchases from this shop belong to visits there)
   billFix: {},          // normalised payee -> true (always a bill) | false (never a bill); single purchases: it.bill
   shopGeo: {},          // shop name -> {ll, name}: where you placed it on the map (all purchases with that name)
+  mail: {},             // ref -> a receipt read from your email (Gmail export)
   parkFix: {},          // 'v:'+visitKey -> 1 parked here | 0 not parking; 'p:'+pid -> 1 every car stop here is parking
 };
 // Items can belong to a visit: it.pid = place, it.link = 'manual' | 'rule' | 'script' | 'none' (unlinked by you)
@@ -2120,7 +2121,7 @@ async function renderDay(date) {
       return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.drive ? '🚦' : v.gps && v.shop ? (CATS[shopCatOf(v)]?.i || '💳') : v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) && !(v.shop && !v.shopAt) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
         ${v.items?.some(i => AUTO_ATTACH.has(i.kind)) ? `<div class="strip">${v.items.filter(i => AUTO_ATTACH.has(i.kind)).map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy" title="${hm(i.t)}">`).join('')}</div>` : ''}
-        ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}${S.rcptByTx.has(it.id) ? ` <small class="mute">🧾 ${hm(it.t)} · ${rcptBrief(S.rcptByTx.get(it.id))}</small>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
+        ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}${S.mailBy?.has(it.id) ? `<small class="mute">${mailNote(it)}</small>` : ''}${S.rcptByTx.has(it.id) ? ` <small class="mute">🧾 ${hm(it.t)} · ${rcptBrief(S.rcptByTx.get(it.id))}</small>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
     }
     if (e.type === 'act') {
       const a = e.a, M = mode(effMode(a)), iss = checkAct(a), fixed = S.modeFix[actKey(a)];
@@ -2143,9 +2144,10 @@ async function renderDay(date) {
         <div class="strip">${e.list.map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy">`).join('')}</div></div></li>`;
     }
     const it = e.it, K = kind(it.kind);
+    if (it.kind === 'parking') return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>${esc(it.title)} · ${hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}${it.meta?.Paid ? ' · ' + esc(it.meta.Paid) : ''} (${esc((it.meta?.From || '').replace('your email · ', ''))})</small></div></li>`;
     const tg = it.kind === 'transaction' ? txGeoHtml(it, rec) : '';
     return `<li class="item${tg.includes('txgeo open') ? ' txopen' : ''}" data-id="${it.id}"><span class="tm">${it.allDay ? '' : hm(it.t)}</span><span class="ic">${K.i}</span><div class="bd"><b>${esc(it.title || it.fname || K.l)}</b>
-      <div class="sub">${esc(K.l)}${S.rcptByTx.has(it.id) ? ' · 🧾 ' + rcptBrief(S.rcptByTx.get(it.id)) : ''}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
+      <div class="sub">${esc(K.l)}${S.rcptByTx.has(it.id) ? ' · 🧾 ' + rcptBrief(S.rcptByTx.get(it.id)) : ''}${mailNote(it)}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
       ${it.text ? `<p>${esc(it.text.length > 280 ? it.text.slice(0, 280) + '…' : it.text)}</p>` : ''}${tg}</div></li>`;
   }).join('');
   // paid without a place: one line, opened on a click
@@ -2433,6 +2435,10 @@ async function openItem(id) {
     ${view ? `<img class="big" src="${view}" alt="">` : ''}
     <div class="mute"><small>${K.i} ${esc(K.l)} · ${fmtDay(it.day)} ${it.allDay ? '' : hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}</small></div>
     <h2>${esc(it.title || it.fname || K.l)}</h2>
+    ${(() => { const r = S.mailBy?.get(it.id); if (!r) return '';
+      const head = r.kind === 'event' ? `🎫 <b>${esc(r.title || '')}</b> <span class="mute"><small>· ${r.place ? esc(r.place) + ' · ' : ''}${r.time ? 'starts ' + r.time + ' · ' : ''}${r.total ? 'ticket ' + mailMoney(r.total, r.cur) + ' · ' : ''}${MAIL_SRC[r.src]}</small></span>`
+        : `✉️ <b>${esc(r.place && r.kind !== 'pickup' ? r.place : MAIL_SRC[r.src])}</b> <span class="mute"><small>· ${r.kind === 'food' ? `ordered ${r.time}${r.pickup ? ', ready ' + r.pickup : ''}` : r.kind === 'pickup' ? `ordered ${r.date}${r.place ? ', picked up at ' + esc(r.place) : ''}` : 'receipt ' + (r.time || '')}${r.total ? ' · ' + mailMoney(r.total, r.cur) : ''} · from your email (${MAIL_SRC[r.src]})${r.place && r.kind === 'food' && shopKey(r.place) !== shopKey(it.title) ? ` · “${esc(it.title)}” in your spreadsheet` : ''}</small></span>`;
+      return `<div class="linkbox">${head}${r.items?.length ? `<p style="white-space:pre-wrap;margin:.4em 0 0"><small>${esc(mailItems(r))}</small></p>` : ''}</div>`; })()}
     ${it.url ? `<p><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a></p>` : ''}
     ${it.text ? (it.kind === 'email' ? `<pre class="mail">${esc(it.text)}</pre>` : `<p style="white-space:pre-wrap">${esc(it.text)}</p>`) : ''}
     ${it.kind === 'transaction' ? (() => { const r = txCat(it), g = r.src === 'none' && suggestTag(it), who = forWho(it), et = r.cat === 'eating' ? eatType(it) : null;
@@ -3598,6 +3604,66 @@ async function syncGapItems() {
   }
   return want.size;
 }
+// ---- receipts from your email (a Gmail export): food orders, tickets, parking, store receipts
+const MAIL_SRC = {qopla: 'qopla', upngo: "Up 'n go", aimo: 'Aimo Park', ikea: 'IKEA', webhallen: 'Webhallen', tickster: 'Tickster', billetto: 'Billetto', ticketmaster: 'Ticketmaster', filmstaden: 'Filmstaden'};
+const mailMoney = (n, cur) => n == null ? '' : cur === 'USD' ? '$' + n.toFixed(2) : n.toLocaleString('sv', {maximumFractionDigits: 2}) + ' kr';
+const MAIL_NAME = {ikea: /ikea/i, webhallen: /webhallen/i};
+function mailFind(r, taken) {   // the purchase or concert already in Lifelog this mail is about
+  const on = d => (S.byDay.get(d) || []).filter(i => !taken.has(i.id) && !(i.src === 'mail'));
+  if (r.kind === 'event') return r.film ? null : on(r.date).find(i => i.kind === 'concert') || null;
+  if (r.kind === 'parking' || (r.cur && r.cur !== 'SEK')) return null;
+  for (const d of r.kind === 'pickup' ? [0, 1, 2, 3, 4, 5, 6, 7].map(n => addDays(r.date, n)) : [r.date]) {
+    const it = on(d).find(i => i.kind === 'transaction' && (r.total ? Math.abs(amountOf(i) - r.total) < 1.5 : MAIL_NAME[r.src]?.test(i.title || '')));
+    if (it) return it;
+  }
+  return null;
+}
+const mailItems = r => (r.items || []).map(([n, q, a]) => `${q > 1 ? q + ' × ' : ''}${n} · ${mailMoney(a, r.cur)}`).join('\n');
+async function applyMail() {
+  S.mailBy = new Map(); const want = new Map(), taken = new Set(); let changed = 0;
+  for (const r of Object.values(S.mail || {})) {
+    const it = mailFind(r, taken);
+    if (it) {
+      taken.add(it.id); S.mailBy.set(it.id, r);
+      // a purchase from your spreadsheet without a time gets the time from the mail: when you picked up the food or paid in the store
+      const tm = r.pickup || r.time;
+      if (it.kind === 'transaction' && tm && r.kind !== 'pickup' && it.mailT !== r.ref && (it.allDay || it.t.slice(11, 16) === '00:00') && it.day === r.date) {
+        it.mailT = r.ref; it.rt = r.date + 'T' + tm; it.t = it.rt; it.allDay = false; await dbPut('items', it); changed++;
+      }
+      continue;
+    }
+    if (r.kind === 'pickup' || (r.kind === 'store' && !r.total) || !r.date) continue;
+    const id = 'mail-' + r.ref, from = 'your email · ' + (MAIL_SRC[r.src] || r.src), t = r.date + 'T' + (r.kind === 'food' ? r.pickup || r.time : r.time || '00:00');
+    const x = r.kind === 'parking' ? {kind: 'parking', title: 'Parked at ' + r.place, t2: r.end, meta: {Paid: mailMoney(r.total, r.cur), From: from}}
+      : r.kind === 'event' ? {kind: 'ticket', title: r.title, meta: {[r.film ? 'Cinema' : 'Venue']: r.place || '', ...(r.total ? {Paid: mailMoney(r.total, r.cur)} : {}), From: from}}
+      : {kind: 'receipt', title: r.place || MAIL_SRC[r.src], text: mailItems(r), meta: {Paid: mailMoney(r.total, r.cur), ...(r.tip ? {Tip: mailMoney(r.tip, r.cur)} : {}), ...(r.addr ? {Address: r.addr} : {}), From: from}};
+    want.set(id, {ll: null, llSrc: null, tags: [], url: '', created: 0, text: '', ...x, id, src: 'mail', mail: r.ref, day: r.date, t, allDay: !r.time});
+    if (x.kind === 'receipt' && !S.items.get(id)?.link) {   // eaten where Google saw you: part of that visit
+      const rec = await dbGet('days', r.date), w = shopKey(r.place || '').slice(0, 8);
+      const v = rec?.v && w.length >= 6 && dayVisitsOf(rec).find(v => minsBetween(v.s, t) >= -15 && minsBetween(t, v.e) >= -15 && shopKey(placeName(v.pid)).includes(w));
+      if (v) Object.assign(want.get(id), {pid: v.pid, link: 'auto', linkWhy: 'the same place and time as the receipt in your email'});
+    }
+  }
+  for (const it of [...S.items.values()]) if (it.src === 'mail' && !want.has(it.id)) { await dbDel('items', it.id); S.items.delete(it.id); changed++; }
+  for (const [id, it] of want) { const old = S.items.get(id), nu = old?.link ? {...old, ...it, pid: old.pid, link: old.link, linkWhy: old.linkWhy} : {...old, ...it};
+    if (JSON.stringify(nu) !== JSON.stringify(old)) { await dbPut('items', nu); S.items.set(id, nu); changed++; } }
+  return changed;
+}
+function mailNote(it) {   // the line under a purchase or concert that a mail tells more about
+  const r = S.mailBy?.get(it.id); if (!r) return '';
+  if (r.kind === 'event') return ` · 🎫 ticket${r.total ? ' ' + mailMoney(r.total, r.cur) : ''} · ${MAIL_SRC[r.src]}${r.time ? ' · starts ' + r.time : ''}`;
+  if (r.kind === 'food') return ` · ✉️ ${r.place && shopKey(r.place) !== shopKey(it.title) ? esc(r.place) + ' · ' : ''}ordered ${r.time}${r.pickup ? ' · ready ' + r.pickup : ''}`;
+  if (r.kind === 'pickup') return ` · ✉️ picked up${r.place ? ' at ' + esc(r.place.split(',')[0]) : ''}`;
+  return ` · ✉️ receipt ${r.time || ''}`;
+}
+async function importMailReceipts(d) {
+  const recs = (d.recs || []).filter(r => r.ref && r.date); if (!recs.length) throw new Error('no receipts in this file');
+  const old = (await dbGet('meta', 'mail')) || {}, n0 = Object.keys(old).length;
+  for (const r of recs) old[r.ref] = r;
+  await dbPut('meta', old, 'mail'); await loadState();
+  const n = Object.keys(old).length - n0, refs = new Set([...S.mailBy.values()].map(r => r.ref)), hit = recs.filter(r => refs.has(r.ref)).length, made = recs.filter(r => S.items.has('mail-' + r.ref)).length;
+  return `${recs.length} receipts from your email${n < recs.length ? ` (${n} new)` : ''}: ${hit} add detail to purchases or concerts you had, ${made} are new on their day`;
+}
 function txReset(it) {   // a purchase without a visit: back to its receipt's time, or to the whole day
   if (it.rt) { it.t = it.rt; it.allDay = false; } else { it.t = it.day + 'T00:00'; it.allDay = true; }
 }
@@ -4690,7 +4756,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   const parts = [`{"format":"lifelog-backup","v":${BACKUP_V},"app":${APP_V},"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
   const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
-  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
   if (opt.pp && Object.keys(S.pp || {}).length) parts.push(`,"photoPts":${JSON.stringify(S.pp)}`);
   if (opt.wx && Object.keys(S.wxDays || {}).length) {
     onProg('Packing weather…');
@@ -4723,6 +4789,7 @@ async function importBackup(file, onProg) {
   onProg('Reading backup…');
   const d = JSON.parse(await file.text());
   if (d.format === 'lifelog-photopoints') return importPhotoPoints(d, onProg);
+  if (d.format === 'lifelog-mailreceipts') return importMailReceipts(d);
   if (d.format !== 'lifelog-backup') throw new Error('Not a Lifelog backup file');
   if ((d.v || 1) > BACKUP_V || (d.app || 0) > APP_V) throw new Error(`this backup was made by a newer version of Lifelog${d.app ? ' (v' + d.app + ')' : ''} than this one (v${APP_V}). Reload Lifelog to update it (on a phone: close the app fully and open it again), then restore again, so nothing in the backup is skipped`);
   if (d.days) { onProg('Restoring timeline…'); await dbClear('days'); await dbClear('trips'); await dbPutMany('days', d.days); await dbPutMany('trips', d.trips || []); await dbPut('meta', d.summary || {}, 'summary'); if (d.timelineInfo) await dbPut('meta', d.timelineInfo, 'timelineInfo'); }
@@ -4751,6 +4818,7 @@ async function importBackup(file, onProg) {
   if (d.visitFix) await dbPut('meta', {...S.visitFix, ...d.visitFix}, 'visitFix');
   if (d.noLunch) await dbPut('meta', {...S.noLunch, ...d.noLunch}, 'noLunch');
   if (d.parkFix) await dbPut('meta', {...S.parkFix, ...d.parkFix}, 'parkFix');
+  if (d.mail) await dbPut('meta', {...S.mail, ...d.mail}, 'mail');
   if (rcptList(d.receipts).length) { const m = new Map(rcptList(await dbGet('meta', 'receipts')).map(r => [r.id, r])); for (const r of rcptList(d.receipts)) m.set(r.id, r); await dbPut('meta', Object.fromEntries(m), 'receipts'); }
   if (d.prodGroup) await dbPut('meta', {...((await dbGet('meta', 'prodGroup')) || {}), ...d.prodGroup}, 'prodGroup');
   if (d.photoPts) { onProg('Restoring photo locations…'); await dbPut('meta', {...(S.pp || {}), ...d.photoPts}, 'photoPts'); }
@@ -4784,6 +4852,7 @@ async function loadState() {
   S.pp = (await dbGet('meta', 'photoPts')) || {}; computePpSum();
   S.noLunch = (await dbGet('meta', 'noLunch')) || {};
   S.parkFix = (await dbGet('meta', 'parkFix')) || {};
+  S.mail = (await dbGet('meta', 'mail')) || {};
   S.billFix = (await dbGet('meta', 'billFix')) || {};
   S.shopGeo = (await dbGet('meta', 'shopGeo')) || {}; geoKeyCache.clear();
   { const d = await dbGet('meta', 'receipts'); S.rcpt = new Map(rcptList(d).map(r => [r.id, r])); if (Array.isArray(d)) await saveReceipts(); }
@@ -4791,6 +4860,7 @@ async function loadState() {
   S.prodGroup = (await dbGet('meta', 'prodGroup')) || {}; pgCache.clear();
   computeEff();
   indexItems();
+  if (await applyMail()) indexItems();
 }
 async function boot() {
   await openDB();
@@ -4826,6 +4896,9 @@ async function boot() {
     const files = [...e.dataTransfer.files]; if (!files.length) return;
     if (files.length === 1 && /\.json$/i.test(files[0].name) && /^\{"format":\s*"lifelog-photopoints"/.test(await files[0].slice(0, 60).text())) {
       toast('Adding photo locations…', 0); toast(await importPhotoPoints(JSON.parse(await files[0].text()), m => toast(m, 0))); return route();
+    }
+    if (files.length === 1 && /\.json$/i.test(files[0].name) && /^\{"format":\s*"lifelog-mailreceipts"/.test(await files[0].slice(0, 60).text())) {
+      toast(await importMailReceipts(JSON.parse(await files[0].text())), 9000); return route();
     }
     if (files.length === 1 && /\.json$/i.test(files[0].name) && files[0].size > 1e6 && confirm('Import this as Google Timeline data?')) {
       toast('Importing timeline…', 0); await importTimelineText(await files[0].text(), m => toast(m, 0)); toast('Timeline imported'); return go('#/overview');

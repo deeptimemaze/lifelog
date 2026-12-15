@@ -15,7 +15,7 @@
 
 const DBX_KEY = localStorage.getItem('lifelog-dbx-key') || 'xaelmc552g4krig';
 const DBX_FOLDER = 'Deeptimemaze-Lifelog';   // Dropbox names the app's folder after the app: Dropbox → Apps → <this>
-const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'noLunch', 'shopGeo', 'photoPts', 'receipts', 'prodGroup', 'parkFix'];
+const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'noLunch', 'shopGeo', 'photoPts', 'receipts', 'prodGroup', 'parkFix', 'mail'];
 const metaLocal = k => k === 'photoPts' ? S.pp || {} : k === 'receipts' ? Object.fromEntries(S.rcpt || []) : S[k] || {};
 const PLACE_LOCAL = ['en', 'edays', 'n', 'days'];     // worked out on each device from its own timeline
 const TEXT_KINDS = new Set(['diary', 'note']);
@@ -494,6 +494,7 @@ async function importInboxFile(file) {
   const n = file.name.toLowerCase(), head = await file.slice(0, 400).text();
   if (n.endsWith('.json')) {
     if (/"format":\s*"lifelog-photopoints"/.test(head)) return importPhotoPoints(JSON.parse(await file.text()), () => {});
+    if (/"format":\s*"lifelog-mailreceipts"/.test(head)) return importMailReceipts(JSON.parse(await file.text()));
     if (/"format":\s*"lifelog-backup"/.test(head)) return importBackup(file, () => {});
     if (/semanticSegments|timelineObjects|"locations"|"startTime"|"visit"|"activity"/.test(head)) { const d = await importTimelineText(await file.text(), () => {}); return `timeline: ${d.toLocaleString(LANG)} days`; }
     return null;
