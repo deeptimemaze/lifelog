@@ -260,15 +260,18 @@ async function syncNow(why) {
   if (!SY.on || !SY.key || SY.busy || !navigator.onLine) return;
   SY.busy = true; clearTimeout(SY.pt); syncHud('Syncing…');
   let changed = 0;
+  // each step on its own: one that fails (say the Inbox) must not keep this device's edits from going out
+  const errs = [], step = async (name, f) => { try { return (await f()) || 0; } catch (e) { errs.push(`${name}: ${e.message}`); console.warn('sync', name, e); return 0; } };
   try {
     await sFlush();
-    if (!SY.st.joined) changed += await syncJoin();
-    changed += await syncPull();
-    changed += await syncInbox();
-    changed += await syncTimeline();
-    await syncPush();
-    await syncSnapshot();
-    SY.st.lastSync = Date.now(); SY.err = ''; await sSave();
+    if (!SY.st.joined) { changed += await syncJoin(); }
+    changed += await step('getting edits from your other devices', syncPull);
+    changed += await step('the Inbox', syncInbox);
+    changed += await step('the timeline', () => syncTimeline());
+    await step('sending this device’s edits', syncPush);
+    await step('the daily backup', () => syncSnapshot());
+    if (!errs.length) SY.st.lastSync = Date.now();
+    SY.err = errs.join(' · '); await sSave();
   } catch (e) { SY.err = e.message; console.warn('sync', e); }
   finally { SY.busy = false; syncHud(); }
   if (changed) {

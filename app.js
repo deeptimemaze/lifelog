@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 87, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 88, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -159,7 +159,7 @@ const S = {
   byDay: new Map(),     // date -> [item]
   trips: [],
   settings: {geoAuto:false},
-  metric: 'km',
+  metric: 'pattern',
   day: null,
   modeFix: {},          // "start|end" -> {m: mode, ok: true}  (your corrections; survive re-import)
   visitFix: {},         // "start|end|pid" -> pid   (one visit reassigned to another place)
@@ -1104,6 +1104,27 @@ async function saveCandidates(cands, keepOriginal, onProg) {
 
 // ---------------------------------------------------------------- routing
 const isPhone = () => matchMedia('(max-width:640px)').matches;
+// the phone's year: squares, day after day without breaks, weeks kept in columns; the widest squares that let the whole year fit in two thirds of the screen
+function phoneYear(y, lead, list, mNames, sub) {
+  const W = Math.min(innerWidth, 640) - 20 - 30, H = innerHeight * 0.66 - 40, gap = 2, n = lead + list.length;
+  let best = {k: 2, c: 0};
+  for (let k = 1; k <= 4; k++) { const cols = 7 * k, rows = Math.ceil(n / cols), c = Math.floor(Math.min((W - (cols - 1) * gap) / cols, H / rows - gap)); if (c > best.c) best = {k, c}; }
+  const cols = 7 * best.k, all = [...Array(lead).fill(null), ...list];
+  let h = '';
+  for (let r = 0; r * cols < all.length; r++) {
+    const row = all.slice(r * cols, r * cols + cols), first = row.find(e => e && e.dom === 1) || (r === 0 ? row.find(e => e) : null);
+    h += first ? `<span class="vml mlink" data-m="${first.ds.slice(0, 7)}">${mNames[first.m]}</span>` : '<span class="vml"></span>';
+    row.forEach((e, i) => {
+      if (!e) { h += '<i class="e"></i>'; return; }
+      const k = r * cols + i, up = all[k - cols], left = i > 0 ? all[k - 1] : null;
+      const cls = (up && up.m !== e.m ? 'mt ' : '') + (left && left.m !== e.m ? 'ml ' : '') + (!up && r > 0 && e.dom <= cols ? '' : '');
+      h += cls ? e.cell.replace('class="', `class="${cls}`) : e.cell;
+    });
+  }
+  const wd = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  return `<div class="year vyear"><div class="yh"><b>${y}</b><span class="mute"><small>${sub}</small></span></div>
+    <div class="cal vgrid" style="--cols:${cols};--cs:${best.c}px"><span class="vml"></span>${[...Array(cols)].map((_, i) => `<span class="vwd">${wd[i % 7]}</span>`).join('')}${h}</div></div>`;
+}
 function phoneSetup() {
   // fixed scale: no pinching or double-tap zoom on the pages (the maps keep theirs)
   for (const ev of ['gesturestart', 'gesturechange']) document.addEventListener(ev, e => { if (!e.target.closest?.('.leaflet-container')) e.preventDefault(); }, {passive: false});
@@ -1414,7 +1435,7 @@ async function renderOverview() {
   const mNames = [...Array(12)].map((_, i) => new Date(Date.UTC(2020, i, 1)).toLocaleDateString(LANG, {month: 'short', timeZone: 'UTC'}));
   for (let y = y1; y >= y0; y--) {
     const jan1 = new Date(Date.UTC(y, 0, 1)), lead = (jan1.getUTCDay() + 6) % 7;
-    let cells = '<i class="e"></i>'.repeat(lead), ykm = 0, ydays = 0, ydrift = 0, yph = 0, months = '', vcells = '';
+    let cells = '<i class="e"></i>'.repeat(lead), ykm = 0, ydays = 0, ydrift = 0, yph = 0, months = '', vlist = [];
     for (let d = new Date(jan1), doy = 0; d.getUTCFullYear() === y; d.setUTCDate(d.getUTCDate() + 1), doy++) {
       const ds = d.toISOString().slice(0, 10), s = S.summary[ds], it = S.byDay.get(ds);
       if (d.getUTCDate() === 1) months += `<span style="grid-column:${Math.floor((doy + lead) / 7) + 1}" data-m="${ds.slice(0, 7)}" class="mlink" title="Summary of ${mNames[d.getUTCMonth()]} ${y}">${mNames[d.getUTCMonth()]}</span>`;
@@ -1427,14 +1448,14 @@ async function renderOverview() {
       const wtip = wd ? ` · ${wxIcon(wd[5])} ${Math.round(wd[0])}°/${Math.round(wd[1])}°${wd[2] >= 0.1 ? ` · ${wd[2].toFixed(1)} mm` : ''}${wd[3] >= 0.1 ? ` · ${wd[3].toFixed(1)} cm snow` : ''}` : '';
       const qd = metric === 'quality' ? S.qual?.[ds] : null, qtip = qd ? ` · data quality ${qd.score}${qd.iss.length ? ' · ' + qd.iss.slice(0, 2).map(x => x.msg).join('; ') : ''}` : '';
       const pt = pat?.[ds], ptip = pt ? ` · ${PAT_TYPES[pt.t].l}${pt.t !== 'work' && pt.t !== 'home' ? ` (${fmtKm(pt.far * 1000)} from home)` : ''}${pt.notes.length ? ' · ' + pt.notes.join(', ') : ''}` : '';
-      if (phone && d.getUTCDate() === 1) vcells += `${vcells ? '</div></div>' : ''}<div class="vm"><span class="vmh mlink" data-m="${ds.slice(0, 7)}">${mNames[d.getUTCMonth()]}</span><div class="cal vcal">${'<i class="e"></i>'.repeat((d.getUTCDay() + 6) % 7)}`;
+
       const cell = `<i data-d="${ds}" title="${esc(tip + ptip + qtip + wtip)}"${pt ? ` style="background:${pt.col}"` : qd ? ` style="background:${qCol(qd.score)}"` : ''} class="${tcls ?? 'l' + level(v)}${own && !['items', 'temp', 'rain', 'snow', 'pattern'].includes(metric) ? ' it' : ''}${!s && S.ppSum?.[ds] && (metric === 'km' || metric === 'places') ? ' ph' : ''}${ds === today ? ' today' : ''}"></i>`;
-      cells += cell; if (phone) vcells += cell;
+      cells += cell; if (phone) vlist.push({m: d.getUTCMonth(), dom: d.getUTCDate(), ds, cell});
     }
     years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${metric === 'rain' || metric === 'snow' ? wxYear(y, metric) : metric === 'drift' ? (ydays ? `${ydrift} of ${ydays} days with drift` : '') : (ydays ? ydays + ' days · ' + fmtKm(ykm) : '') + (yph ? `${ydays ? ' · ' : ''}📷 ${yph} more from photos` : '')}</small></span></div>
       <div class="months">${months}</div><div class="cal">${cells}</div></div>`;
-    if (phone) vys.push({y, has: ydays || yph || ydrift, html: `<div class="year vyear"><div class="yh"><b>${y}</b><span class="mute"><small>${ydays ? ydays + ' days · ' + fmtKm(ykm) : ''}</small></span></div>
-      <div class="vwd">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(x => `<span>${x}</span>`).join('')}</div>${vcells}</div></div></div>`});
+    if (phone) vys.push({y, has: ydays || yph || ydrift, html: phoneYear(y, lead, vlist, mNames, ydays ? ydays + ' days · ' + fmtKm(ykm) : '')});
+
   }
   if (phone) {   // the phone: one year at a time, the latest three on tabs, the rest in a list
     const ys = vys.filter(v => v.has || v.y === y1), sel = ys.find(v => v.y === S.ovYear) || ys[0], top = ys.slice(0, 3), rest = ys.slice(3);

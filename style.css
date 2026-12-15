@@ -496,8 +496,8 @@ html.dark .m-thrift{--sky2:#4d3b1d} html.dark .m-records{--sky2:#3f2a48} html.da
 @keyframes llFlash{0%,91%,95%,100%{opacity:0}92%{opacity:.35}93.5%{opacity:.08}94%{opacity:.25}}
 .flake{top:-8%;border-radius:50%;background:#fff;box-shadow:0 0 2px rgba(80,120,170,.6);animation:llSnow linear infinite}
 @keyframes llSnow{0%{transform:translate(0,0)}25%{transform:translate(9px,45px)}50%{transform:translate(-5px,90px)}75%{transform:translate(8px,135px)}100%{transform:translate(0,185px)}}
-.drift{left:-5%;right:-5%;bottom:-14px;height:24px;border-radius:50%;background:rgba(255,255,255,.85)}
-html.dark .drift{background:rgba(220,232,248,.25)}
+.dtfx .drift{left:-5%;right:-5%;bottom:-14px;height:24px;border-radius:50%;background:rgba(255,255,255,.85)}
+html.dark .dtfx .drift{background:rgba(220,232,248,.25)}
 .sun{right:-38px;top:-46px;width:150px;height:150px}
 .sun::before{content:"";position:absolute;inset:0;border-radius:50%;background:repeating-conic-gradient(rgba(255,196,70,.4) 0 7deg,transparent 7deg 20deg);
   -webkit-mask:radial-gradient(circle,transparent 30%,#000 31%,transparent 72%);mask:radial-gradient(circle,transparent 30%,#000 31%,transparent 72%);animation:llSpin 70s linear infinite}
@@ -680,17 +680,28 @@ html .seg button.on,html .seg select.on{background:var(--acc);color:#fff}
   /* the overview: one year, weeks top to bottom, a line between months */
   .yseg{margin:0 0 .8em}
   .yseg select{appearance:none;-webkit-appearance:none;text-align:center;text-align-last:center}
-  .vyear .yh{margin-bottom:.4em}
-  .vwd{display:grid;grid-template-columns:2.6em repeat(7,1fr);gap:3px;font-size:.75em;color:var(--mute);text-align:center;position:sticky;top:var(--toph,48px);background:var(--bg);padding:.3em 0;z-index:2}
-  .vwd::before{content:""}
-  .vm{display:grid;grid-template-columns:2.6em 1fr;gap:0;border-top:1.5px solid color-mix(in srgb,var(--mute) 70%,transparent);padding:.45em 0;margin-top:.15em}
-  .vm:first-of-type{border-top:none}
-  .vmh{font-size:.8em;font-weight:600;color:var(--mute);padding-top:.35em;cursor:pointer}
-  .cal.vcal{grid-template-columns:repeat(7,1fr);grid-template-rows:none;grid-auto-flow:row;gap:3px}
-  .cal.vcal i{aspect-ratio:auto;height:28px;border-radius:5px}
-  .cal.vcal i.e{height:0}
-  .cal.vcal i:hover{outline:none}
-  .cal.vcal i.it::after{inset:auto;top:4px;right:4px;width:6px;height:6px}
+  .vyear .yh{margin-bottom:.3em}
+  .cal.vgrid{display:grid;grid-template-columns:2.2em repeat(var(--cols),var(--cs));grid-template-rows:none;grid-auto-flow:row;gap:2px;justify-content:center}
+  .cal.vgrid i{width:var(--cs);height:var(--cs);aspect-ratio:1;border-radius:3px}
+  .cal.vgrid i.e{background:none}
+  .cal.vgrid i:hover{outline:none}
+  .cal.vgrid i.it::after{inset:auto;top:2px;right:2px;width:4px;height:4px}
+  /* fine lines where a month begins: above the first week of it, and before its first day */
+  .cal.vgrid i.mt::before,.cal.vgrid i.ml::before{content:"";position:absolute;background:var(--ink);opacity:.75;pointer-events:none}
+  .cal.vgrid i.mt::before{left:-2px;right:-2px;top:-2px;height:1.5px}
+  .cal.vgrid i.ml::before{top:-2px;bottom:-2px;left:-2px;width:1.5px}
+  .cal.vgrid i.mt.ml::before{box-shadow:none}
+  .vml{font-size:.68em;color:var(--mute);align-self:center;cursor:pointer;line-height:1}
+  .vwd{font-size:.6em;color:var(--mute);text-align:center}
+  /* the top, compact: the numbers small, the heat maps one scrolling row */
+  #v-overview>.totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.3em;margin:0 0 .5em}
+  #v-overview>.totals>div{padding:.25em .5em}
+  #v-overview>.totals b{font-size:.95em}
+  #v-overview>.totals span{font-size:.68em}
+  #v-overview>.metric{flex-wrap:nowrap;overflow-x:auto;margin:0 -.6em .4em;padding:0 .6em;scrollbar-width:none}
+  #v-overview>.metric::-webkit-scrollbar{display:none}
+  #v-overview>.metric button{flex:none;padding:.3em .65em;font-size:.85em}
+  #v-overview>.legend{font-size:.75em;margin-bottom:.4em;overflow-x:auto;white-space:nowrap}
 }
 
 .tourbar[hidden]{display:none!important}
