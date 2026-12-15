@@ -677,22 +677,30 @@ html .seg button.on,html .seg select.on{background:var(--acc);color:#fff}
   #dPeek .pkrow{display:grid;grid-template-columns:repeat(3,1fr);gap:.45em;margin:2.6em 0 .6em}
   #dPeek .pkrow i,#dPeek .pkmap{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);height:3.2em}
   #dPeek .pkmap{height:calc(100% - 15em)}
-  /* the overview: one year, weeks top to bottom, a line between months */
-  .yseg{margin:0 0 .8em}
-  .yseg select{appearance:none;-webkit-appearance:none;text-align:center;text-align-last:center}
-  .vyear .yh{margin-bottom:.3em}
-  .cal.vgrid{display:grid;grid-template-columns:2.2em repeat(var(--cols),var(--cs));grid-template-rows:none;grid-auto-flow:row;gap:2px;justify-content:center}
-  .cal.vgrid i{width:var(--cs);height:var(--cs);aspect-ratio:1;border-radius:3px}
-  .cal.vgrid i.e{background:none}
-  .cal.vgrid i:hover{outline:none}
-  .cal.vgrid i.it::after{inset:auto;top:2px;right:2px;width:4px;height:4px}
-  /* fine lines where a month begins: above the first week of it, and before its first day */
-  .cal.vgrid i.mt::before,.cal.vgrid i.ml::before{content:"";position:absolute;background:var(--ink);opacity:.75;pointer-events:none}
-  .cal.vgrid i.mt::before{left:-2px;right:-2px;top:-2px;height:1.5px}
-  .cal.vgrid i.ml::before{top:-2px;bottom:-2px;left:-2px;width:1.5px}
-  .cal.vgrid i.mt.ml::before{box-shadow:none}
-  .vml{font-size:.68em;color:var(--mute);align-self:center;cursor:pointer;line-height:1}
-  .vwd{font-size:.6em;color:var(--mute);text-align:center}
+  /* the overview: two years, each as two strips (Jan–Jun, Jul–Dec), weeks across; one screen, no scrolling */
+  #v-overview .hyear{margin:0 0 .45em}
+  #v-overview .hyear .yh{margin-bottom:.1em}
+  .hmonths,.cal.hgrid{display:grid;grid-template-columns:repeat(27,var(--cs,11px));gap:2px;justify-content:center}
+  .cal.hgrid{grid-template-rows:repeat(7,var(--cs,11px));grid-auto-flow:column;margin-bottom:.3em}
+  .cal.hgrid i{width:var(--cs,11px);height:var(--cs,11px);border-radius:2px}
+  .cal.hgrid i.e{background:none}
+  .cal.hgrid i:hover{outline:none}
+  .cal.hgrid i.it::after{inset:auto;top:1px;right:1px;width:3px;height:3px}
+  .cal.hgrid i.mt::before,.cal.hgrid i.ml::before{content:"";position:absolute;background:var(--ink);opacity:.75;pointer-events:none}
+  .cal.hgrid i.mt::before{left:-2px;right:-2px;top:-2px;height:1.5px}
+  .cal.hgrid i.ml::before{top:-2px;bottom:-2px;left:-2px;width:1.5px}
+  .hmonths span{font-size:.62em;color:var(--mute);line-height:1.3;white-space:nowrap;cursor:pointer}
+  .ovline{margin:0 0 .3em}
+  .ovctl{display:flex;gap:.3em;align-items:center;margin:0 0 .5em}
+  .ovctl .sp{flex:1}
+  .ovctl select,.ovctl button{padding:.3em .5em;font-size:.85em}
+  .ovctl button:disabled{opacity:.35}
+  #v-overview>.legend{flex-wrap:wrap;white-space:normal;gap:2px 8px;font-size:.72em;margin:.1em 0 .4em}
+  #v-overview>.legend small{flex-basis:100%;white-space:normal}
+  .ovtiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));grid-auto-flow:column;gap:.4em}
+  .ovtiles a{border:1px solid var(--line);border-radius:var(--r);padding:.45em .6em;background:var(--panel);color:inherit;text-decoration:none;min-width:0}
+  .ovtiles b{display:block;font-size:.82em;font-weight:600;white-space:nowrap}
+  .ovtiles small{display:block;color:var(--mute);font-size:.72em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   /* the top, compact: the numbers small, the heat maps one scrolling row */
   #v-overview>.totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.3em;margin:0 0 .5em}
   #v-overview>.totals>div{padding:.25em .5em}
@@ -709,3 +717,15 @@ html .seg button.on,html .seg select.on{background:var(--acc);color:#fff}
 .wseg button{font-size:.88em}
 .wscope button{font-size:.8em;padding:.25em .5em!important}
 .wherebox small a{white-space:nowrap}
+
+/* On this day and Trips: pages of their own */
+#v-otd,#v-trips{max-width:720px;margin:0 auto}
+.otdhead{display:flex;align-items:center;gap:.6em}
+.otdhead h2{flex:1;text-align:center;margin:.2em 0}
+.otdhead .pill{border:1px solid var(--line);border-radius:var(--r);padding:.2em .8em;text-decoration:none;color:inherit;font-size:1.2em}
+ol.otd,ol.trips{list-style:none;padding:0;margin:0 0 1em}
+ol.otd li,ol.trips li{border-bottom:1px solid var(--line)}
+ol.otd a,ol.trips a{display:block;padding:.55em .2em;color:inherit;text-decoration:none}
+.otd .th{display:flex;gap:4px;margin-top:.35em}
+.otd .th img{width:64px;height:64px;object-fit:cover;border-radius:6px}
+.card h3 a.more{float:right;font-size:.8em;font-weight:400}

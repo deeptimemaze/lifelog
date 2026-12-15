@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 94, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 95, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1122,25 +1122,33 @@ async function saveCandidates(cands, keepOriginal, onProg) {
 // ---------------------------------------------------------------- routing
 const isPhone = () => matchMedia('(max-width:640px)').matches;
 // the phone's year: squares, day after day without breaks, weeks kept in columns; the widest squares that let the whole year fit in two thirds of the screen
-function phoneYear(y, lead, list, mNames, sub) {
-  const W = Math.min(innerWidth, 640) - 20 - 30, H = innerHeight * 0.66 - 40, gap = 2, n = lead + list.length;
-  let best = {k: 2, c: 0};
-  for (let k = 1; k <= 4; k++) { const cols = 7 * k, rows = Math.ceil(n / cols), c = Math.floor(Math.min((W - (cols - 1) * gap) / cols, H / rows - gap)); if (c > best.c) best = {k, c}; }
-  const cols = 7 * best.k, all = [...Array(lead).fill(null), ...list];
-  let h = '';
-  for (let r = 0; r * cols < all.length; r++) {
-    const row = all.slice(r * cols, r * cols + cols), first = row.find(e => e && e.dom === 1) || (r === 0 ? row.find(e => e) : null);
-    h += first ? `<span class="vml mlink" data-m="${first.ds.slice(0, 7)}">${mNames[first.m]}</span>` : '<span class="vml"></span>';
-    row.forEach((e, i) => {
-      if (!e) { h += '<i class="e"></i>'; return; }
-      const k = r * cols + i, up = all[k - cols], left = i > 0 ? all[k - 1] : null;
-      const cls = (up && up.m !== e.m ? 'mt ' : '') + (left && left.m !== e.m ? 'ml ' : '') + (!up && r > 0 && e.dom <= cols ? '' : '');
-      h += cls ? e.cell.replace('class="', `class="${cls}`) : e.cell;
+// the phone: a year as two strips, January–June and July–December, weeks across and weekdays down,
+// a fine line where a month begins. --cs (the cell size) is set by fitOverview so two years fit the screen.
+function phoneHalves(y, list, mNames, sub) {
+  const half = h => {
+    const days = list.filter(e => (e.m < 6) === (h === 0)); if (!days.length) return '';
+    const lead = (new Date(days[0].ds + 'T12:00:00Z').getUTCDay() + 6) % 7, all = [...Array(lead).fill(null), ...days];
+    let cells = '', ml = '';
+    all.forEach((e, k) => {
+      if (!e) { cells += '<i class="e"></i>'; return; }
+      const up = k % 7 ? all[k - 1] : null, left = all[k - 7];
+      const cls = (up && up.m !== e.m ? 'mt ' : '') + (left && left.m !== e.m ? 'ml ' : '');
+      cells += cls ? e.cell.replace('class="', `class="${cls}`) : e.cell;
+      if (e.dom === 1) ml += `<span class="mlink" data-m="${e.ds.slice(0, 7)}" style="grid-column:${Math.floor(k / 7) + 1}">${mNames[e.m]}</span>`;
     });
+    return `<div class="hmonths">${ml}</div><div class="cal hgrid">${cells}</div>`;
+  };
+  return `<div class="year hyear"><div class="yh"><b data-y="${y}">${y}</b><span class="mute"><small>${sub}</small></span></div>${half(0)}${half(1)}</div>`;
+}
+// the phone overview is one screen: the largest cells that let everything fit
+function fitOverview(el) {
+  const W = Math.min(innerWidth, 640) - 24; let cs = Math.max(6, Math.min(16, Math.floor((W - 26 * 2) / 27)));
+  for (let n = 0; n < 6; n++) {
+    el.style.setProperty('--cs', cs + 'px');
+    const over = el.scrollHeight - (innerHeight - el.getBoundingClientRect().top - 6);
+    if (over <= 0 || cs <= 6) break;
+    cs = Math.max(6, cs - Math.max(1, Math.ceil(over / 30)));
   }
-  const wd = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-  return `<div class="year vyear"><div class="yh"><b>${y}</b><span class="mute"><small>${sub}</small></span></div>
-    <div class="cal vgrid" style="--cols:${cols};--cs:${best.c}px"><span class="vml"></span>${[...Array(cols)].map((_, i) => `<span class="vwd">${wd[i % 7]}</span>`).join('')}${h}</div></div>`;
 }
 function phoneSetup() {
   // fixed scale: no pinching or double-tap zoom on the pages (the maps keep theirs)
@@ -1165,12 +1173,12 @@ function setDayTab(t) {
   if (isPhone()) window.scrollTo(0, 0);
 }
 function lockScroll() {   // the day's summary on the phone is one screen: the page doesn't scroll
-  document.documentElement.classList.toggle('lock', isPhone() && $('#v-day').classList.contains('on') && S.dayTab !== 'tl');
+  document.documentElement.classList.toggle('lock', isPhone() && (($('#v-day').classList.contains('on') && S.dayTab !== 'tl') || $('#v-overview').classList.contains('on')));
 }
 function daySegCount() { const n = $$('#dFeed > li').length; $('#dSegN').textContent = n ? ' · ' + n : ''; }
 function route() {
   const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries'].includes(v) ? v : 'overview';
+  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips'].includes(v) ? v : 'overview';
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
   $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === view));
   if (view === 'overview') renderOverview();
@@ -1184,7 +1192,9 @@ function route() {
   if (view === 'review') renderReview();
   if (view === 'cleanup') renderCleanup();
   if (view === 'groceries') renderGroceries(arg);
-  $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); if (view === 'groceries' && a.dataset.v === 'month') a.classList.add('on'); });
+  if (view === 'otd') renderOtd(arg);
+  if (view === 'trips') renderTrips();
+  $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); if (view === 'groceries' && a.dataset.v === 'month') a.classList.add('on'); if ((view === 'otd' || view === 'trips') && a.dataset.v === 'overview') a.classList.add('on'); });
   window.scrollTo(0, 0);
 }
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
@@ -1471,14 +1481,10 @@ async function renderOverview() {
     }
     years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${metric === 'rain' || metric === 'snow' ? wxYear(y, metric) : metric === 'drift' ? (ydays ? `${ydrift} of ${ydays} days with drift` : '') : (ydays ? ydays + ' days · ' + fmtKm(ykm) : '') + (yph ? `${ydays ? ' · ' : ''}📷 ${yph} more from photos` : '')}</small></span></div>
       <div class="months">${months}</div><div class="cal">${cells}</div></div>`;
-    if (phone) vys.push({y, has: ydays || yph || ydrift, html: phoneYear(y, lead, vlist, mNames, ydays ? ydays + ' days · ' + fmtKm(ykm) : '')});
+    if (phone) vys.push({y, has: ydays || yph || ydrift, html: phoneHalves(y, vlist, mNames, ydays ? ydays + ' days · ' + fmtKm(ykm) : '')});
 
   }
-  if (phone) {   // the phone: one year at a time, the latest three on tabs, the rest in a list
-    const ys = vys.filter(v => v.has || v.y === y1), sel = ys.find(v => v.y === S.ovYear) || ys[0], top = ys.slice(0, 3), rest = ys.slice(3);
-    S.ovYear = sel?.y;
-    years = `<div class="seg yseg">${top.map(v => `<button data-y="${v.y}" class="${v === sel ? 'on' : ''}">${v.y}</button>`).join('')}${rest.length ? `<select id="ovEarlier" class="${rest.includes(sel) ? 'on' : ''}" aria-label="Earlier years"><option value="">Earlier ▾</option>${rest.map(v => `<option value="${v.y}"${v === sel ? ' selected' : ''}>${v.y}</option>`).join('')}</select>` : ''}</div>${sel?.html || ''}`;
-  }
+
 
   // On this day
   const md = today.slice(5);
@@ -1489,7 +1495,7 @@ async function renderOverview() {
     const diary = S.items.get('diary-' + d);
     otd += `<li><a href="#/day/${d}"><b>${y}</b> <span class="mute"><small>${s ? fmtKm(s.km) + ' · ' + s.v + ' places' : ''}${it ? ' · ' + it.length + ' items' : ''}</small></span>${diary ? `<div><small>${esc(diary.text.slice(0, 120))}</small></div>` : ''}</a></li>`;
   }
-  const trips = [...S.trips].sort((a, b) => a.s < b.s ? 1 : -1).map(t => {
+  const trips = [...S.trips].sort((a, b) => a.s < b.s ? 1 : -1).slice(0, 12).map(t => {
     const names = t.dest.map(id => S.places.has(id) ? placeName(id) : null).filter(Boolean);
     return `<li><a href="#/day/${dayOf(t.s)}"><b>${fmtDay(dayOf(t.s), {day: 'numeric', month: 'short', year: 'numeric'})}</b> <span class="mute"><small>· ${fmtDur(t.d ?? minsBetween(t.s, t.e))} · ${t.km.toLocaleString(LANG)} km away</small></span>${names.length ? `<div><small>${esc(names.join(', '))}</small></div>` : ''}</a></li>`;
   }).join('');
@@ -1499,6 +1505,38 @@ async function renderOverview() {
   const ykm = new Map(); for (const [d, x] of Object.entries(S.summary)) ykm.set(d.slice(0, 4), (ykm.get(d.slice(0, 4)) || 0) + (x?.km || 0));
   const ymx = Math.max(0, ...ykm.values());
   const perYear = [...ykm].sort((a, b) => b[0] - a[0]).map(([y, m]) => `<a href="#/month/${y}-01">${y}</a><i style="width:${ymx ? (m / ymx * 100).toFixed(1) : 0}%"></i><span>${fmtKm(m)}</span>`).join('');
+  const mets = [['km', 'Distance'], ['places', 'Places visited'], ['pattern', 'Travel pattern'], ['items', 'My items'], ['drift', 'GPS drift'], ['quality', 'Data quality'], ...(Object.keys(S.wxDays || {}).length ? [['temp', 'Temperature'], ['rain', 'Rain'], ['snow', 'Snow']] : [])];
+  const legend = `    ${metric === 'pattern' ? `<div class="legend pattern">${Object.entries(PAT_TYPES).map(([k, P]) => `<span title="${esc(P.c)}"><i style="background:hsl(${P.h} ${P.grey ? 10 : 72}% ${P.grey ? 34 : 50}%)"></i> ${P.l}</span>`).join(' ')} <small class="mute">&nbsp;lighter = more travel than usual for that kind of day, shifted shade = another work place or way of travelling</small></div>` :
+    metric === 'quality' ? `<div class="legend pattern">${[[100, '95–100'], [90, '85–94'], [75, '70–84'], [60, '50–69'], [30, 'under 50']].map(([v, l]) => `<span><i style="background:${qCol(v)}"></i> ${l}</span>`).join(' ')} <small class="mute">&nbsp;how well the day's sources agree; empty = no timeline</small></div>` :
+    metric === 'temp' ? `<div class="legend temp">−10° <span class="cal" style="display:inline-flex;gap:3px">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => `<i class="t${i}"></i>`).join('')}</span> 25°+ <small>&nbsp;average of the day's high and low</small></div>` : `
+    <div class="legend ${['drift', 'rain', 'snow'].includes(metric) ? metric : ''}">${metric === 'drift' ? 'no drift' : metric === 'rain' ? 'dry' : metric === 'snow' ? 'no snow' : 'less'} <span class="cal" style="display:inline-flex;gap:3px"><i class="e" style="background:var(--h0)"></i>${[1, 2, 3, 4, 5].map(i => `<i class="l${i}"></i>`).join('')}</span> ${metric === 'drift' ? 'lots of drift' : 'more'} ${!['items', 'temp', 'rain', 'snow'].includes(metric) ? '&nbsp; <i style="background:var(--warn);border-radius:50%"></i> has items' : ''}</div>`}`;
+  if (phone) {   // two years on one screen, no scrolling; On this day and Trips on pages of their own
+    const ys = vys.filter(v => v.has || v.y === y1);
+    let i = Math.max(0, ys.findIndex(v => v.y === S.ovYear)); i -= i % 2; S.ovYear = ys[i]?.y;
+    const lab = k => !ys[k + 1] ? `${ys[k].y}` : ys[k + 1].y === ys[k].y - 1 ? `${ys[k + 1].y}–${String(ys[k].y).slice(2)}` : `${ys[k + 1].y}, ${ys[k].y}`;
+    const nOtd = (otd.match(/<li>/g) || []).length, last = [...S.trips].sort((a, b) => a.s < b.s ? 1 : -1)[0];
+    const lastName = last ? S.tripNames?.get(last.id)?.[0] || '' : '';
+    if (last && !S.tripNames?.has(last.id)) tripPlaces(last).then(n => { const sm = $('#ovTrip', el); if (sm && n[0]) sm.textContent = n[0]; });
+    const third = metric === 'drift' ? '<a href="#" id="ovMore"><b>📡 Drift days</b><small>the worst ones</small></a>' : metric === 'quality' ? '<a href="#" id="ovMore"><b>🩺 Quality</b><small>the worst days</small></a>'
+      : totDays ? '<a href="#/review"><b>🚦 Transport</b><small>check the modes</small></a>' : '';
+    el.innerHTML = `
+    <div class="ovline mute"><small>${y1 - y0 + 1} years · ${totDays.toLocaleString(LANG)} days · ${S.places.size.toLocaleString(LANG)} places</small></div>
+    <div class="ovctl"><select id="ovMetric" aria-label="Colour the days by">${mets.map(([k, l]) => `<option value="${k}"${k === metric ? ' selected' : ''}>${l}</option>`).join('')}</select><span class="sp"></span>
+      <button id="ovOlder" aria-label="Earlier years"${i + 2 >= ys.length ? ' disabled' : ''}>‹</button><select id="ovPair" aria-label="Years">${ys.map((v, k) => k % 2 ? '' : `<option value="${v.y}"${k === i ? ' selected' : ''}>${lab(k)}</option>`).join('')}</select><button id="ovNewer" aria-label="Later years"${i ? '' : ' disabled'}>›</button>
+      <button id="ovToday">Today</button></div>
+    <div id="ovYears" class="${['drift', 'temp', 'rain', 'snow'].includes(metric) ? metric : ''}">${ys.slice(i, i + 2).map(v => v.html).join('')}</div>
+    ${legend}
+    <div class="ovtiles"><a href="#/otd"><b>📅 On this day</b><small>${esc(fmtDay(today, {day: 'numeric', month: 'short'}))}${nOtd ? ` · ${nOtd} year${nOtd > 1 ? 's' : ''}` : ''}</small></a><a href="#/trips"><b>✈️ Trips</b><small id="ovTrip">${last ? esc(lastName || fmtDay(dayOf(last.s), {month: 'short', year: 'numeric'})) : 'none yet'}</small></a>${third}</div>`;
+    $('#ovYears', el).onclick = e => { const d = e.target.dataset?.d, m = e.target.dataset?.m; if (d) go('#/day/' + d); else if (m) go('#/month/' + m); };
+    $('#ovMetric', el).onchange = e => { S.metric = e.target.value; renderOverview(); };
+    $('#ovPair', el).onchange = e => { S.ovYear = +e.target.value; renderOverview(); };
+    $('#ovOlder', el).onclick = () => { S.ovYear = ys[i + 2]?.y ?? S.ovYear; renderOverview(); };
+    $('#ovNewer', el).onclick = () => { S.ovYear = ys[Math.max(0, i - 2)].y; renderOverview(); };
+    $('#ovToday', el).onclick = () => go('#/day/' + todayStr());
+    $('#ovMore', el)?.addEventListener('click', e => { e.preventDefault(); modal(metric === 'drift' ? driftCard() : qualCard(), b => $$('a[href^="#/"]', b).forEach(a => a.onclick = ev => { ev.preventDefault(); closeModal(); location.hash = a.getAttribute('href'); })); });
+    requestAnimationFrame(() => fitOverview(el));
+    return;
+  }
   el.innerHTML = `
     <div class="totals">
       <div title="From your earliest dated item to today"><b>${(y1 - y0 + 1)}</b><span class="mute">years · since ${y0}</span></div>
@@ -1508,12 +1546,9 @@ async function renderOverview() {
       <div><b>${nItems.toLocaleString(LANG)}</b><span class="mute">items</span></div>
       <div><b>${nDiary.toLocaleString(LANG)}</b><span class="mute">diary days</span></div>
     </div>
-    <div class="metric">${[['km', 'Distance'], ['places', 'Places visited'], ['pattern', 'Travel pattern'], ['items', 'My items'], ['drift', 'GPS drift'], ['quality', 'Data quality'], ...(Object.keys(S.wxDays || {}).length ? [['temp', 'Temperature'], ['rain', 'Rain'], ['snow', 'Snow']] : [])].map(([k, l]) => `<button data-m="${k}" class="${k === metric ? 'on' : ''}">${l}</button>`).join('')}
+    <div class="metric">${mets.map(([k, l]) => `<button data-m="${k}" class="${k === metric ? 'on' : ''}">${l}</button>`).join('')}
       <button id="ovToday">Today →</button></div>
-    ${metric === 'pattern' ? `<div class="legend pattern">${Object.entries(PAT_TYPES).map(([k, P]) => `<span title="${esc(P.c)}"><i style="background:hsl(${P.h} ${P.grey ? 10 : 72}% ${P.grey ? 34 : 50}%)"></i> ${P.l}</span>`).join(' ')} <small class="mute">&nbsp;lighter = more travel than usual for that kind of day, shifted shade = another work place or way of travelling</small></div>` :
-    metric === 'quality' ? `<div class="legend pattern">${[[100, '95–100'], [90, '85–94'], [75, '70–84'], [60, '50–69'], [30, 'under 50']].map(([v, l]) => `<span><i style="background:${qCol(v)}"></i> ${l}</span>`).join(' ')} <small class="mute">&nbsp;how well the day's sources agree; empty = no timeline</small></div>` :
-    metric === 'temp' ? `<div class="legend temp">−10° <span class="cal" style="display:inline-flex;gap:3px">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => `<i class="t${i}"></i>`).join('')}</span> 25°+ <small>&nbsp;average of the day's high and low</small></div>` : `
-    <div class="legend ${['drift', 'rain', 'snow'].includes(metric) ? metric : ''}">${metric === 'drift' ? 'no drift' : metric === 'rain' ? 'dry' : metric === 'snow' ? 'no snow' : 'less'} <span class="cal" style="display:inline-flex;gap:3px"><i class="e" style="background:var(--h0)"></i>${[1, 2, 3, 4, 5].map(i => `<i class="l${i}"></i>`).join('')}</span> ${metric === 'drift' ? 'lots of drift' : 'more'} ${!['items', 'temp', 'rain', 'snow'].includes(metric) ? '&nbsp; <i style="background:var(--warn);border-radius:50%"></i> has items' : ''}</div>`}
+    ${legend}
     <div class="ovgrid">
       <div id="ovYears" class="${['drift', 'temp', 'rain', 'snow'].includes(metric) ? metric : ''}">${years}</div>
       <div class="side">
@@ -1521,15 +1556,58 @@ async function renderOverview() {
         ${metric === 'drift' ? driftCard() : ''}
         ${metric === 'quality' && S.qual ? qualCard() : ''}
         ${totDays ? `<div class="card"><h3>Transport check</h3><p class="mute" style="margin:.2em 0 .6em"><small>Find trips where Google probably got the transport mode wrong, like a flight inside a city or walking at car speed.</small></p><a href="#/review"><button>Review transport modes →</button></a></div>` : ''}
-        ${otd ? `<div class="card"><h3>On this day</h3><ol>${otd}</ol></div>` : ''}
+        ${otd ? `<div class="card"><h3>On this day <a class="more" href="#/otd">More →</a></h3><ol>${otd}</ol></div>` : ''}
         ${recent ? `<div class="card"><h3>Recently added</h3><ol>${recent}</ol></div>` : ''}
-        ${trips ? `<div class="card"><h3>Trips</h3><ol>${trips}</ol></div>` : ''}
+        ${trips ? `<div class="card"><h3>Trips <a class="more" href="#/trips">All ${S.trips.length} →</a></h3><ol>${trips}</ol></div>` : ''}
       </div>
     </div>`;
   $('#ovYears', el).onclick = e => { const d = e.target.dataset?.d, m = e.target.dataset?.m, y = e.target.dataset?.y; if (y) { S.ovYear = +y; renderOverview(); } else if (d) go('#/day/' + d); else if (m) go('#/month/' + m); };
   $('#ovEarlier', el)?.addEventListener('change', e => { if (e.target.value) { S.ovYear = +e.target.value; renderOverview(); } });
   $$('.metric button[data-m]', el).forEach(b => b.onclick = () => { S.metric = b.dataset.m; renderOverview(); });
   $('#ovToday', el).onclick = () => go('#/day/' + todayStr());
+}
+
+// ---------------------------------------------------------------- On this day and Trips
+// the same date in every earlier year: where you were, photos, your diary
+async function renderOtd(md) {
+  const today = todayStr(); md = /^\d\d-\d\d$/.test(md || '') ? md : today.slice(5);
+  if (!S.pat) await ensurePatterns();
+  const el = $('#v-otd'), step = k => { const d = new Date(Date.UTC(2024, +md.slice(0, 2) - 1, +md.slice(3) + k)); return d.toISOString().slice(5, 10); };
+  const first = [...Object.keys(S.summary), ...S.byDay.keys()].sort()[0] || today, rows = [];
+  for (let y = +today.slice(0, 4); y >= +first.slice(0, 4); y--) {
+    const d = `${y}-${md}`; if (d >= today || dayOf(d + 'T12:00') !== d) continue;
+    const s = S.summary[d], its = S.byDay.get(d) || []; if (!s && !its.length) continue;
+    const rec = s ? await dbGet('days', d) : null, home = new Set(homePlaces().map(q => q.id));
+    const names = rec ? [...new Map(dayVisitsOf(rec).filter(v => !home.has(v.pid)).sort((a, b) => minsBetween(b.s, b.e) - minsBetween(a.s, a.e)).map(v => [v.pid, placeName(v.pid)])).values()].slice(0, 4) : [];
+    const ph = its.filter(i => (i.kind === 'photo' || i.kind === 'video') && i.thumb).slice(0, 4), diary = S.items.get('diary-' + d), pt = S.pat?.[d];
+    const th = (await Promise.all(ph.map(async i => `<img src="${await blobURL(i.thumb)}" alt="">`))).join('');
+    rows.push(`<li><a href="#/day/${d}"><b>${y}</b> <span class="mute"><small>${esc(fmtDay(d, {weekday: 'long'}))}${pt ? ` · <i class="qdot" style="background:${pt.col}"></i>${PAT_TYPES[pt.t].l}` : ''}${s?.km >= 100 ? ' · ' + fmtKm(s.km) : ''}${its.length ? ` · ${its.length} item${its.length > 1 ? 's' : ''}` : ''}</small></span>
+      ${names.length ? `<div><small>${names.map(esc).join(' · ')}</small></div>` : ''}${diary ? `<div class="mute"><small>${esc(diary.text.slice(0, 160))}</small></div>` : ''}${th ? `<div class="th">${th}</div>` : ''}</a></li>`);
+  }
+  el.innerHTML = `<div class="otdhead"><a class="pill" href="#/otd/${step(-1)}" aria-label="Day before">‹</a><h2>${esc(fmtDay('2024-' + md, {day: 'numeric', month: 'long'}))}</h2><a class="pill" href="#/otd/${step(1)}" aria-label="Day after">›</a></div>
+    ${md !== today.slice(5) ? `<p class="mute" style="text-align:center"><small><a href="#/otd">Back to today</a></small></p>` : ''}
+    ${rows.length ? `<ol class="otd">${rows.join('')}</ol>` : '<p class="mute">Nothing on this date in earlier years.</p>'}`;
+}
+// where a trip went: the towns you spent most time in, by your visits during it
+async function tripPlaces(t) {
+  if (S.tripNames?.has(t.id)) return S.tripNames.get(t.id);
+  const home = new Set(homePlaces().map(q => q.id)), mins = new Map();
+  for (let d = dayOf(t.s); d <= dayOf(t.e); d = addDays(d, 1)) {
+    const rec = await dbGet('days', d); if (!rec?.v) continue;
+    for (const v of dayVisitsOf(rec)) { if (home.has(v.pid)) continue; const q = S.places.get(v.pid), k = q?.g?.city || q?.g?.country || (q ? placeName(v.pid) : '');
+      const a = v.s < t.s ? t.s : v.s, b = v.e > t.e ? t.e : v.e; if (k && b > a) mins.set(k, (mins.get(k) || 0) + minsBetween(a, b)); }
+  }
+  const names = [...mins].sort((a, b) => b[1] - a[1]).slice(0, 3).map(x => x[0]);
+  (S.tripNames ||= new Map()).set(t.id, names); return names;
+}
+// every trip away from home, by year
+async function renderTrips() {
+  const el = $('#v-trips'), by = new Map();
+  for (const t of S.trips) await tripPlaces(t);
+  for (const t of [...S.trips].sort((a, b) => a.s < b.s ? 1 : -1)) { const y = t.s.slice(0, 4); if (!by.has(y)) by.set(y, []); by.get(y).push(t); }
+  el.innerHTML = `<h2>Trips</h2><p class="mute"><small>${S.trips.length} trips away from home, from Google Timeline.</small></p>` + [...by].map(([y, ts]) => `<h3>${y} <span class="mute"><small>· ${ts.length} trip${ts.length > 1 ? 's' : ''}</small></span></h3><ol class="trips">${ts.map(t => {
+    const names = S.tripNames.get(t.id) || [];
+    return `<li><a href="#/day/${dayOf(t.s)}"><b>${names.length ? esc(names.join(', ')) : esc(fmtDay(dayOf(t.s), {day: 'numeric', month: 'short'}))}</b><div class="mute"><small>${esc(fmtDay(dayOf(t.s), {day: 'numeric', month: 'short'}))}${dayOf(t.e) > dayOf(t.s) ? '–' + esc(fmtDay(dayOf(t.e), {day: 'numeric', month: 'short'})) : ''} · ${fmtDur(t.d ?? minsBetween(t.s, t.e))} · ${t.km.toLocaleString(LANG)} km away</small></div></a></li>`; }).join('')}</ol>`).join('');
 }
 
 // ---------------------------------------------------------------- day view
