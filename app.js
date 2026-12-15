@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 92, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 93, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -281,6 +281,26 @@ const fmtMoney = n => Math.round(n).toLocaleString(LANG) + ' kr';
 // They belong to the month, not to the day the money happened to leave.
 const BILL_TAGS = /bostad|internet|tv\/film|telefoni|fack|bredband|bankavgift|lån|försäkring|skatt/i;
 const NOT_BILL_TAGS = /^(lunch|livsmedel|restaurang|restarurang|kläder|hemelektronik|hem\/hushåll)/i;
+// a payee's purchases that are a bill by themselves: about once a month, most months, at a steady amount (or a bill category)
+function recurringOf(all) {
+  const list = all.filter(it => !it.pid && !(it.tags || []).some(t => NOT_BILL_TAGS.test(t)));
+  const months = new Map(); for (const it of list) { const m = it.day.slice(0, 7); months.set(m, (months.get(m) || 0) + 1); }
+  if (months.size < 3) return null;
+  const bill = list.some(it => (it.tags || []).some(t => BILL_TAGS.test(t)));
+  const perMonth = median([...months.values()]);
+  const med = median(list.map(amountOf)), steady = list.filter(it => Math.abs(amountOf(it) - med) <= Math.max(25, med * 0.25)).length / list.length;
+  const ms = [...months.keys()].sort(), span = (+ms.at(-1).slice(0, 4) - +ms[0].slice(0, 4)) * 12 + (+ms.at(-1).slice(5) - +ms[0].slice(5)) + 1;
+  if (!(perMonth <= 1.5 && months.size / span >= 0.5 && (bill ? months.size >= 3 : months.size >= 8 && steady >= 0.8))) return null;
+  // a one-off purchase from the same company (a new phone from the phone company) is not the bill
+  return {keep: list.filter(it => bill || Math.abs(amountOf(it) - med) <= Math.max(50, med * 0.4)), med, months: months.size};
+}
+// where Lifelog would put a payee's purchases without your choices
+function autoWhere(list) {
+  const r = recurringOf(list), keep = new Set(r?.keep.map(i => i.id) || []);
+  const k = list.map(it => { if (isBack(it) || CARD_BILL(it) || CASH_TX(it) || isCarTx(it)) return 'other'; if (keep.has(it.id)) return NOT_FIXED(it) && !it.pid ? 'off' : 'bill'; return placelessTx(it) ? 'off' : 'day'; });
+  const n = w => k.filter(x => x === w).length;
+  return n('other') === list.length ? 'other' : ['bill', 'off', 'day'].sort((a, b) => n(b) - n(a))[0];
+}
 function findRecurring() {
   const by = new Map(), BF = S.billFix || {};
   S.recurring = new Set(); S.recurPayee = new Map(); txCatCache.clear(); tagHist = null;
@@ -295,21 +315,12 @@ function findRecurring() {
     if (it.pid || (it.tags || []).some(t => NOT_BILL_TAGS.test(t))) continue;
     if (!by.has(k)) by.set(k, []); by.get(k).push(it);
   }
-  for (const [k, list] of mine) if (BF[k] === true || list.length) S.recurPayee.set(k, {title: list[0].title, med: median(list.map(amountOf)), months: new Set(list.map(i => i.day.slice(0, 7))).size, mine: BF[k] === true ? 'payee' : 'some'});
+  for (const [k, list] of mine) S.recurPayee.set(k, {title: list[0].title, med: median(list.map(amountOf)), months: new Set(list.map(i => i.day.slice(0, 7))).size, mine: BF[k] === true ? 'payee' : 'some'});
   for (const [k, list] of by) {
     if (S.recurPayee.has(k)) continue;
-    const months = new Map(); for (const it of list) { const m = it.day.slice(0, 7); months.set(m, (months.get(m) || 0) + 1); }
-    if (months.size < 3) continue;
-    const bill = list.some(it => (it.tags || []).some(t => BILL_TAGS.test(t)));
-    const perMonth = median([...months.values()]);
-    const med = median(list.map(amountOf)), steady = list.filter(it => Math.abs(amountOf(it) - med) <= Math.max(25, med * 0.25)).length / list.length;
-    const ms = [...months.keys()].sort(), span = (+ms.at(-1).slice(0, 4) - +ms[0].slice(0, 4)) * 12 + (+ms.at(-1).slice(5) - +ms[0].slice(5)) + 1;
-    const regular = months.size / span >= 0.5;
-    if (!(perMonth <= 1.5 && regular && (bill ? months.size >= 3 : months.size >= 8 && steady >= 0.8))) continue;
-    // a one-off purchase from the same company (a new phone from the phone company) is not the bill
-    const keep = list.filter(it => bill || Math.abs(amountOf(it) - med) <= Math.max(50, med * 0.4));
-    for (const it of keep) S.recurring.add(it.id);
-    S.recurPayee.set(k, {title: list[0].title, med, months: months.size});
+    const r = recurringOf(list); if (!r) continue;
+    for (const it of r.keep) S.recurring.add(it.id);
+    S.recurPayee.set(k, {title: list[0].title, med: r.med, months: r.months});
   }
   // what each purchase is to the month: out and about, a bill, paid without a place, or not counted at all
   S.money = new Map(); S.offDay = new Set();
@@ -2524,7 +2535,7 @@ async function openItem(id) {
       return `<div class="linkbox wherebox"><b>Where it belongs</b>
         <div class="seg wseg">${[['day', 'In the timeline'], ['off', 'Off the timeline'], ['bill', 'Bill']].map(([v, l]) => `<button data-where="${v}" class="${v === cur ? 'on' : ''}">${l}</button>`).join('')}</div>
         <div class="seg wseg wscope"><button data-scope="one" class="${who !== 'payee' ? 'on' : ''}">Only this one</button><button data-scope="payee" class="${who === 'payee' ? 'on' : ''}">Every one from “${esc(it.title)}”</button></div>
-        <small class="mute">${say} ${who === 'one' ? 'You set this purchase.' : who === 'payee' ? `You set every purchase from “${esc(it.title)}”.` : 'Lifelog’s own choice.'}${who ? ' <a href="#" id="bAuto">Let Lifelog decide again</a>' : ''}</small></div>`; })();
+        <small class="mute">${say} ${who === 'one' ? 'You set this purchase.' : who === 'payee' ? `You set every purchase from “${esc(it.title)}”.` : 'Lifelog’s own choice.'}${who ? ` <a href="#" id="bAuto">Let Lifelog decide again</a> <span class="mute">(it would say: ${{bill: 'bill', off: 'off the timeline', day: 'in the timeline', other: 'a car cost or not counted'}[autoWhere([...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === bk))]})</span>` : ''}</small></div>`; })();
   modal(`
     ${view ? `<img class="big" src="${view}" alt="">` : ''}
     <div class="mute"><small>${K.i} ${esc(K.l)} · ${fmtDay(it.day)} ${it.allDay ? '' : hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}</small></div>
@@ -2580,8 +2591,7 @@ async function openItem(id) {
     $$('[data-where]', b).forEach(x => x.onclick = () => {
       const payee = $('[data-scope="payee"]', b).classList.contains('on'), v = {day: false, off: 'off', bill: true}[x.dataset.where];
       const what = {day: 'in the timeline', off: 'off the timeline, on the month page', bill: 'a bill, on the month page'}[x.dataset.where];
-      // a choice for the payee replaces what you set on its single purchases; a choice for one purchase leaves the payee's
-      if (payee) delete it.bill;
+      // a choice for the payee replaces what you set on its single purchases (setBill clears and saves them); one for a purchase leaves the payee's
       setBill(payee, v, payee ? `Every purchase from “${it.title}” is now ${what}` : `This purchase is now ${what}`);
     });
     if ($('#bAuto', b)) $('#bAuto', b).onclick = async e => { e.preventDefault(); delete S.billFix[bk]; await dbPut('meta', S.billFix, 'billFix'); await setBill(false, null, 'Lifelog decides again where this belongs'); };
@@ -3139,10 +3149,10 @@ function openBills(start = '') {
     const out = [];
     for (const [k, list] of g) {
       const ks = list.map(i => S.money.get(i.id)), nb = ks.filter(x => x === 'bill').length, no = ks.filter(x => x === 'noplace').length;
-      const now = nb > list.length / 2 ? 'bill' : no > list.length / 2 ? 'off' : ks.every(x => x === 'car' || x === 'back' || x === 'transfer') ? 'other' : 'day';
+      const now = nb >= list.length / 2 ? 'bill' : no >= list.length / 2 ? 'off' : ks.every(x => x === 'car' || x === 'back' || x === 'transfer') ? 'other' : 'day';
       if (BF[k] == null && now === 'day' && !list.some(i => i.bill != null)) continue;
       if (now === 'other' && BF[k] == null) continue;
-      out.push({k, title: list[0].title, n: list.length, med: median(list.map(amountOf)), last: list.map(i => i.day).sort().at(-1) || '', fx: BF[k], some: list.filter(i => i.bill != null).length, now});
+      out.push({k, title: list[0].title, n: list.length, med: median(list.map(amountOf)), last: list.map(i => i.day).sort().at(-1) || '', fx: BF[k], some: list.filter(i => i.bill != null).length, now, auto: autoWhere(list)});
     }
     return out.sort((a, b) => (b.last > a.last ? 1 : -1));
   };
@@ -3154,7 +3164,7 @@ function openBills(start = '') {
     $$('[data-filt]', b).forEach(x => x.classList.toggle('on', x.dataset.filt === filt));
     $('#blList', b).innerHTML = f.slice(0, 300).map(r => `<tr><td><b>${esc(r.title)}</b><div class="mute"><small>${r.n} payment${r.n > 1 ? 's' : ''} · usually ${fmtMoney(r.med)} · last ${r.last}${r.some ? ` · ${r.some} set one by one` : ''}</small></div></td>
       <td><small class="mute">${r.fx != null ? 'set by you' : 'found automatically'}</small></td>
-      <td><select data-k="${esc(r.k)}">${[['auto', `Automatic (${r.now === 'bill' ? 'bill' : r.now === 'off' ? 'off the timeline' : 'in the timeline'})`], ['day', 'In the timeline'], ['off', 'Off the timeline'], ['bill', 'Bill']].map(([v, l]) => `<option value="${v}"${val(r) === v ? ' selected' : ''}>${l}</option>`).join('')}</select></td></tr>`).join('') || '<tr><td class="mute">Nothing found.</td></tr>';
+      <td><select data-k="${esc(r.k)}">${[['auto', `Automatic: ${r.auto === 'bill' ? 'bill' : r.auto === 'off' ? 'off the timeline' : r.auto === 'other' ? 'car cost or not counted' : 'in the timeline'}`], ['day', 'In the timeline'], ['off', 'Off the timeline'], ['bill', 'Bill']].map(([v, l]) => `<option value="${v}"${val(r) === v ? ' selected' : ''}>${l}</option>`).join('')}</select></td></tr>`).join('') || '<tr><td class="mute">Nothing found.</td></tr>';
   };
   const payees = [...new Set([...S.items.values()].filter(i => i.kind === 'transaction').map(i => i.title))].sort();
   modal(`<h2>🧾 Bills and off the timeline</h2>
