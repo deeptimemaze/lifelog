@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 90, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 91, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -3726,7 +3726,14 @@ const mailItems = r => (r.items || []).map(([n, q, a]) => `${q > 1 ? q + ' × ' 
 async function applyMail() {
   S.mailBy = new Map(); S.mailPark = new Map(); const want = new Map(), taken = new Set(); let changed = 0;
   // the spreadsheet's last purchase: parking after it is counted from the receipts (before it, the spreadsheet has EasyPark already)
-  let txEnd = ''; for (const it of S.items.values()) if (it.kind === 'transaction' && it.src === 'transactions' && it.day > txEnd) txEnd = it.day;
+  let txEnd = '', bkA = '', bkZ = '';
+  for (const it of S.items.values()) if (it.kind === 'transaction') {
+    const d = it.payDay || it.day;
+    if (it.src === 'transactions' && d > txEnd) txEnd = d;
+    if (it.src === 'bank') { if (!bkA || d < bkA) bkA = d; if (d > bkZ) bkZ = d; }
+  }
+  // a bank export has the charges too: parked from the day before its first row up to the day before its last (that day's charge comes the day after)
+  const inBank = d => bkA && d >= addDays(bkA, -1) && d < bkZ;
   const CARM = /VEHICLE|TAXI|DRIVING|MOTORCYC/;
   for (const r of Object.values(S.mail || {})) {
     if (r.kind === 'parking' && PARK_SRC.has(r.src)) {
@@ -3741,7 +3748,7 @@ async function applyMail() {
         want.set(id, {ll: null, llSrc: null, tags: [], url: '', created: 0, text: '', kind: 'parking', title: 'Parked', id, src: 'mail', mail: r.ref, day: r.date, t: ft, allDay: false,
           meta: {Start: r.time, 'Paid until': r.end.slice(0, 10) === r.date ? r.end.slice(11) : r.end.replace('T', ' '), Zone: epZone(r), Paid: r.total ? mailMoney(r.total) : 'free', Car: r.car, From: 'your email · ' + MAIL_SRC[r.src]}});
       }
-      if (txEnd && r.date > txEnd && r.total) { const id = 'mail-tx-' + r.ref, a = r.total.toFixed(2) + ' SEK';
+      if (txEnd && r.date > txEnd && !inBank(r.date) && r.total) { const id = 'mail-tx-' + r.ref, a = r.total.toFixed(2) + ' SEK';
         want.set(id, {ll: null, llSrc: null, tags: [], url: '', created: 0, kind: 'transaction', title: MAIL_SRC[r.src], text: a, id, src: 'mail', mail: r.ref, day: r.date, t, allDay: false,
           meta: {Amount: a, Category: 'Bil / Parkering', From: `your ${MAIL_SRC[r.src]} receipt`}}); }
       continue;
@@ -3798,7 +3805,7 @@ async function shiftEasyPark() {
   const carOut = async d => { const r = await dbGet('days', d); return !!r?.a?.some(a => /VEHICLE|TAXI|DRIVING/.test(effMode(a))); };
   let n = 0;
   for (const it of S.items.values()) {
-    if (it.kind !== 'transaction' || it.src !== 'transactions' || !EP_TX.test(it.title || '') || it.link === 'manual' || it.link === 'none') continue;
+    if (it.kind !== 'transaction' || (it.src !== 'transactions' && it.src !== 'bank') || !EP_TX.test(it.title || '') || it.link === 'manual' || it.link === 'none') continue;
     const B = it.payDay || it.day, A = amountOf(it), d1 = addDays(B, -1), d2 = addDays(B, -2), d3 = addDays(B, -3);
     const sig = `${EP_V}|${[d3, d2, d1].map(d => (byDate.get(d) || []).map(r => r.ref).join(',')).join(';')}`;
     if (it.epSig === sig) continue;
