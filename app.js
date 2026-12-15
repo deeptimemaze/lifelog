@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 101, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 102, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1083,6 +1083,18 @@ async function analyzeFiles(files, ctxDay) {
   return out;
 }
 
+// a photo dropped in the Dropbox Inbox: on the day it was taken (its own date, or a date in its name), kept as a
+// small copy (1,600 px and a thumbnail) like one added with "+ Photos". With no date it isn't guessed: not imported.
+async function importInboxPhoto(file) {
+  const [c] = await analyzeFiles([file], null);
+  if (!c?.sure) throw new Error('no date in the photo or its name');
+  try { (await createImageBitmap(file)).close(); } catch { throw new Error('this device can’t open this kind of photo (HEIC needs an iPhone or a Mac)'); }
+  c.id = 'ph-' + fnv(file.name + '|' + file.size + '|' + c.t);       // the same photo dropped twice is one photo
+  const when = fmtDay(dayOf(c.t), {day: 'numeric', month: 'short', year: 'numeric'});
+  if (S.items.has(c.id)) return `already on ${when}`;
+  await saveCandidates([c], false, () => {});
+  return `photo on ${when}`;
+}
 async function saveCandidates(cands, keepOriginal, onProg) {
   let i = 0;
   for (const c of cands) {
