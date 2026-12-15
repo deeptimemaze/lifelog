@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 95, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 96, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1182,10 +1182,10 @@ function route() {
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
   $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === view));
   if (view === 'overview') renderOverview();
-  if (view === 'day') { setDayTab(); S.dayDone = renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || lastDataDay())).then(daySegCount); }
+  if (view === 'day') { setDayTab(); S.dayDone = renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || todayStr())).then(daySegCount); }
   lockScroll();
   $('#navMore')?.classList.toggle('on', view === 'search' || view === 'data');
-  if (view === 'month') renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || lastDataDay()).slice(0, 7));
+  if (view === 'month') renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || todayStr()).slice(0, 7));
   if (view === 'places') renderPlaces();
   if (view === 'search') renderSearch();
   if (view === 'data') renderData();
@@ -1198,12 +1198,6 @@ function route() {
   window.scrollTo(0, 0);
 }
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
-function lastDataDay() {
-  const t = todayStr();
-  if (S.summary[t] || S.byDay.has(t)) return t;
-  const all = [...Object.keys(S.summary), ...S.byDay.keys()].sort();
-  return all[all.length - 1] || t;
-}
 
 // ---------------------------------------------------------------- overview
 // ---------------------------------------------------------------- travel patterns: similar days, similar colours
