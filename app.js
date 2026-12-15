@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 98, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 99, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1459,6 +1459,7 @@ async function renderOverview() {
   }
   const sorted = [...dates].sort(), y0 = +sorted[0].slice(0, 4), y1 = Math.max(+(sorted.filter(d => d <= todayStr()).pop() || sorted[0]).slice(0, 4), new Date().getFullYear());
   const phone = isPhone(), vys = [];
+  if (S.metric === 'km' || S.metric === 'places') S.metric = 'pattern';   // Distance and Places visited are gone: Travel pattern covers them
   const metric = S.metric;
   const vals = sorted.map(d => dayValue(d, metric)).filter(v => v > 0).sort((a, b) => a - b);
   const qt = [0.2, 0.4, 0.6, 0.8].map(p => vals[Math.floor(p * (vals.length - 1))] || 0);
@@ -1480,13 +1481,12 @@ async function renderOverview() {
       const dr = S.drift?.get(ds); if (dr && metric === 'drift') ydrift++;
       const v = dayValue(ds, metric);
       const tip = `${fmtDay(ds, {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'})}${s ? ' · ' + fmtKm(s.km) + ' · ' + s.v + ' places' : ''}${it ? ' · ' + it.length + ' items' : ''}${S.ppSum?.[ds] ? ` · 📷 ${S.ppSum[ds].n} photo locations${s ? '' : ' (no Google Timeline)'}` : ''}${metric === 'drift' && dr ? ` · GPS drift: ${fmtKm(dr.fake)} of fake movement (${dr.n} points, up to ${fmtKm(dr.maxErr)} off)` : ''}`;
-      const own = it && it.some(x => x.kind !== 'transaction');
       const wd = S.wxDays?.[ds]?.d, tcls = metric === 'temp' ? (wd ? 't' + [-10, -5, 0, 5, 10, 15, 20, 25].filter(x => (wd[0] + wd[1]) / 2 > x).length : '') : null;
       const wtip = wd ? ` · ${wxIcon(wd[5])} ${Math.round(wd[0])}°/${Math.round(wd[1])}°${wd[2] >= 0.1 ? ` · ${wd[2].toFixed(1)} mm` : ''}${wd[3] >= 0.1 ? ` · ${wd[3].toFixed(1)} cm snow` : ''}` : '';
       const qd = metric === 'quality' ? S.qual?.[ds] : null, qtip = qd ? ` · data quality ${qd.score}${qd.iss.length ? ' · ' + qd.iss.slice(0, 2).map(x => x.msg).join('; ') : ''}` : '';
       const pt = pat?.[ds], ptip = pt ? ` · ${PAT_TYPES[pt.t].l}${pt.t !== 'work' && pt.t !== 'home' ? ` (${fmtKm(pt.far * 1000)} from home)` : ''}${pt.notes.length ? ' · ' + pt.notes.join(', ') : ''}` : '';
 
-      const cell = `<i data-d="${ds}" title="${esc(tip + ptip + qtip + wtip)}"${pt ? ` style="background:${pt.col}"` : qd ? ` style="background:${qCol(qd.score)}"` : ''} class="${tcls ?? 'l' + level(v)}${own && !['items', 'temp', 'rain', 'snow', 'pattern'].includes(metric) ? ' it' : ''}${!s && S.ppSum?.[ds] && (metric === 'km' || metric === 'places') ? ' ph' : ''}${ds === today ? ' today' : ''}"></i>`;
+      const cell = `<i data-d="${ds}" title="${esc(tip + ptip + qtip + wtip)}"${pt ? ` style="background:${pt.col}"` : qd ? ` style="background:${qCol(qd.score)}"` : ''} class="${tcls ?? 'l' + level(v)}${ds === today ? ' today' : ''}"></i>`;
       cells += cell; if (phone) vlist.push({m: d.getUTCMonth(), dom: d.getUTCDate(), ds, cell});
     }
     years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${metric === 'rain' || metric === 'snow' ? wxYear(y, metric) : metric === 'drift' ? (ydays ? `${ydrift} of ${ydays} days with drift` : '') : (ydays ? ydays + ' days · ' + fmtKm(ykm) : '') + (yph ? `${ydays ? ' · ' : ''}📷 ${yph} more from photos` : '')}</small></span></div>
@@ -1515,11 +1515,11 @@ async function renderOverview() {
   const ykm = new Map(); for (const [d, x] of Object.entries(S.summary)) ykm.set(d.slice(0, 4), (ykm.get(d.slice(0, 4)) || 0) + (x?.km || 0));
   const ymx = Math.max(0, ...ykm.values());
   const perYear = [...ykm].sort((a, b) => b[0] - a[0]).map(([y, m]) => `<a href="#/month/${y}-01">${y}</a><i style="width:${ymx ? (m / ymx * 100).toFixed(1) : 0}%"></i><span>${fmtKm(m)}</span>`).join('');
-  const mets = [['km', 'Distance'], ['places', 'Places visited'], ['pattern', 'Travel pattern'], ['items', 'My items'], ['drift', 'GPS drift'], ['quality', 'Data quality'], ...(Object.keys(S.wxDays || {}).length ? [['temp', 'Temperature'], ['rain', 'Rain'], ['snow', 'Snow']] : [])];
+  const mets = [['pattern', 'Travel pattern'], ['items', 'My items'], ['drift', 'GPS drift'], ['quality', 'Data quality'], ...(Object.keys(S.wxDays || {}).length ? [['temp', 'Temperature'], ['rain', 'Rain'], ['snow', 'Snow']] : [])];
   const legend = `    ${metric === 'pattern' ? `<div class="legend pattern">${Object.entries(PAT_TYPES).map(([k, P]) => `<span title="${esc(P.c)}"><i style="background:hsl(${P.h} ${P.grey ? 10 : 72}% ${P.grey ? 34 : 50}%)"></i> ${P.l}</span>`).join(' ')} <small class="mute">&nbsp;lighter = more travel than usual for that kind of day, shifted shade = another work place or way of travelling</small></div>` :
     metric === 'quality' ? `<div class="legend pattern">${[[100, '95–100'], [90, '85–94'], [75, '70–84'], [60, '50–69'], [30, 'under 50']].map(([v, l]) => `<span><i style="background:${qCol(v)}"></i> ${l}</span>`).join(' ')} <small class="mute">&nbsp;how well the day's sources agree; empty = no timeline</small></div>` :
     metric === 'temp' ? `<div class="legend temp">−10° <span class="cal" style="display:inline-flex;gap:3px">${[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => `<i class="t${i}"></i>`).join('')}</span> 25°+ <small>&nbsp;average of the day's high and low</small></div>` : `
-    <div class="legend ${['drift', 'rain', 'snow'].includes(metric) ? metric : ''}">${metric === 'drift' ? 'no drift' : metric === 'rain' ? 'dry' : metric === 'snow' ? 'no snow' : 'less'} <span class="cal" style="display:inline-flex;gap:3px"><i class="e" style="background:var(--h0)"></i>${[1, 2, 3, 4, 5].map(i => `<i class="l${i}"></i>`).join('')}</span> ${metric === 'drift' ? 'lots of drift' : 'more'} ${!['items', 'temp', 'rain', 'snow'].includes(metric) ? '&nbsp; <i style="background:var(--warn);border-radius:50%"></i> has items' : ''}</div>`}`;
+    <div class="legend ${['drift', 'rain', 'snow'].includes(metric) ? metric : ''}">${metric === 'drift' ? 'no drift' : metric === 'rain' ? 'dry' : metric === 'snow' ? 'no snow' : 'less'} <span class="cal" style="display:inline-flex;gap:3px"><i class="e" style="background:var(--h0)"></i>${[1, 2, 3, 4, 5].map(i => `<i class="l${i}"></i>`).join('')}</span> ${metric === 'drift' ? 'lots of drift' : 'more'}</div>`}`;
   if (phone) {   // two years on one screen, no scrolling; On this day and Trips on pages of their own
     const ys = vys.filter(v => v.has || v.y === y1);
     let i = Math.max(0, ys.findIndex(v => v.y === S.ovYear)); i -= i % 2; S.ovYear = ys[i]?.y;
