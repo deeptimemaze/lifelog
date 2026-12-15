@@ -784,3 +784,78 @@ html.mapfull #dMap{position:fixed!important;inset:0!important;z-index:3000;width
   #v-day.tab-tl #dGraphs{display:none}
   html.mapfull #dMap{top:0!important;padding-top:env(safe-area-inset-top)}
 }
+
+/* ===== The look, after Crate: monospace, square corners, a faint grid, acid yellow for what's on ===== */
+html:root{
+  --mono:ui-monospace,"SF Mono","JetBrains Mono","Cascadia Mono",Menlo,Consolas,"Roboto Mono",monospace;
+  --y:#c6ff00;--p:#e0006e;--az:#0079b8;
+  --bg:#eeeee8;--panel:#fafaf6;--field:#fff;--ink:#0a0a0a;--mute:#5a5a5a;--line:#d6d6ce;--line2:#a3a39b;
+  --acc:#4f7a00;--acc2:#0079b8;--r:0px;--shadow:none;--grid:rgba(0,0,0,.05);
+  --h0:#dfdfd8;--h1:#e4f5b0;--h2:#c4e86a;--h3:#93c41a;--h4:#5f8f00;--h5:#3c5c00;
+}
+html.dark:root{
+  --p:#ff2e88;--az:#00e5ff;
+  --bg:#050505;--panel:#0c0c0c;--field:#000;--ink:#ececec;--mute:#7d7d7d;--line:#1f1f1f;--line2:#3b3b3b;
+  --acc:#c6ff00;--acc2:#00e5ff;--grid:rgba(255,255,255,.035);
+  --h0:#141414;--h1:#2c3a06;--h2:#4f6a05;--h3:#7fa802;--h4:#a6d900;--h5:#c6ff00;
+}
+html:root *,html:root *::before,html:root *::after{border-radius:0!important}
+html:root,html:root body{background:var(--bg);color:var(--ink);font:14px/1.45 var(--mono)}
+html:root body{background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:24px 24px}
+html:root button,html:root input,html:root select,html:root textarea{font-family:var(--mono)}
+html:root ::selection{background:var(--y);color:#000}
+
+/* top bar */
+html:root #top{background:var(--bg);border-bottom:2px solid var(--ink)}
+html:root .brand{font:700 15px/1 var(--mono);text-transform:uppercase;letter-spacing:.16em;display:inline-flex;align-items:center;gap:10px}
+html:root .brand::before{content:"";width:10px;height:10px;background:var(--y);box-shadow:0 0 14px rgba(198,255,0,.55)}
+html:root #top nav a{font:600 11px/1 var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--mute);padding:1.15em .9em}
+html:root #top nav a.on{color:var(--ink);border-bottom:3px solid var(--y);background:none}
+
+/* cards, headings, buttons */
+html:root .card{background:var(--panel);border:1px solid var(--line2);box-shadow:none}
+html:root h2{font:700 15px/1.2 var(--mono);text-transform:uppercase;letter-spacing:.08em}
+html:root h3{font:600 10.5px/1.2 var(--mono);text-transform:uppercase;letter-spacing:.14em;color:var(--mute)}
+html:root button{background:transparent;border:2px solid var(--line2);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.08em}
+html:root button:hover{border-color:var(--y)}
+html:root button.primary{background:var(--y);border-color:var(--y);color:#000}
+html:root input,html:root select,html:root textarea{background:var(--field);border:2px solid var(--line2)}
+html:root a{color:var(--az)}
+
+/* segmented controls: Crate chips */
+html:root .seg{background:transparent!important;padding:0!important;gap:8px;display:flex}
+html:root .seg button{flex:1;border:2px solid var(--line2)!important;background:transparent!important;color:var(--ink)!important;box-shadow:none!important;min-height:38px;font:600 11px/1 var(--mono);text-transform:uppercase;letter-spacing:.1em}
+html:root .seg button.on{background:var(--y)!important;color:#000!important;border-color:var(--y)!important}
+html:root .metric button{border:2px solid var(--line2);background:transparent;font:600 10.5px/1 var(--mono);text-transform:uppercase;letter-spacing:.08em}
+html:root .metric button.on{background:var(--y)!important;color:#000!important;border-color:var(--y)!important;box-shadow:none!important}
+
+/* the day header: photo stays, words go technical */
+html:root .dayhead.hero #dThT{font:700 1.45em/1.15 var(--mono)!important;text-transform:uppercase;letter-spacing:.04em}
+html:root .dayhead.themed #dThT{font-family:var(--mono);text-transform:uppercase;letter-spacing:.04em}
+html:root .dayhead #dThD,html:root .dayhead .dthd{letter-spacing:.18em}
+html:root #v-day.hero-on .dseg{background:rgba(0,0,0,.55)!important;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+html:root #v-day.hero-on .dseg button{border-color:rgba(255,255,255,.35)!important;color:#fff!important}
+html:root #v-day.hero-on .dseg button.on{background:var(--y)!important;color:#000!important;border-color:var(--y)!important}
+
+/* number tiles: framed readouts */
+html:root #dKpi>div:not(.qset){border:1px solid var(--line2)!important;background:var(--panel)!important}
+html:root #dKpi>div{padding:.5em .65em!important}
+html:root #dKpi>div span{font:600 9.5px/1.2 var(--mono);text-transform:uppercase;letter-spacing:.14em;color:var(--mute)}
+html:root #dKpi>div b{font:700 1.45em/1.15 var(--mono);color:var(--ink)}
+html:root #dKpi .qtile.qset{border-color:transparent!important}
+html:root #dKpi .qtile.qset b,html:root #dKpi .qtile.qset span{color:#000!important}
+
+/* map: hard frame */
+html:root .map,html:root #dMap{border:2px solid var(--line2)!important}
+html:root .leaflet-bar a,html:root .mapfullbtn{background:var(--panel)!important;color:var(--ink)!important;border:1px solid var(--line2)!important}
+html:root .graphtab{text-transform:uppercase;letter-spacing:.14em;font:600 10px/1 var(--mono)!important;border:none!important}
+html:root .graphtab i{background:var(--y)!important;height:2px!important}
+
+/* overview cells: square */
+html:root .cal .c,html:root .cal span{border-radius:0!important}
+@media (max-width:640px){
+  html:root .brand{display:none}
+  html:root #top nav a{letter-spacing:.04em;padding:1.2em .62em;font-size:10.5px}
+}
+html:root #toast{background:var(--ink);color:var(--bg);border:none;box-shadow:none}
+html:root #toast button{color:inherit;border-color:currentColor;background:transparent}

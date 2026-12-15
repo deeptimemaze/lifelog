@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 103, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 104, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -5188,7 +5188,7 @@ function applyTheme() {
   const t = S.settings.theme || 'auto', dk = t === 'dark' || (t === 'auto' && darkQ.matches);
   try { localStorage.setItem('lifelog-theme', t); } catch (e) {}
   document.documentElement.classList.toggle('dark', dk);
-  document.querySelector('meta[name=theme-color]').content = dk ? '#1e2227' : '#ffffff';
+  document.querySelector('meta[name=theme-color]').content = dk ? '#050505' : '#eeeee8';
 }
 darkQ.addEventListener?.('change', () => applyTheme());
 async function renderData() {
