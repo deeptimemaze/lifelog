@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 99, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 100, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -2058,7 +2058,158 @@ function renderTheme(date, rec, items) {
   head.className = 'dayhead' + (on ? ` themed th-${t.wx}${t.dusk ? ' th-dusk' : ''}${t.motifs.map(m => ' m-' + m).join('')}` : '');
   $('#dThT').textContent = t.title;
   $('#dThS').textContent = t.sub.join(' · ');
-  $('#dTfx').innerHTML = on ? themeFx(t) : '';
+  $('#dTfx').innerHTML = '';
+  head.classList.toggle('hero', on); $('#v-day').classList.toggle('hero-on', on);
+  if (on) heroStart(date, rec, items, t); else heroStop();
+}
+// ---- The day's picture: a photo you added fills the top of the day and moves slowly; the light follows the
+// weather and the sun at that hour; your route is drawn over it as a trail of light; the photo's own colour
+// tints the page. Days without a photo get a sky for that day's weather and light. Drawn live on this device
+// (a canvas), nothing stored: the photo is already in your files.
+const HERO = {raf: 0, run: 0, vis: true, io: null};
+function heroStop() { cancelAnimationFrame(HERO.raf); HERO.raf = 0; HERO.run++; }
+function heroPhoto(items) {
+  const ph = items.filter(i => i.kind === 'photo' && (i.view || i.blob));
+  return ph.find(i => i.hero) || ph.sort((a, b) => (b.created || 0) - (a.created || 0))[0] || null;
+}
+function heroPalette(src) {   // the photo's main colours (a quick k-means on a 48 × 48 copy) and the one to tint the page with
+  const c = document.createElement('canvas'); c.width = c.height = 48; const g = c.getContext('2d', {willReadFrequently: true}); g.drawImage(src, 0, 0, 48, 48);
+  const d = g.getImageData(0, 0, 48, 48).data, px = []; for (let i = 0; i < d.length; i += 4) px.push([d[i], d[i + 1], d[i + 2]]);
+  let k = [0, 1, 2, 3, 4].map(j => px[Math.floor((j + 0.5) * px.length / 5)]);
+  for (let it = 0; it < 8; it++) {
+    const sm = k.map(() => [0, 0, 0, 0]);
+    for (const p of px) { let b = 0, bd = 1e9; k.forEach((q, j) => { const dd = (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 + (p[2] - q[2]) ** 2; if (dd < bd) { bd = dd; b = j; } }); sm[b][0] += p[0]; sm[b][1] += p[1]; sm[b][2] += p[2]; sm[b][3]++; }
+    k = sm.map((v, j) => v[3] ? [v[0] / v[3], v[1] / v[3], v[2] / v[3]] : k[j]);
+  }
+  return heroAccent(k);
+}
+function heroAccent(k) {
+  const sat = c => { const mx = Math.max(...c), mn = Math.min(...c); return mx ? (mx - mn) / mx * (1 - Math.abs((mx + mn) / 510 - 0.55)) : 0; };
+  const a = [...k].sort((x, y) => sat(y) - sat(x))[0];
+  // light enough to read on the dark scrim and on the page: lift dark colours, keep the hue
+  const l = (Math.max(...a) + Math.min(...a)) / 2, f = l < 150 ? 150 / Math.max(l, 20) : 1;
+  return a.map(v => Math.min(255, Math.round(v * f + 20)));
+}
+// where the sun stood: east (left) in the morning, high at noon, west (right) in the evening
+function heroSun(t, minute) {
+  const w = S.wxDays?.[t.date]?.d, mm = x => x ? +x.slice(0, 2) * 60 + +x.slice(3, 5) : null, sr = mm(w?.[7]) ?? 360, ss = mm(w?.[8]) ?? 1140;
+  const f = Math.max(0.03, Math.min(0.97, (minute - sr) / Math.max(60, ss - sr)));
+  return {x: 0.08 + f * 0.84, y: 0.62 - Math.sin(f * Math.PI) * 0.5, up: minute > sr - 30 && minute < ss + 30};
+}
+// the day's track, flattened and fitted into the upper part of the picture
+function heroRoute(rec, W, H) {
+  let P = rec?.p?.length ? rec.p : [];
+  if (P.length) { const bad = analyzeDrift(rec).bad; P = P.filter((p, i) => !bad.has(i)); }
+  let pts = P.map(p => [p[0], p[1]]);
+  const vis = rec?.v?.length ? dayVisitsOf(rec).map(v => S.places.get(v.pid)?.ll).filter(Boolean) : [];
+  if (pts.length < 2) pts = vis;
+  if (pts.length < 2) return null;
+  const step = Math.max(1, Math.floor(pts.length / 400)); pts = pts.filter((_, i) => i % step === 0);
+  const lat0 = pts.reduce((a, p) => a + p[0], 0) / pts.length, kx = Math.cos(lat0 * Math.PI / 180);
+  const xs = pts.map(p => p[1] * kx), ys = pts.map(p => -p[0]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), span = Math.max(x1 - x0, y1 - y0);
+  if (span * 111 < 0.3) return null;           // stayed in one place: no trail
+  const wide = W / H > 1.6, bx = wide ? [0.56 * W, 0.94 * W] : [0.1 * W, 0.9 * W], by = wide ? [0.14 * H, 0.8 * H] : [0.14 * H, 0.56 * H], sc = Math.min((bx[1] - bx[0]) / Math.max(x1 - x0, 1e-9), (by[1] - by[0]) / Math.max(y1 - y0, 1e-9));
+  const ox = (bx[0] + bx[1]) / 2 - (x0 + x1) / 2 * sc, oy = (by[0] + by[1]) / 2 - (y0 + y1) / 2 * sc;
+  const xy = (la, lo) => [lo * kx * sc + ox, -la * sc + oy];
+  const line = pts.map(p => xy(p[0], p[1]));
+  let len = 0; const acc = [0]; for (let i = 1; i < line.length; i++) { len += Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]); acc.push(len); }
+  const stops = (rec?.v?.length ? dayVisitsOf(rec) : []).filter(v => minsBetween(v.s, v.e) >= 15).map(v => S.places.get(v.pid)?.ll).filter(Boolean).map(ll => {
+    const q = xy(ll[0], ll[1]); let bi = 0, bd = 1e18; line.forEach((p, i) => { const d = (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2; if (d < bd) { bd = d; bi = i; } }); return {p: q, at: len ? acc[bi] / len : 0}; });
+  return {line, acc, len, stops};
+}
+async function heroStart(date, rec, items, t) {
+  heroStop(); const run = HERO.run;
+  const head = $('#v-day .dayhead'), box = $('#dTfx');
+  const ph = heroPhoto(items); head.classList.toggle('photo', !!ph);
+  let img = null;
+  if (ph) { try { const url = await blobURL(ph.view || ph.blob); img = await new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = no; im.src = url; }); } catch { img = null; } }
+  if (run !== HERO.run || S.day !== date) return;
+  head.classList.toggle('photo', !!img);
+  const cv = document.createElement('canvas'); box.innerHTML = ''; box.appendChild(cv);
+  const dpr = Math.min(2, devicePixelRatio || 1), W = cv.width = Math.round(head.clientWidth * dpr), H = cv.height = Math.round(head.clientHeight * dpr);
+  if (!W || !H) return;
+  const cx = cv.getContext('2d'), cs = getComputedStyle(head), dark = document.documentElement.classList.contains('dark');
+  const bg = getComputedStyle(document.body).backgroundColor;
+  // the colour that tints the page
+  // no photo: a sky for the weather and the light (deep enough for white words)
+  const SKY = {sun: ['#1f4e8c', '#d9915a'], cloud: ['#36465a', '#8a97a8'], rain: ['#243246', '#5d6f86'], storm: ['#1d1a2e', '#4b4a66'], snow: ['#4a6582', '#b9c8d8'], fog: ['#56606b', '#a4abb3'], none: ['#2b3a52', '#7d8fa8']};
+  const [sky1, sky2] = t.dusk && t.wx !== 'snow' ? ['#151c38', t.wx === 'sun' ? '#a8566a' : '#4c4a6e'] : SKY[t.wx] || SKY.none;
+  const rgb = c => { const x = document.createElement('canvas').getContext('2d'); x.fillStyle = c; const h = x.fillStyle; return h.startsWith('#') ? [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)) : (h.match(/\d+/g) || [128, 128, 128]).slice(0, 3).map(Number); };
+  const acc = img ? heroPalette(img) : heroAccent([rgb(sky1), rgb(sky2)]);
+  $('#v-day').style.setProperty('--dacc', `rgb(${acc})`);
+  const minute = img && ph && !ph.allDay && ph.t?.length >= 16 ? minOfDay(ph.t, date) : 13 * 60;
+  const sun = heroSun({date}, minute), wx = t.wx, route = heroRoute(rec, W, H);
+  // weather particles, made once
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const parts = wx === 'rain' || wx === 'storm' ? [...Array(wx === 'storm' ? 140 : 90)].map(() => ({x: rnd(), y: rnd(), v: 0.9 + rnd() * 0.6, l: 0.03 + rnd() * 0.05, a: 0.08 + rnd() * 0.16}))
+    : wx === 'snow' ? [...Array(70)].map(() => ({x: rnd(), y: rnd(), v: 0.02 + rnd() * 0.04, r: 1 + rnd() * 3.5, a: 0.35 + rnd() * 0.5, ph: rnd() * 6}))
+    : wx === 'rain' ? [] : [];
+  const beads = wx === 'rain' || wx === 'storm' ? [...Array(18)].map(() => ({x: rnd(), y: rnd(), r: 2 + rnd() * 6, v: 0.004 + rnd() * 0.01})) : [];
+  const grain = document.createElement('canvas'); grain.width = grain.height = 160;
+  { const g = grain.getContext('2d'), id = g.createImageData(160, 160); for (let i = 0; i < id.data.length; i += 4) { const v = Math.random() * 255; id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 20; } g.putImageData(id, 0, 0); }
+  const gpat = cx.createPattern(grain, 'repeat');
+  const cool = wx === 'rain' || wx === 'storm' || wx === 'fog' || wx === 'snow' || t.dusk;
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const draw = ms => {
+    const s = ms / 1000;
+    cx.globalCompositeOperation = 'source-over'; cx.globalAlpha = 1;
+    if (img) {   // the photo: a slow zoom and drift
+      const z = 1.07 + 0.045 * Math.sin(s * 0.1), sc = Math.max(W / img.width, H / img.height) * z, dw = img.width * sc, dh = img.height * sc;
+      cx.drawImage(img, (W - dw) / 2 + Math.sin(s * 0.07) * W * 0.02, (H - dh) / 2 + Math.cos(s * 0.06) * H * 0.02, dw, dh);
+      cx.globalCompositeOperation = 'soft-light'; cx.fillStyle = cool ? 'rgba(70,95,140,.45)' : `rgba(${acc},.3)`; cx.fillRect(0, 0, W, H);
+    } else {     // no photo: that day's sky
+      const g = cx.createLinearGradient(0, 0, W * 0.3, H); g.addColorStop(0, sky1); g.addColorStop(1, sky2); cx.fillStyle = g; cx.fillRect(0, 0, W, H);
+      cx.globalCompositeOperation = 'soft-light';
+      for (let i = 0; i < 3; i++) { const x = W * (0.2 + 0.3 * i + 0.08 * Math.sin(s * 0.05 + i * 2)), y = H * (0.35 + 0.15 * Math.cos(s * 0.04 + i)), r = W * 0.55, gg = cx.createRadialGradient(x, y, 0, x, y, r);
+        gg.addColorStop(0, i % 2 ? 'rgba(255,255,255,.35)' : 'rgba(0,0,0,.25)'); gg.addColorStop(1, 'rgba(0,0,0,0)'); cx.fillStyle = gg; cx.fillRect(0, 0, W, H); }
+    }
+    cx.globalCompositeOperation = 'screen';
+    if ((wx === 'sun' || wx === 'cloud' || wx === 'none') && sun.up) {   // the sun's light, from where it stood
+      const gx = sun.x * W + Math.sin(s * 0.15) * W * 0.02, gy = sun.y * H, br = (wx === 'sun' ? 0.42 : 0.2) + 0.06 * Math.sin(s * 0.5);
+      const gr = cx.createRadialGradient(gx, gy, 0, gx, gy, W * 0.75); gr.addColorStop(0, `rgba(255,236,200,${br})`); gr.addColorStop(0.22, `rgba(${acc},${br * 0.4})`); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      cx.fillStyle = gr; cx.fillRect(0, 0, W, H);
+      if (wx === 'sun') for (let i = 0; i < 5; i++) { const lx = gx + (i - 2) * W * 0.16 - ((s * 10) % (W * 0.16)), a = 0.035 + 0.025 * Math.sin(s * 0.7 + i);
+        cx.fillStyle = `rgba(255,225,180,${a})`; cx.beginPath(); cx.moveTo(gx, gy); cx.lineTo(lx - W * 0.3, H * 1.1); cx.lineTo(lx - W * 0.18, H * 1.1); cx.closePath(); cx.fill(); }
+    }
+    if (wx === 'fog') for (let i = 0; i < 4; i++) { const y = H * (0.2 + i * 0.22), x = ((s * (12 + i * 5) * dpr) % (W * 2)) - W * 0.5, g = cx.createRadialGradient(x, y, 0, x, y, W * 0.7);
+      g.addColorStop(0, 'rgba(230,234,240,.22)'); g.addColorStop(1, 'rgba(230,234,240,0)'); cx.fillStyle = g; cx.fillRect(0, 0, W, H); }
+    cx.globalCompositeOperation = 'source-over';
+    if (parts.length && (wx === 'rain' || wx === 'storm')) {   // fine streaks, not cartoon drops
+      cx.lineWidth = dpr; for (const p of parts) { const y = ((p.y + s * p.v) % 1.1) * H - H * 0.05, x = p.x * W - (y / H) * W * 0.08;
+        cx.strokeStyle = `rgba(220,230,245,${p.a})`; cx.beginPath(); cx.moveTo(x, y); cx.lineTo(x - p.l * W * 0.12, y + p.l * H); cx.stroke(); }
+      for (const b of beads) { const y = ((b.y + s * b.v) % 1) * H, x = b.x * W, r = b.r * dpr, g = cx.createRadialGradient(x - r * 0.3, y - r * 0.3, 0, x, y, r);
+        g.addColorStop(0, 'rgba(255,255,255,.28)'); g.addColorStop(0.7, 'rgba(255,255,255,.05)'); g.addColorStop(1, 'rgba(255,255,255,.15)'); cx.fillStyle = g; cx.beginPath(); cx.arc(x, y, r, 0, 7); cx.fill(); }
+      if (wx === 'storm' && (s % 9) < 0.12) { cx.fillStyle = 'rgba(255,255,255,.18)'; cx.fillRect(0, 0, W, H); }
+    }
+    if (wx === 'snow') for (const p of parts) { const y = ((p.y + s * p.v) % 1.05) * H, x = (p.x + Math.sin(s * 0.5 + p.ph) * 0.01) * W, r = p.r * dpr, g = cx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, `rgba(255,255,255,${p.a})`); g.addColorStop(1, 'rgba(255,255,255,0)'); cx.fillStyle = g; cx.beginPath(); cx.arc(x, y, r, 0, 7); cx.fill(); }
+    if (route) {   // the day's route as a trail of light, drawn along once every 16 seconds, then resting
+      const prog = Math.min(1, (s % 16) / 10), upto = prog * route.len;
+      cx.lineCap = 'round'; cx.lineJoin = 'round';
+      for (const [w, a] of [[10, 0.1], [4.5, 0.22], [1.8, 0.95]]) {
+        cx.strokeStyle = `rgba(${acc},${a})`; cx.lineWidth = w * dpr; cx.beginPath(); let last = null;
+        for (let i = 0; i < route.line.length && route.acc[i] <= upto; i++) { const p = route.line[i]; i ? cx.lineTo(p[0], p[1]) : cx.moveTo(p[0], p[1]); last = p; }
+        cx.stroke();
+        if (last && prog < 1 && w === 10) { const g = cx.createRadialGradient(last[0], last[1], 0, last[0], last[1], 18 * dpr); g.addColorStop(0, 'rgba(255,255,255,.9)'); g.addColorStop(0.35, `rgba(${acc},.5)`); g.addColorStop(1, 'rgba(0,0,0,0)'); cx.fillStyle = g; cx.beginPath(); cx.arc(last[0], last[1], 18 * dpr, 0, 7); cx.fill(); }
+      }
+      route.stops.forEach((st, j) => { if (st.at > prog) return; const ph = (s * 0.8 + j * 0.37) % 2, r = (3 + ph * 7) * dpr;
+        cx.strokeStyle = `rgba(255,255,255,${0.55 * (1 - ph / 2)})`; cx.lineWidth = 1.2 * dpr; cx.beginPath(); cx.arc(st.p[0], st.p[1], r, 0, 7); cx.stroke();
+        cx.fillStyle = 'rgba(255,255,255,.95)'; cx.beginPath(); cx.arc(st.p[0], st.p[1], 2.6 * dpr, 0, 7); cx.fill(); });
+    }
+    // a dark veil for the words, then into the page's own colour: no edge
+    const sc = cx.createLinearGradient(0, H * 0.35, 0, H); sc.addColorStop(0, 'rgba(0,0,0,0)'); sc.addColorStop(0.7, `rgba(0,0,0,${img ? 0.5 : 0.32})`); sc.addColorStop(0.9, `rgba(0,0,0,${img ? 0.45 : 0.25})`); sc.addColorStop(1, bg);
+    cx.fillStyle = sc; cx.fillRect(0, 0, W, H);
+    const tg = cx.createLinearGradient(0, 0, 0, H * 0.25); tg.addColorStop(0, 'rgba(0,0,0,.35)'); tg.addColorStop(1, 'rgba(0,0,0,0)'); cx.fillStyle = tg; cx.fillRect(0, 0, W, H * 0.25);
+    cx.globalCompositeOperation = 'overlay'; cx.save(); cx.translate(-Math.random() * 160, -Math.random() * 160); cx.fillStyle = gpat; cx.fillRect(0, 0, W + 160, H + 160); cx.restore(); cx.globalCompositeOperation = 'source-over';
+  };
+  if (still) { draw(16000); return; }
+  // only while it is on screen
+  HERO.io?.disconnect(); HERO.io = new IntersectionObserver(es => { HERO.vis = es[0].isIntersecting; }); HERO.io.observe(head);
+  const t0 = performance.now();
+  let last = 0;   // 30 frames a second is smooth enough for slow light, and half the battery
+  const loop = now => { if (run !== HERO.run) return; if (now - last >= 32 && HERO.vis && !document.hidden && $('#v-day').classList.contains('on')) { last = now; draw(now - t0 + 4000); } HERO.raf = requestAnimationFrame(loop); };
+  HERO.raf = requestAnimationFrame(loop);
 }
 function openDayMenu() {
   const date = S.day, raw = $('#dRaw'), snap = $('#dSnap');
