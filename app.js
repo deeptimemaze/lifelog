@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 93, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 94, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -2199,7 +2199,7 @@ async function renderDay(date) {
       return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.drive ? '🚦' : v.gps && v.shop ? (CATS[shopCatOf(v)]?.i || '💳') : v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) && !(v.shop && !v.shopAt) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
         ${v.items?.some(i => AUTO_ATTACH.has(i.kind)) ? `<div class="strip">${v.items.filter(i => AUTO_ATTACH.has(i.kind)).map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy" title="${hm(i.t)}">`).join('')}</div>` : ''}
-        ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}${S.mailBy?.has(it.id) ? `<small class="mute">${mailNote(it)}</small>` : ''}${it.payDay || it.epWhy === 'fee' ? `<small class="mute">${epNote(it)}</small>` : ''}${S.rcptByTx.has(it.id) ? ` <small class="mute">🧾 ${hm(it.t)} · ${rcptBrief(S.rcptByTx.get(it.id))}</small>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
+        ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}${S.mailBy?.has(it.id) ? `<small class="mute">${mailNote(it)}</small>` : ''}${it.payDay || it.epWhy === 'fee' ? `<small class="mute">${epNote(it)}</small>` : ''}${it.bookDay ? `<small class="mute">${esc(bookNote(it))}</small>` : ''}${S.rcptByTx.has(it.id) ? ` <small class="mute">🧾 ${hm(it.t)} · ${rcptBrief(S.rcptByTx.get(it.id))}</small>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
     }
     if (e.type === 'act') {
       const a = e.a, M = mode(effMode(a)), iss = checkAct(a), fixed = S.modeFix[actKey(a)];
@@ -2518,6 +2518,15 @@ async function openItem(id) {
   const gk = it.kind === 'transaction' ? shopKey(it.title) : '', geo = gk && S.shopGeo?.[gk]?.ll ? S.shopGeo[gk] : null, nSame = gk ? [...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === gk).length : 0;
   const geoHtml = !gk || it.pid || ta0(it, rec) ? '' : `<div class="linkbox">📍 ${it.llSrc === 'manual' && it.ll ? 'You placed this purchase on the map.' : geo ? `You placed “${esc(it.title)}” on the map${geo.name ? ' at ' + esc(geo.name) : ''}, but no visit that day was near it.` : 'Lifelog doesn\'t know where this shop is.'}
       <div class="btns"><button id="gSet">${it.llSrc === 'manual' || geo ? 'Move on the map' : 'Place on the map'}</button></div></div>`;
+  const away = it.kind === 'transaction' && !it.bookDay ? await awayOf(it) : null;
+  const awayMore = away?.day ? (await Promise.all((S.byDay.get(it.day) || []).filter(o => o !== it && awayPlace(o)).map(async o => [o, await awayOf(o)])))
+    .filter(([, a]) => a?.day === away.day && (a.pid ? a.pid === away.pid : !away.pid && hav(a.ll, away.ll) <= AWAY_M)).map(([o, a]) => ({o, a})) : [];
+  const awayHtml = away ? `<div class="linkbox awaybox">📅 <b>No visit near ${esc(away.name)} on ${esc(shortDay(it.day))}</b>
+      <div><small>${away.day ? `You were there ${esc(shortDay(away.day))}, ${hm(away.v.s.slice(0, 10) < away.day ? away.day + 'T00:00' : away.v.s)}–${dayOf(away.v.e) > away.day ? '→' : hm(away.v.e)}. Banks often book a payment a day or a few after you paid; weekend payments on the next weekday.` : 'Nor in the week before or the two days after. Was it somewhere else?'}</small></div>
+      <div class="btns">${away.day ? `<button class="primary" id="awMove">Move to ${esc(shortDay(away.day))}</button>${awayMore.length ? `<button id="awAll">Move it and the other ${awayMore.length === 1 ? 'one' : awayMore.length} from ${esc(shortDay(it.day))} (${awayMore.map(x => esc(fmtMoney(amountOf(x.o)))).join(', ')})</button>` : ''}` : ''}<button id="awKeep">Keep it on ${esc(shortDay(it.day))}</button>${it.pid ? `<button id="awUnlink">Unlink from ${esc(away.name)}</button>` : ''}</div></div>`
+    : it.bookDay ? `<div class="linkbox">📅 <b>Booked ${esc(fmtDay(it.bookDay))}</b> <span class="mute"><small>· shown on the day you were ${at ? 'at ' + esc(placeName(at.pid)) : 'there'}: banks book a payment a day or a few after you paid</small></span>
+      <div class="btns"><button id="awBack">Move back to ${esc(shortDay(it.bookDay))}</button></div></div>`
+    : it.away === 'keep' && awayPlace({...it, away: null}) ? `<div class="linkbox">📅 <span class="mute"><small>You kept it on this day though no visit was near ${it.pid ? esc(placeName(rootOf(it.pid))) : 'where you placed it'}. <a href="#" id="awAsk">Check again</a></small></span></div>` : '';
   const dups = (S.dupsOf?.get(it.id) || []).map(id => S.items.get(id)).filter(Boolean), dupOfIt = S.items.get(S.dupOf?.get(it.id));
   // other purchases that day at (nearly) the same amount: offered as the same purchase imported twice
   const twins = it.kind !== 'transaction' || dups.length || dupOfIt ? [] : (S.byDay.get(it.day) || []).filter(o => o !== it && o.kind === 'transaction' && Math.abs(amountOf(o) - amountOf(it)) <= Math.max(1, amountOf(it) * 0.01));
@@ -2540,6 +2549,7 @@ async function openItem(id) {
     ${view ? `<img class="big" src="${view}" alt="">` : ''}
     <div class="mute"><small>${K.i} ${esc(K.l)} · ${fmtDay(it.day)} ${it.allDay ? '' : hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}</small></div>
     <h2>${esc(it.title || it.fname || K.l)}</h2>
+    ${awayHtml}
     ${it.payDay ? `<div class="linkbox">🅿️ <b>Charged ${esc(fmtDay(it.payDay))}</b> <span class="mute"><small>· EasyPark charges your card the day after you park, so it's shown on the day you parked${it.epWhy === 'receipts' ? `: your parking receipts for ${it.epCover ? it.epCover.map(d => esc(fmtDay(d, {day: 'numeric', month: 'short'}))).join(' and ') : 'this day'} add up to it${it.epFee ? ' with the monthly 49 kr fee' : ''}` : ': the last day before it that the car was out'}</small></span></div>` : it.epWhy === 'fee' ? `<div class="linkbox">🅿️ <span class="mute"><small>EasyPark’s monthly fee, not a parking</small></span></div>` : ''}
     ${(() => { const r = S.mailBy?.get(it.id); if (!r) return '';
       const head = r.kind === 'event' ? `🎫 <b>${esc(r.title || '')}</b> <span class="mute"><small>· ${r.place ? esc(r.place) + ' · ' : ''}${r.time ? 'starts ' + r.time + ' · ' : ''}${r.total ? 'ticket ' + mailMoney(r.total, r.cur) + ' · ' : ''}${MAIL_SRC[r.src]}</small></span>`
@@ -2599,6 +2609,12 @@ async function openItem(id) {
     $('#iDay', b).onclick = () => { closeModal(); go(toMonth ? '#/month/' + it.day.slice(0, 7) : '#/day/' + it.day); };
     $('#iDel', b).onclick = () => confirmDelete(it);
     if ($('#iPlace', b)) $('#iPlace', b).onclick = e => { e.preventDefault(); openPlace(at.pid); };
+    if ($('#awMove', b)) $('#awMove', b).onclick = async () => { await moveToVisit(it, away); closeModal(); route(); toast(`Moved to ${shortDay(away.day)}, at ${away.name}`); };
+    if ($('#awAll', b)) $('#awAll', b).onclick = async () => { await moveToVisit(it, away); for (const x of awayMore) await moveToVisit(x.o, x.a); closeModal(); route(); toast(`${awayMore.length + 1} purchases moved to ${shortDay(away.day)}, at ${away.name}`); };
+    if ($('#awKeep', b)) $('#awKeep', b).onclick = async () => { it.away = 'keep'; await saveItem(it); openItem(it.id); toast('Kept on this day'); };
+    if ($('#awUnlink', b)) $('#awUnlink', b).onclick = async () => { unlinkItem(it); await saveItem(it); closeModal(); route(); toast('Unlinked'); };
+    if ($('#awBack', b)) $('#awBack', b).onclick = async () => { const d = it.bookDay; await moveToBooked(it); closeModal(); route(); toast(`Back on ${shortDay(d)}`); };
+    if ($('#awAsk', b)) $('#awAsk', b).onclick = async e => { e.preventDefault(); delete it.away; await saveItem(it); openItem(it.id); };
     if ($('#iUnlink', b)) $('#iUnlink', b).onclick = async () => { unlinkItem(it); await saveItem(it); closeModal(); route(); toast('Unlinked'); };
     if ($('#iForget', b)) $('#iForget', b).onclick = async () => { delete S.shopFix[sk]; await dbPut('meta', S.shopFix, 'shopFix'); toast(`New purchases from “${it.title}” won't be linked automatically`); openItem(it.id); };
     if ($('#iLink', b)) $('#iLink', b).onclick = async () => {
@@ -2637,6 +2653,59 @@ function geoKeyFor(title) {
   geoKeyCache.set(k, hit); return hit;
 }
 const geoOf = it => (it.llSrc === 'manual' && it.ll) || S.shopGeo?.[geoKeyFor(it.title)]?.ll || null;
+// "Cross time": a purchase you placed (linked to a visit by you, or put on the map) with no visit near that place on its day.
+// The bank's date is when the payment was booked: weekend and evening payments often a day or a few later. So look for
+// the visit in the week before, then a day or two after, and offer to move the purchase there (the booked day stays on it).
+const AWAY_M = 250, AWAY_LAG = [-1, -2, -3, -4, -5, -6, -7, 1, 2];
+function awayPlace(it) {
+  if (it.kind !== 'transaction' || it.away === 'keep' || S.dupOf?.has(it.id)) return null;
+  if (it.pid && it.link === 'manual') { const P = rootOf(it.pid); return {pid: P, ll: S.places.get(P)?.ll || null, name: placeName(P)}; }
+  if (it.pid || (it.trip && it.trip !== 'none') || it.link === 'none' || S.offDay?.has(it.id)) return null;
+  const ll = geoOf(it); if (!ll) return null;
+  const g = S.shopGeo?.[geoKeyFor(it.title)];
+  return {pid: null, ll, name: it.llSrc === 'manual' ? 'where you placed it' : g?.name || 'where you placed it'};
+}
+async function awayOf(it, get = d => dbGet('days', d)) {
+  const P = awayPlace(it); if (!P || (!P.pid && !P.ll)) return null;
+  const at = async d => { const rec = await get(d); if (!rec?.v) return null;
+    const vs = dayVisitsOf(rec).filter(v => (P.pid && v.pid === P.pid) || (P.ll && S.places.get(v.pid)?.ll && hav(S.places.get(v.pid).ll, P.ll) <= AWAY_M));
+    return vs.sort((a, b) => minsBetween(b.s, b.e) - minsBetween(a.s, a.e))[0] || null; };
+  if (await at(it.day)) return null;
+  for (const k of AWAY_LAG) { const d = addDays(it.day, k), v = await at(d); if (v) return {...P, day: d, v}; }
+  return {...P, day: null, v: null};
+}
+async function moveToVisit(it, a) {
+  if (!it.bookDay) it.bookDay = it.day;
+  it.t = a.v.s.slice(0, 10) === a.day ? a.v.s : a.day + 'T00:00'; it.allDay = false; delete it.away;
+  await saveItem(it);
+  if (!it.pid) { const rec = await dbGet('days', a.day); if (rec) await persistGpsVisits(a.day, rec, o => o === it); indexItems(); }
+}
+async function moveToBooked(it) {
+  const d = it.bookDay; if (!d) return;
+  if (it.link === 'geo' || it.link === 'receipt') { if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; } it.pid = null; delete it.link; delete it.linkWhy; }
+  delete it.bookDay; it.away = 'keep'; it.t = d + 'T00:00'; it.allDay = true;
+  await saveItem(it);
+}
+const bookNote = it => it.bookDay ? ` · booked ${fmtDay(it.bookDay, {weekday: 'short', day: 'numeric', month: 'short'})}` : '';
+const shortDay = d => fmtDay(d, {weekday: 'short', day: 'numeric', month: 'short'});
+// every placed purchase away from its visits: the ones with a visit near in time first
+async function openAway() {
+  modal(`<h2>📅 Purchases away from your visits</h2><p class="mute">Looking…</p>`);
+  const cache = new Map(), get = d => { if (!cache.has(d)) cache.set(d, dbGet('days', d)); return cache.get(d); };
+  const rows = [];
+  for (const it of S.items.values()) { if (!awayPlace(it)) continue; const a = await awayOf(it, get); if (a) rows.push({it, a}); }
+  rows.sort((x, y) => (!!y.a.day - !!x.a.day) || (x.it.day < y.it.day ? 1 : -1));
+  const found = rows.filter(r => r.a.day), lost = rows.filter(r => !r.a.day);
+  const row = r => `<tr><td><a href="#" data-aw="${esc(r.it.id)}"><b>${esc(r.it.title)}</b></a> <small class="mute">${esc(r.it.meta?.Amount || '')}</small><div class="mute"><small>${esc(shortDay(r.it.day))} · ${esc(r.a.name)}${r.a.day ? ` · you were there ${esc(shortDay(r.a.day))}` : ' · no visit near it within a week'}</small></div></td>
+    <td>${r.a.day ? `<button data-awmove="${esc(r.it.id)}">Move</button>` : ''}</td></tr>`;
+  modal(`<h2>📅 Purchases away from your visits</h2>
+    <p class="mute"><small>Purchases you linked to a place or put on the map, where you weren't near that place on the purchase's day. The bank's date is when a payment was booked, often a day or a few after you paid. Move one to the day you were there; it keeps a note of the booked day.</small></p>
+    ${rows.length ? `<table class="mtable"><tbody>${found.map(row).join('')}</tbody></table>${lost.length ? `<details><summary>${lost.length} with no visit near them within a week</summary><table class="mtable"><tbody>${lost.map(row).join('')}</tbody></table></details>` : ''}` : '<p>None: every purchase you placed is on a day you were there.</p>'}`, m => {
+    $$('[data-aw]', m).forEach(x => x.onclick = e => { e.preventDefault(); openItem(x.dataset.aw); });
+    $$('[data-awmove]', m).forEach(x => x.onclick = async () => { const r = rows.find(r => r.it.id === x.dataset.awmove); await moveToVisit(r.it, r.a);
+      x.replaceWith(Object.assign(document.createElement('small'), {className: 'mute', textContent: 'Moved'})); route(); });
+  });
+}
 // where a purchase on its own (not part of a visit) stands with the map: linked to a visit, placed but with no
 // visit nearby that day, bought online or with no place (you said so, or the name says so), or not on the map yet
 const ONLINE_TX = /paypal|google|youtube|kindle|audible|storytel|viaplay|hbo|prime video|patreon|apple\.com|itunes|spotify|netflix|klarna|tradera|amazon|bandcamp|steam|microsoft|dropbox|tidal|ebay|discogs|airbnb|booking\.com|airalo|flickr|\.com\b|www\./i;
@@ -4940,6 +5009,8 @@ async function renderData() {
 
     <div class="card"><h3>Shop locations</h3><p>Purchases are linked to a visit when Lifelog knows where the shop is. Put shops on the map yourself, one purchase at a time or every purchase with the same name, and they link to the visit there. ${Object.keys(S.shopGeo || {}).length} shops placed by you.</p><div class="btns"><button data-geolist>Place shops on the map…</button></div></div>
 
+    <div class="card"><h3>Purchases away from your visits</h3><p>Purchases you linked to a place or put on the map, on a day you weren't near it. Usually the bank booked the payment a day or a few after you paid.</p><div class="btns"><button id="awList">Check…</button></div></div>
+
     <div class="card"><h3>Bills and off the timeline</h3><p>Bills, and purchases with no real place or time (online shopping, gifts, Swish, money paid back), are counted on the month page instead of in the day's timeline. ${S.recurPayee?.size || 0} payees count as bills, ${Object.values(S.billFix || {}).filter(v => v === 'off').length} are off the timeline by your choice.</p><div class="btns"><button data-bills>Manage…</button></div></div>
 
     <div class="card"><h3>Storage</h3>
@@ -4984,6 +5055,7 @@ async function renderData() {
   };
   $('#bkOut').onclick = () => exportBackup($('#bkTl').checked, $('#bkFiles').checked, m => $('#bkProg').textContent = m, {pp: $('#bkPp').checked, wx: $('#bkWx').checked});
   $('#bkInBtn').onclick = () => $('#bkIn').click();
+  if ($('#awList')) $('#awList').onclick = () => openAway();
   $('#bkIn').onchange = async e => { const f = e.target.files[0]; if (f) { try { const msg = await importBackup(f, m => $('#bkProg').textContent = m); $('#bkProg').textContent = msg || ''; toast(msg || 'Backup restored'); } catch (er) { $('#bkProg').textContent = 'Restore failed: ' + er.message; } } };
   const ps = $('#persist'); if (ps) ps.onclick = async () => { const ok = await navigator.storage.persist(); toast(ok ? 'Data protected' : 'The browser declined. On iPhone, add to Home Screen first.'); renderData(); };
   $('#wipe').onclick = async () => {
@@ -5051,7 +5123,8 @@ async function importBackup(file, onProg) {
   }
   if (d.items) { // keep links you made or removed yourself when the same item is imported again
     const keep = d.items.map(n => { const o = S.items.get(n.id);
-      return o && (o.link === 'manual' || o.link === 'none') ? {...n, pid: o.pid, link: o.link, ll: o.ll, llSrc: o.llSrc, t: o.t, allDay: o.allDay} : n; });
+      const mv = o?.bookDay || o?.away ? {bookDay: o.bookDay, away: o.away, t: o.t, day: o.day, allDay: o.allDay} : {};
+      return o && (o.link === 'manual' || o.link === 'none') ? {...n, pid: o.pid, link: o.link, ll: o.ll, llSrc: o.llSrc, t: o.t, allDay: o.allDay, ...mv} : {...n, ...mv}; });
     await dbPutMany('items', keep);
   }
   if (d.shopFix) await dbPut('meta', {...S.shopFix, ...d.shopFix}, 'shopFix');
