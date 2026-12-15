@@ -39,7 +39,6 @@ main{max-width:1400px;margin:0 auto;padding:1em;padding-bottom:max(1em,env(safe-
 .totals{display:flex;flex-wrap:wrap;gap:.5em 1.4em;margin:.2em 0 1em}
 .totals b{font-size:1.25em;display:block}
 .metric{display:flex;gap:.3em;flex-wrap:wrap;margin-bottom:1em}
-.metric button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .ovgrid{display:grid;grid-template-columns:minmax(0,3fr) minmax(260px,1fr);gap:1.5em}
 @media (max-width:900px){.ovgrid{grid-template-columns:1fr}}
 .year{margin-bottom:1.1em}
@@ -638,9 +637,14 @@ button.mini { font-size: .78em; padding: .1em .5em; margin-left: .2em; }
 /* ---- the phone: fixed scale, a bar that fits, a day on one screen, one year at a time */
 .navmore,#dSeg,#dPeek{display:none}
 .seg{display:flex;gap:2px;background:var(--line);border-radius:9px;padding:2px}
-.seg{background:var(--panel);border:1px solid var(--line)}
+.seg{background:var(--seg-track,var(--line));border:none;border-radius:10px;padding:3px}
 html .seg button,html .seg select{flex:1;border:none;background:none;box-shadow:none;border-radius:7px;padding:.4em .5em;color:var(--mute);font-weight:550}
-html .seg button.on,html .seg select.on{background:var(--acc);color:#fff}
+/* the chosen one: a raised pill, a step lighter than the track, in the text colour (no blue) */
+html .seg button.on,html .seg select.on{background:var(--seg-on,var(--panel));color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.14),0 0 0 .5px rgba(0,0,0,.05)}
+html.dark .seg{--seg-track:var(--panel)}
+html.dark .seg button.on,html.dark .seg select.on{--seg-on:var(--line2);box-shadow:0 1px 2px rgba(0,0,0,.45),inset 0 .5px 0 rgba(255,255,255,.08)}
+.metric button.on{background:var(--seg-on,var(--panel));color:var(--ink);border-color:var(--line2,var(--line));box-shadow:0 1px 2px rgba(0,0,0,.14)}
+html.dark .metric button.on{--seg-on:var(--line2);background:var(--line2);color:var(--ink);border-color:var(--line2);box-shadow:0 1px 2px rgba(0,0,0,.45),inset 0 .5px 0 rgba(255,255,255,.08)}
 .moremenu{position:fixed;right:.5em;top:calc(var(--toph,48px) - .2em);z-index:1001;background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);display:flex;flex-direction:column;min-width:9em;padding:.3em}
 .moremenu[hidden]{display:none}
 .moremenu a{padding:.6em .9em;text-decoration:none;color:var(--ink);border-radius:7px}
@@ -739,7 +743,6 @@ ol.otd a,ol.trips a{display:block;padding:.55em .2em;color:inherit;text-decorati
 .dayhead.hero #dThS{font-size:.85em;color:rgba(255,255,255,.82);opacity:1}
 .dayhead.hero #dMonth a{color:rgba(255,255,255,.8)}
 .dayhead.hero input[type=date]{background:rgba(255,255,255,.14);color:#fff}
-#v-day.hero-on #dKpi b{color:var(--dacc,inherit)}
 #v-day.hero-on #dKpi>div{background:none;border-color:transparent;box-shadow:none}
 #v-day.hero-on .s24{background:none;border-color:transparent;box-shadow:none;padding-left:0;padding-right:0}
 @media (max-width:640px){
