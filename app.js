@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 97, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 98, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1123,7 +1123,7 @@ async function saveCandidates(cands, keepOriginal, onProg) {
 const isPhone = () => matchMedia('(max-width:640px)').matches;
 // the phone's year: squares, day after day without breaks, weeks kept in columns; the widest squares that let the whole year fit in two thirds of the screen
 // the phone: a year as two strips, January–June and July–December, weeks across and weekdays down.
-// Months are set apart by a wider gap along their boundary (drawn by monthGaps), not by a line. --cs (the cell size) is set by fitOverview so two years fit the screen.
+// Months are set apart by a thin line along their boundary (drawn by monthGaps). --cs (the cell size) is set by fitOverview so two years fit the screen.
 function phoneHalves(y, list, mNames, sub) {
   const half = h => {
     const days = list.filter(e => (e.m < 6) === (h === 0)); if (!days.length) return '';
@@ -1149,9 +1149,8 @@ function fitOverview(el) {
   }
   $$('.cal.hgrid', el).forEach(monthGaps);
 }
-// where a month begins: one unbroken path in the page's own colour along the boundary (up the column, across
-// above the month's first day, up the next column), widening the gap there so each month reads as its own block.
-// No line is added: nothing bright to flicker against the cells.
+// where a month begins: one unbroken thin line in the middle of the gap along the boundary (up the column, across
+// above the month's first day, up the next column). Soft grey, 1 px, nothing around it: clear without glaring.
 function monthGaps(grid) {
   grid.querySelector('svg.mgap')?.remove();
   const cells = [...grid.children], c0 = cells[0]; if (!c0) return;
@@ -1164,8 +1163,8 @@ function monthGaps(grid) {
     d += r ? `M${x0} ${yb}V${T(r) - h}H${L(c + 1) - h}V${yt}` : `M${x0} ${yb}V${yt}`;
   }
   if (!d) return;
-  const bg = getComputedStyle(document.body).backgroundColor;
-  grid.insertAdjacentHTML('beforeend', `<svg class="mgap" width="${grid.offsetWidth}" height="${grid.offsetHeight}" aria-hidden="true"><path d="${d}" fill="none" stroke="${bg}" stroke-width="${g + 4}" stroke-linejoin="miter"/></svg>`);
+  const ink = getComputedStyle(document.body).getPropertyValue('--mute').trim() || '#8b929c';
+  grid.insertAdjacentHTML('beforeend', `<svg class="mgap" width="${grid.offsetWidth}" height="${grid.offsetHeight}" aria-hidden="true"><path d="${d}" fill="none" stroke="${ink}" stroke-opacity=".8" stroke-width="1" stroke-linejoin="miter" stroke-linecap="square"/></svg>`);
 }
 function phoneSetup() {
   // fixed scale: no pinching or double-tap zoom on the pages (the maps keep theirs)
