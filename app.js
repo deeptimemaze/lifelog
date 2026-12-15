@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 82, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 83, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -167,6 +167,7 @@ const S = {
   shopFix: {},          // normalised shop name -> pid  (purchases from this shop belong to visits there)
   billFix: {},          // normalised payee -> true (always a bill) | false (never a bill); single purchases: it.bill
   shopGeo: {},          // shop name -> {ll, name}: where you placed it on the map (all purchases with that name)
+  parkFix: {},          // 'v:'+visitKey -> 1 parked here | 0 not parking; 'p:'+pid -> 1 every car stop here is parking
 };
 // Items can belong to a visit: it.pid = place, it.link = 'manual' | 'rule' | 'script' | 'none' (unlinked by you)
 const shopKey = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
@@ -482,6 +483,23 @@ function placeCat(p) {
 }
 // Place merging: place.alias = target pid ("I was never here, it was there"), or one visit reassigned.
 const visitKey = v => v.s + '|' + v.e + '|' + v.pid;
+// Parking: a short stop between a drive and a walk (or a walk and a drive) is often just where the car was left.
+// You mark it; it then shows as a line between the trips, not as a place you visited.
+const PARK_CAR = /VEHICLE|TAXI|MOTORCYCL|DRIVING/, ONFOOT = /WALK|RUN|FOOT|CYCL/;
+function parkSide(v, acts) {
+  const before = acts.filter(a => a.e <= v.s).sort((x, y) => x.e < y.e ? 1 : -1)[0], after = acts.filter(a => a.s >= v.e).sort((x, y) => x.s < y.s ? -1 : 1)[0];
+  const near = (x, y) => Math.abs(minsBetween(x, y)) <= 10;
+  if (before && after && near(before.e, v.s) && near(v.e, after.s)) {
+    if (PARK_CAR.test(effMode(before)) && ONFOOT.test(effMode(after))) return {side: 'in', car: before};
+    if (ONFOOT.test(effMode(before)) && PARK_CAR.test(effMode(after))) return {side: 'out', car: after};
+  }
+  return null;
+}
+const parkKey = v => 'v:' + visitKey(v.raws?.[0] || v);
+function isParked(v) {
+  const k = S.parkFix[parkKey(v)]; if (k === 0) return false; if (k === 1) return true;
+  return !!(S.parkFix['p:' + v.pid] && v.parkSide && (v.d ?? minsBetween(v.s, v.e)) <= 30);
+}
 function rootOf(pid) {
   let id = pid;
   for (let i = 0; i < 10; i++) { const p = S.places.get(id); if (!p || !p.alias || p.alias === id) return id; id = p.alias; }
@@ -2029,8 +2047,18 @@ async function renderDay(date) {
     const between = drives.some(a => a.e <= v.s && minsBetween(a.e, v.s) <= 5) && drives.some(a => a.s >= v.e && minsBetween(v.e, a.s) <= 5);
     if (st < '07:00' && dayOf(v.s) === date) { v.drive = true; v.note = `${d} min ${between ? 'between two drives' : 'at ' + st}: a stop on the way, not a visit`; }
   }
+  const shown = rec.a.filter(a => !hidden.has(a));
+  for (const v of vis) {
+    const ps = placeCat(S.places.get(v.pid)) === 'home' || v.gps || v.inferred ? null : parkSide(v, shown);
+    v.parkSide = ps?.side || null;
+    if (!isParked(v)) continue;
+    // in: parked until the car leaves again that day; out: the car was here since it arrived
+    const cars = shown.filter(a => PARK_CAR.test(effMode(a)));
+    const until = ps?.side === 'out' ? null : cars.filter(a => a.s >= v.e).sort((x, y) => x.s < y.s ? -1 : 1)[0]?.s;
+    v.park = {side: ps?.side || 'in', until, rule: S.parkFix[parkKey(v)] !== 1};
+  }
   S.dayVisits = vis;
-  renderDayVisuals(date, rec, vis, hidden, items);
+  renderDayVisuals(date, rec, vis.filter(v => !v.park), hidden, items);
   const entries = [];
   vis.forEach((v, vi) => entries.push({t: v.s < date ? date + 'T00:00' : v.s, type: 'visit', v, vi}));
   for (const a of rec.a) if (!hidden.has(a)) entries.push({t: a.s, type: 'act', a});
@@ -2073,6 +2101,10 @@ async function renderDay(date) {
   const feed = $('#dFeed');
   if (!grouped.length) feed.innerHTML = `<li class="empty">Nothing recorded on this day.</li>`;
   else feed.innerHTML = grouped.map((e, idx) => {
+    if (e.type === 'visit' && e.v.park) {
+      const v = e.v, p = v.park, end = p.until && dayOf(p.until) === date ? hm(p.until) : p.until ? '→' : null;
+      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="parked"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>${p.side === 'out' ? 'Back at the car' : 'Parked'} at ${esc(placeName(v.pid))} · ${hm(v.s)}${p.side !== 'out' && end ? '–' + end : ''}</small></div></li>`;
+    }
     if (e.type === 'visit') {
       const v = e.v;
       const st = v.s < date ? '←' : hm(v.s), en = dayOf(v.e) > date ? '→' : hm(v.e);
@@ -3115,6 +3147,17 @@ async function openPlace(pid, ctx) {
     ${movedHere.length && !ctx?.from ? `<div class="warnbox"><small>This stay includes ${movedHere.length} visit${movedHere.length > 1 ? 's' : ''} that Google placed at ${[...new Set(movedHere.map(x => esc(placeName(x.pid) === placeName(pid) ? 'a nearby spot' : placeName(x.pid))))].join(', ')}.</small>
       ${movedHere.some(x => S.visitFix[visitKey(x)]) ? '<button id="plUndoVisit">Undo for this visit</button>' : ''}</div>` : ''}
     ${kids.length ? `<h3 style="margin-top:1em">Merged into this place</h3><ol class="mergelist">${kids.map(q => `<li>${esc(placeName(q.id) === placeName(pid) ? 'Spot at ' + q.ll[0].toFixed(4) + ', ' + q.ll[1].toFixed(4) : placeName(q.id))} <span class="mute"><small>· ${q.n} visits · ${fmtKm(hav(q.ll, p.ll))} away</small></span> <button data-unmerge="${esc(q.id)}">Undo</button></li>`).join('')}</ol>` : ''}
+    ${ctx && placeCat(p) !== 'home' ? (() => {
+      const k = S.parkFix[parkKey(ctx)], rule = !!S.parkFix['p:' + pid];
+      const scope = `<label><input type="radio" name="pkScope" value="visit" checked> Only this visit (${fmtDay(dayOf(ctx.s), {day: 'numeric', month: 'short', year: 'numeric'})})</label>
+        <label><input type="radio" name="pkScope" value="place"> Every visit here that starts or ends with the car</label>`;
+      if (ctx.park) return `<div class="warnbox park"><small>🅿️ Marked as parking${ctx.park.rule ? ': you said every car stop here is parking' : ''}. It shows as a line between your trips and doesn't count as a place you visited.</small>
+        <div class="btns"><button id="pkNo">Not parking${ctx.park.rule ? ' this time' : ''}</button>${rule ? '<button id="pkRuleOff">Stop for every visit here</button>' : ''}</div></div>`;
+      if (ctx.parkSide && k !== 0) return `<div class="warnbox park"><small>🅿️ Looks like you parked here: ${ctx.parkSide === 'in' ? 'you came by car and walked on' : 'you walked here and drove off'}.</small>
+        <div class="scope">${scope}</div><div class="btns"><button class="primary" id="pkYes">I parked here</button><button id="pkNo">Not parking</button></div></div>`;
+      return `<details class="wasnt"><summary>I parked here</summary><p class="mute"><small>The visit then shows as a line between your trips, not as a place you visited.</small></p>
+        ${ctx.parkSide ? `<div class="scope">${scope}</div>` : ''}<div class="btns"><button id="pkYes">I parked here</button></div></details>`;
+    })() : ''}
     ${ctx ? (() => {
       const splits = [...S.places.values()].filter(q => q.split === pid && !q.alias);
       const st = minOfDay(ctx.raws[0].s, dayOf(ctx.raws[0].s)), a = Math.max(0, st - 60), z = Math.min(1439, st + 60);
@@ -3136,6 +3179,13 @@ async function openPlace(pid, ctx) {
     </details>
     <h3 style="margin-top:1em">Visits</h3>
     <div class="chips">${days.slice(0, 300).map(d => `<a href="#/day/${d}"><button>${d}</button></a>`).join('')}${days.length > 300 ? `<span class="mute">+${days.length - 300} more</span>` : ''}</div>`, b => {
+    const pkSave = async () => { await dbPut('meta', S.parkFix, 'parkFix'); closeModal(); route(); };
+    $('#pkYes', b)?.addEventListener('click', async () => {
+      if ($('input[name="pkScope"]:checked', b)?.value === 'place') { S.parkFix['p:' + pid] = 1; delete S.parkFix[parkKey(ctx)]; } else S.parkFix[parkKey(ctx)] = 1;
+      toast('Marked as parking'); await pkSave();
+    });
+    $('#pkNo', b)?.addEventListener('click', async () => { S.parkFix[parkKey(ctx)] = 0; await pkSave(); });
+    $('#pkRuleOff', b)?.addEventListener('click', async () => { delete S.parkFix['p:' + pid]; if (S.parkFix[parkKey(ctx)] === 0) delete S.parkFix[parkKey(ctx)]; await pkSave(); });
     $('#plEat', b)?.addEventListener('change', async e => { if (e.target.value) p.eatType = e.target.value; else delete p.eatType; await dbPut('places', p); toast(e.target.value ? `${placeName(pid)}: ${EAT_TYPES[e.target.value]}` : 'Worked out again'); });
     $$('.catchips button', b).forEach(btn => btn.onclick = () => { $('#plCat', b).value = CATS[btn.dataset.c].l; $$('.catchips button', b).forEach(x => x.classList.toggle('on', x === btn)); });
     $('#plSave', b).onclick = async () => {
@@ -4700,6 +4750,7 @@ async function importBackup(file, onProg) {
   if (d.modeFix) await dbPut('meta', {...S.modeFix, ...d.modeFix}, 'modeFix');
   if (d.visitFix) await dbPut('meta', {...S.visitFix, ...d.visitFix}, 'visitFix');
   if (d.noLunch) await dbPut('meta', {...S.noLunch, ...d.noLunch}, 'noLunch');
+  if (d.parkFix) await dbPut('meta', {...S.parkFix, ...d.parkFix}, 'parkFix');
   if (rcptList(d.receipts).length) { const m = new Map(rcptList(await dbGet('meta', 'receipts')).map(r => [r.id, r])); for (const r of rcptList(d.receipts)) m.set(r.id, r); await dbPut('meta', Object.fromEntries(m), 'receipts'); }
   if (d.prodGroup) await dbPut('meta', {...((await dbGet('meta', 'prodGroup')) || {}), ...d.prodGroup}, 'prodGroup');
   if (d.photoPts) { onProg('Restoring photo locations…'); await dbPut('meta', {...(S.pp || {}), ...d.photoPts}, 'photoPts'); }
@@ -4732,6 +4783,7 @@ async function loadState() {
   S.wxDays = (await dbGet('meta', 'wxDays')) || {};
   S.pp = (await dbGet('meta', 'photoPts')) || {}; computePpSum();
   S.noLunch = (await dbGet('meta', 'noLunch')) || {};
+  S.parkFix = (await dbGet('meta', 'parkFix')) || {};
   S.billFix = (await dbGet('meta', 'billFix')) || {};
   S.shopGeo = (await dbGet('meta', 'shopGeo')) || {}; geoKeyCache.clear();
   { const d = await dbGet('meta', 'receipts'); S.rcpt = new Map(rcptList(d).map(r => [r.id, r])); if (Array.isArray(d)) await saveReceipts(); }
