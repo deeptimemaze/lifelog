@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Lifelog</title>
 <meta name="theme-color" content="#ffffff">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -27,7 +27,9 @@ document.documentElement.classList.toggle('dark',dk);document.querySelector('met
     <a href="#/places" data-v="places">Places</a>
     <a href="#/search" data-v="search">Search</a>
     <a href="#/data" data-v="data">Data</a>
+    <a href="#" id="navMore" class="navmore">More</a>
   </nav>
+  <div id="moreMenu" class="moremenu" hidden><a href="#/search">Search</a><a href="#/data">Data</a></div>
   <span class="hud"><span id="hud"></span><span id="syncHud"></span></span>
 </header>
 
@@ -43,6 +45,7 @@ document.documentElement.classList.toggle('dark',dk);document.querySelector('met
       <button class="icon" id="dMore" aria-label="More for this day">⋯</button>
       <button class="icon" id="dNext" aria-label="Next day">›</button>
     </div>
+    <div id="dSeg" class="seg dseg"><button data-t="sum" class="on">Summary</button><button data-t="tl">Timeline<span id="dSegN"></span></button></div>
     <div id="dKpi" class="totals"></div>
     <div id="dStrip" class="s24"></div>
     <div class="daybody">
@@ -60,6 +63,7 @@ document.documentElement.classList.toggle('dark',dk);document.querySelector('met
     </div>
   </section>
 
+  <div id="dPeek" aria-hidden="true"><div class="dayhead"><div class="dtitle"><h1></h1><div class="dth"><div class="pt"></div><div class="ps"></div></div></div></div><div class="pkrow"><i></i><i></i><i></i></div><div class="pkmap"></div></div>
   <section id="v-month" class="view"></section>
   <section id="v-groceries" class="view"></section>
 

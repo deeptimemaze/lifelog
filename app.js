@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 86, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 87, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1103,13 +1103,42 @@ async function saveCandidates(cands, keepOriginal, onProg) {
 }
 
 // ---------------------------------------------------------------- routing
+const isPhone = () => matchMedia('(max-width:640px)').matches;
+function phoneSetup() {
+  // fixed scale: no pinching or double-tap zoom on the pages (the maps keep theirs)
+  for (const ev of ['gesturestart', 'gesturechange']) document.addEventListener(ev, e => { if (!e.target.closest?.('.leaflet-container')) e.preventDefault(); }, {passive: false});
+  const setTop = () => document.documentElement.style.setProperty('--toph', $('#top').offsetHeight + 'px');
+  setTop(); addEventListener('resize', setTop);
+  let wasPhone = isPhone();
+  addEventListener('resize', () => { if (isPhone() !== wasPhone) { wasPhone = isPhone(); route(); } });
+  // More: the pages that don't fit the phone's bar
+  $('#navMore').onclick = e => { e.preventDefault(); $('#moreMenu').hidden = !$('#moreMenu').hidden; };
+  $('#moreMenu').onclick = () => { $('#moreMenu').hidden = true; };
+  document.addEventListener('click', e => { if (!e.target.closest('#navMore, #moreMenu')) $('#moreMenu').hidden = true; });
+  // the day: Summary (one screen) or Timeline
+  $('#dSeg').onclick = e => { const t = e.target.closest('button')?.dataset.t; if (t) setDayTab(t); };
+}
+function setDayTab(t) {
+  S.dayTab = t || S.dayTab || 'sum';
+  const vd = $('#v-day'); vd.classList.toggle('tab-sum', S.dayTab === 'sum'); vd.classList.toggle('tab-tl', S.dayTab === 'tl');
+  $$('#dSeg button').forEach(b => b.classList.toggle('on', b.dataset.t === S.dayTab));
+  lockScroll();
+  if (S.dayTab === 'sum' && typeof dMap !== 'undefined' && dMap) setTimeout(() => dMap.invalidateSize(), 30);
+  if (isPhone()) window.scrollTo(0, 0);
+}
+function lockScroll() {   // the day's summary on the phone is one screen: the page doesn't scroll
+  document.documentElement.classList.toggle('lock', isPhone() && $('#v-day').classList.contains('on') && S.dayTab !== 'tl');
+}
+function daySegCount() { const n = $$('#dFeed > li').length; $('#dSegN').textContent = n ? ' · ' + n : ''; }
 function route() {
   const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
   const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries'].includes(v) ? v : 'overview';
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
   $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === view));
   if (view === 'overview') renderOverview();
-  if (view === 'day') renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || lastDataDay()));
+  if (view === 'day') { setDayTab(); S.dayDone = renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || lastDataDay())).then(daySegCount); }
+  lockScroll();
+  $('#navMore')?.classList.toggle('on', view === 'search' || view === 'data');
   if (view === 'month') renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || lastDataDay()).slice(0, 7));
   if (view === 'places') renderPlaces();
   if (view === 'search') renderSearch();
@@ -1370,7 +1399,8 @@ async function renderOverview() {
       <p><a href="#/data"><button class="primary">Import your Google Timeline</button></a></p></div>`;
     return;
   }
-  const sorted = [...dates].sort(), y0 = +sorted[0].slice(0, 4), y1 = Math.max(+sorted[sorted.length-1].slice(0, 4), new Date().getFullYear());
+  const sorted = [...dates].sort(), y0 = +sorted[0].slice(0, 4), y1 = Math.max(+(sorted.filter(d => d <= todayStr()).pop() || sorted[0]).slice(0, 4), new Date().getFullYear());
+  const phone = isPhone(), vys = [];
   const metric = S.metric;
   const vals = sorted.map(d => dayValue(d, metric)).filter(v => v > 0).sort((a, b) => a - b);
   const qt = [0.2, 0.4, 0.6, 0.8].map(p => vals[Math.floor(p * (vals.length - 1))] || 0);
@@ -1384,7 +1414,7 @@ async function renderOverview() {
   const mNames = [...Array(12)].map((_, i) => new Date(Date.UTC(2020, i, 1)).toLocaleDateString(LANG, {month: 'short', timeZone: 'UTC'}));
   for (let y = y1; y >= y0; y--) {
     const jan1 = new Date(Date.UTC(y, 0, 1)), lead = (jan1.getUTCDay() + 6) % 7;
-    let cells = '<i class="e"></i>'.repeat(lead), ykm = 0, ydays = 0, ydrift = 0, yph = 0, months = '';
+    let cells = '<i class="e"></i>'.repeat(lead), ykm = 0, ydays = 0, ydrift = 0, yph = 0, months = '', vcells = '';
     for (let d = new Date(jan1), doy = 0; d.getUTCFullYear() === y; d.setUTCDate(d.getUTCDate() + 1), doy++) {
       const ds = d.toISOString().slice(0, 10), s = S.summary[ds], it = S.byDay.get(ds);
       if (d.getUTCDate() === 1) months += `<span style="grid-column:${Math.floor((doy + lead) / 7) + 1}" data-m="${ds.slice(0, 7)}" class="mlink" title="Summary of ${mNames[d.getUTCMonth()]} ${y}">${mNames[d.getUTCMonth()]}</span>`;
@@ -1397,10 +1427,19 @@ async function renderOverview() {
       const wtip = wd ? ` · ${wxIcon(wd[5])} ${Math.round(wd[0])}°/${Math.round(wd[1])}°${wd[2] >= 0.1 ? ` · ${wd[2].toFixed(1)} mm` : ''}${wd[3] >= 0.1 ? ` · ${wd[3].toFixed(1)} cm snow` : ''}` : '';
       const qd = metric === 'quality' ? S.qual?.[ds] : null, qtip = qd ? ` · data quality ${qd.score}${qd.iss.length ? ' · ' + qd.iss.slice(0, 2).map(x => x.msg).join('; ') : ''}` : '';
       const pt = pat?.[ds], ptip = pt ? ` · ${PAT_TYPES[pt.t].l}${pt.t !== 'work' && pt.t !== 'home' ? ` (${fmtKm(pt.far * 1000)} from home)` : ''}${pt.notes.length ? ' · ' + pt.notes.join(', ') : ''}` : '';
-      cells += `<i data-d="${ds}" title="${esc(tip + ptip + qtip + wtip)}"${pt ? ` style="background:${pt.col}"` : qd ? ` style="background:${qCol(qd.score)}"` : ''} class="${tcls ?? 'l' + level(v)}${own && !['items', 'temp', 'rain', 'snow', 'pattern'].includes(metric) ? ' it' : ''}${!s && S.ppSum?.[ds] && (metric === 'km' || metric === 'places') ? ' ph' : ''}${ds === today ? ' today' : ''}"></i>`;
+      if (phone && d.getUTCDate() === 1) vcells += `${vcells ? '</div></div>' : ''}<div class="vm"><span class="vmh mlink" data-m="${ds.slice(0, 7)}">${mNames[d.getUTCMonth()]}</span><div class="cal vcal">${'<i class="e"></i>'.repeat((d.getUTCDay() + 6) % 7)}`;
+      const cell = `<i data-d="${ds}" title="${esc(tip + ptip + qtip + wtip)}"${pt ? ` style="background:${pt.col}"` : qd ? ` style="background:${qCol(qd.score)}"` : ''} class="${tcls ?? 'l' + level(v)}${own && !['items', 'temp', 'rain', 'snow', 'pattern'].includes(metric) ? ' it' : ''}${!s && S.ppSum?.[ds] && (metric === 'km' || metric === 'places') ? ' ph' : ''}${ds === today ? ' today' : ''}"></i>`;
+      cells += cell; if (phone) vcells += cell;
     }
     years += `<div class="year"><div class="yh"><b>${y}</b><span class="mute"><small>${metric === 'rain' || metric === 'snow' ? wxYear(y, metric) : metric === 'drift' ? (ydays ? `${ydrift} of ${ydays} days with drift` : '') : (ydays ? ydays + ' days · ' + fmtKm(ykm) : '') + (yph ? `${ydays ? ' · ' : ''}📷 ${yph} more from photos` : '')}</small></span></div>
       <div class="months">${months}</div><div class="cal">${cells}</div></div>`;
+    if (phone) vys.push({y, has: ydays || yph || ydrift, html: `<div class="year vyear"><div class="yh"><b>${y}</b><span class="mute"><small>${ydays ? ydays + ' days · ' + fmtKm(ykm) : ''}</small></span></div>
+      <div class="vwd">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(x => `<span>${x}</span>`).join('')}</div>${vcells}</div></div></div>`});
+  }
+  if (phone) {   // the phone: one year at a time, the latest three on tabs, the rest in a list
+    const ys = vys.filter(v => v.has || v.y === y1), sel = ys.find(v => v.y === S.ovYear) || ys[0], top = ys.slice(0, 3), rest = ys.slice(3);
+    S.ovYear = sel?.y;
+    years = `<div class="seg yseg">${top.map(v => `<button data-y="${v.y}" class="${v === sel ? 'on' : ''}">${v.y}</button>`).join('')}${rest.length ? `<select id="ovEarlier" class="${rest.includes(sel) ? 'on' : ''}" aria-label="Earlier years"><option value="">Earlier ▾</option>${rest.map(v => `<option value="${v.y}"${v === sel ? ' selected' : ''}>${v.y}</option>`).join('')}</select>` : ''}</div>${sel?.html || ''}`;
   }
 
   // On this day
@@ -1449,7 +1488,8 @@ async function renderOverview() {
         ${trips ? `<div class="card"><h3>Trips</h3><ol>${trips}</ol></div>` : ''}
       </div>
     </div>`;
-  $('#ovYears', el).onclick = e => { const d = e.target.dataset?.d, m = e.target.dataset?.m; if (d) go('#/day/' + d); else if (m) go('#/month/' + m); };
+  $('#ovYears', el).onclick = e => { const d = e.target.dataset?.d, m = e.target.dataset?.m, y = e.target.dataset?.y; if (y) { S.ovYear = +y; renderOverview(); } else if (d) go('#/day/' + d); else if (m) go('#/month/' + m); };
+  $('#ovEarlier', el)?.addEventListener('change', e => { if (e.target.value) { S.ovYear = +e.target.value; renderOverview(); } });
   $$('.metric button[data-m]', el).forEach(b => b.onclick = () => { S.metric = b.dataset.m; renderOverview(); });
   $('#ovToday', el).onclick = () => go('#/day/' + todayStr());
 }
@@ -2331,24 +2371,49 @@ function wireDay() {
   $('#dNext').onclick = () => go('#/day/' + addDays(S.day, 1));
   $('#dPick').onchange = e => e.target.value && go('#/day/' + e.target.value);
   $('#dMore').onclick = () => openDayMenu();
-  // on a touch screen: swipe left for the next day, right for the one before (the map pans as usual)
+  // on a touch screen: drag the day sideways; the day before or after comes in beside it (the map pans as usual)
+  const vd = $('#v-day'), pk = $('#dPeek'), peekCache = new Map();
   let sw = null;
-  const vd = $('#v-day');
+  async function peekFill(date) {
+    pk.dataset.d = date;
+    const head = $('.dayhead', pk); $('h1', head).textContent = fmtDay(date);
+    let t = peekCache.get(date);
+    if (!t) { const rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []}; t = dayTheme(date, rec, (S.byDay.get(date) || []).filter(i => i.kind !== 'diary')); peekCache.set(date, t); }
+    if (pk.dataset.d !== date) return;
+    head.className = 'dayhead' + (S.settings.dayThemes !== false ? ` themed th-${t.wx}${t.dusk ? ' th-dusk' : ''}` : '');
+    $('.pt', head).textContent = t.title; $('.ps', head).textContent = t.sub.join(' · ');
+  }
+  const place = dx => { const W = innerWidth; vd.style.transform = `translateX(${dx}px)`; pk.style.transform = `translateX(${dx + (dx < 0 ? W : -W)}px)`; };
   vd.addEventListener('touchstart', e => {
-    const t = e.touches[0]; sw = e.touches.length === 1 && !e.target.closest('.map, input, textarea, select, .leaflet-container') ? {x: t.clientX, y: t.clientY, at: Date.now()} : null;
+    const t = e.touches[0];
+    sw = e.touches.length === 1 && !e.target.closest('.map, input, textarea, select, .leaflet-container') ? {x: t.clientX, y: t.clientY, at: Date.now(), lock: null, dir: 0} : null;
   }, {passive: true});
   vd.addEventListener('touchmove', e => {
     if (!sw) return; const dx = e.touches[0].clientX - sw.x, dy = e.touches[0].clientY - sw.y;
-    if (Math.abs(dy) > 30 && Math.abs(dy) > Math.abs(dx)) { sw = null; vd.style.transform = ''; return; }
-    if (Math.abs(dx) > 12) { vd.style.transition = 'none'; vd.style.transform = `translateX(${dx * 0.35}px)`; vd.style.opacity = String(1 - Math.min(.35, Math.abs(dx) / 600)); }
-  }, {passive: true});
-  vd.addEventListener('touchend', e => {
-    const s0 = sw; sw = null; vd.style.transition = 'transform .18s, opacity .18s'; vd.style.transform = ''; vd.style.opacity = '';
-    if (!s0) return; const t = e.changedTouches[0], dx = t.clientX - s0.x, dy = t.clientY - s0.y;
-    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5 || Date.now() - s0.at > 800) return;
-    vd.classList.remove('swl', 'swr'); void vd.offsetWidth; vd.classList.add(dx < 0 ? 'swl' : 'swr');
-    go('#/day/' + addDays(S.day, dx < 0 ? 1 : -1));
+    if (!sw.lock) { if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return; sw.lock = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v'; }
+    if (sw.lock !== 'h') return;
+    e.preventDefault();
+    const dir = dx < 0 ? 1 : -1;
+    if (dir !== sw.dir) { sw.dir = dir; peekFill(addDays(S.day, dir)); pk.classList.add('on'); }
+    vd.style.transition = pk.style.transition = 'none'; place(dx); sw.dx = dx;
+  }, {passive: false});
+  const settle = () => { vd.style.transition = pk.style.transition = 'none'; vd.style.transform = pk.style.transform = ''; pk.classList.remove('on'); };
+  vd.addEventListener('touchend', async e => {
+    const s0 = sw; sw = null; if (!s0 || s0.lock !== 'h') return;
+    const dx = s0.dx || 0, W = innerWidth, v = Math.abs(dx) / Math.max(1, Date.now() - s0.at);
+    const ease = 'transform .24s cubic-bezier(.2,.7,.3,1)';
+    vd.style.transition = pk.style.transition = ease;
+    if (Math.abs(dx) > W * 0.3 || (v > 0.5 && Math.abs(dx) > 40)) {
+      const dir = dx < 0 ? 1 : -1, to = addDays(S.day, dir);
+      place(dir > 0 ? -W : W); pk.style.transform = 'translateX(0)';
+      await new Promise(r => setTimeout(r, 240));
+      vd.style.transition = 'none'; vd.style.visibility = 'hidden'; vd.style.transform = '';
+      go('#/day/' + to); await (S.dayDone || Promise.resolve()).catch(() => {});
+      await new Promise(r => requestAnimationFrame(r));
+      vd.style.visibility = ''; settle();
+    } else { place(0); pk.style.transform = `translateX(${dx < 0 ? W : -W}px)`; setTimeout(settle, 240); }
   });
+  vd.addEventListener('touchcancel', () => { sw = null; vd.style.transition = pk.style.transition = 'transform .2s'; place(0); setTimeout(settle, 200); });
   document.addEventListener('keydown', e => {
     if (!$('#v-day').classList.contains('on') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || !$('#modal').hidden) return;
     if (e.key === 'ArrowLeft') $('#dPrev').click();
@@ -4928,6 +4993,7 @@ async function loadState() {
   if (await applyMail()) indexItems();
 }
 async function boot() {
+  phoneSetup();
   await openDB();
   await loadState();
   cleanBankNames().then(n => { if (n) { toast(`${n} bank purchase${n > 1 ? 's' : ''} now named as before, with their category and address`, 6000); route(); } }).catch(console.error);
