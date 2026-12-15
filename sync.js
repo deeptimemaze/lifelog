@@ -388,8 +388,15 @@ async function syncPush() {
   const last = new Map(); for (const [, c] of rows) { const p = last.get(vk(c)); last.set(vk(c), p && p.b !== undefined ? {...c, b: p.b} : c); }    // the latest of each, based on what was there first
   const changes = [...last.values()];
   await uploadFiles(changes.filter(c => c.s === 'items' && c.v).map(c => c.v));
-  const seq = (SY.st.seq || 0) + 1;
-  await dbxUp(`/changes/${SY.st.dev}/${String(seq).padStart(8, '0')}.lls`, await seal({dev: SY.st.dev, devName: SY.st.devName, seq, at: Date.now(), app: APP_V, changes}), 'add');
+  let seq = (SY.st.seq || 0) + 1;
+  const send = () => seal({dev: SY.st.dev, devName: SY.st.devName, seq, at: Date.now(), app: APP_V, changes}).then(b => dbxUp(`/changes/${SY.st.dev}/${String(seq).padStart(8, '0')}.lls`, b, 'add'));
+  try { await send(); }
+  catch (e) {
+    // the number is taken: this device stopped once between sending and noting it. Go on after the last one it sent
+    if (!/conflict/.test(e.summary || e.message)) throw e;
+    const nums = (await dbxList('/changes/' + SY.st.dev)).map(f => +(f.name.match(/^(\d+)\.lls$/)?.[1] || 0));
+    seq = Math.max(seq, ...nums) + 1; await send();
+  }
   SY.st.seq = seq; await sSave();
   await new Promise((res, rej) => { const t = sdb.transaction('outbox', 'readwrite'); for (const [k] of rows) t.objectStore('outbox').delete(k); t.oncomplete = res; t.onerror = () => rej(t.error); });
   return changes.length;
