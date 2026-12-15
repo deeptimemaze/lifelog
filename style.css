@@ -705,3 +705,7 @@ html .seg button.on,html .seg select.on{background:var(--acc);color:#fff}
 }
 
 .tourbar[hidden]{display:none!important}
+.wseg{margin:.45em 0}
+.wseg button{font-size:.88em}
+.wscope button{font-size:.8em;padding:.25em .5em!important}
+.wherebox small a{white-space:nowrap}
