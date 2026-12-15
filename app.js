@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 96, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 97, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1122,8 +1122,8 @@ async function saveCandidates(cands, keepOriginal, onProg) {
 // ---------------------------------------------------------------- routing
 const isPhone = () => matchMedia('(max-width:640px)').matches;
 // the phone's year: squares, day after day without breaks, weeks kept in columns; the widest squares that let the whole year fit in two thirds of the screen
-// the phone: a year as two strips, January–June and July–December, weeks across and weekdays down,
-// a fine line where a month begins. --cs (the cell size) is set by fitOverview so two years fit the screen.
+// the phone: a year as two strips, January–June and July–December, weeks across and weekdays down.
+// Months are set apart by a wider gap along their boundary (drawn by monthGaps), not by a line. --cs (the cell size) is set by fitOverview so two years fit the screen.
 function phoneHalves(y, list, mNames, sub) {
   const half = h => {
     const days = list.filter(e => (e.m < 6) === (h === 0)); if (!days.length) return '';
@@ -1131,9 +1131,7 @@ function phoneHalves(y, list, mNames, sub) {
     let cells = '', ml = '';
     all.forEach((e, k) => {
       if (!e) { cells += '<i class="e"></i>'; return; }
-      const up = k % 7 ? all[k - 1] : null, left = all[k - 7];
-      const cls = (up && up.m !== e.m ? 'mt ' : '') + (left && left.m !== e.m ? 'ml ' : '');
-      cells += cls ? e.cell.replace('class="', `class="${cls}`) : e.cell;
+      cells += e.cell;
       if (e.dom === 1) ml += `<span class="mlink" data-m="${e.ds.slice(0, 7)}" style="grid-column:${Math.floor(k / 7) + 1}">${mNames[e.m]}</span>`;
     });
     return `<div class="hmonths">${ml}</div><div class="cal hgrid">${cells}</div>`;
@@ -1149,6 +1147,25 @@ function fitOverview(el) {
     if (over <= 0 || cs <= 6) break;
     cs = Math.max(6, cs - Math.max(1, Math.ceil(over / 30)));
   }
+  $$('.cal.hgrid', el).forEach(monthGaps);
+}
+// where a month begins: one unbroken path in the page's own colour along the boundary (up the column, across
+// above the month's first day, up the next column), widening the gap there so each month reads as its own block.
+// No line is added: nothing bright to flicker against the cells.
+function monthGaps(grid) {
+  grid.querySelector('svg.mgap')?.remove();
+  const cells = [...grid.children], c0 = cells[0]; if (!c0) return;
+  const cs = c0.offsetWidth, g = (cells[7]?.offsetLeft ?? c0.offsetLeft + cs + 2) - c0.offsetLeft - cs, h = g / 2;
+  const L = c => c0.offsetLeft + c * (cs + g), T = r => c0.offsetTop + r * (cs + g), yt = T(0) - h, yb = T(6) + cs + h;
+  let d = '';
+  for (let k = 1; k < cells.length; k++) {
+    const a = cells[k - 1].dataset.d, b = cells[k].dataset.d; if (!a || !b || a.slice(5, 7) === b.slice(5, 7)) continue;
+    const c = Math.floor(k / 7), r = k % 7, x0 = L(c) - h;
+    d += r ? `M${x0} ${yb}V${T(r) - h}H${L(c + 1) - h}V${yt}` : `M${x0} ${yb}V${yt}`;
+  }
+  if (!d) return;
+  const bg = getComputedStyle(document.body).backgroundColor;
+  grid.insertAdjacentHTML('beforeend', `<svg class="mgap" width="${grid.offsetWidth}" height="${grid.offsetHeight}" aria-hidden="true"><path d="${d}" fill="none" stroke="${bg}" stroke-width="${g + 4}" stroke-linejoin="miter"/></svg>`);
 }
 function phoneSetup() {
   // fixed scale: no pinching or double-tap zoom on the pages (the maps keep theirs)
