@@ -735,7 +735,6 @@ ol.otd a,ol.trips a{display:block;padding:.55em .2em;color:inherit;text-decorati
 
 /* ---- the day's picture: full width, no frame, the photo or the day's sky drawn on a canvas, fading into the page */
 .dayhead.themed.hero{background:#20262e;border-radius:16px;min-height:12.5em;align-items:flex-end;padding:1em 1.2em 1.5em;color:#fff;--tink:#fff}
-.dayhead.hero.photo{min-height:17em}
 .dayhead.hero .dtfx canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 .dayhead.hero button.icon{align-self:flex-start;color:#fff!important;text-shadow:0 1px 6px rgba(0,0,0,.4)}
 .dayhead.hero h1{font-size:.72em;font-weight:500;letter-spacing:.08em;text-transform:uppercase;color:rgba(255,255,255,.78)!important;opacity:1}
@@ -750,7 +749,38 @@ ol.otd a,ol.trips a{display:block;padding:.55em .2em;color:inherit;text-decorati
   main:has(> #v-day.on.hero-on){padding-left:0;padding-right:0;padding-top:0}
   #v-day.hero-on #dSeg,#v-day.hero-on #dKpi,#v-day.hero-on #dMap,#v-day.hero-on #dStrip,#v-day.hero-on #dWx,#v-day.hero-on #dStats,#v-day.hero-on .feedcol{margin-left:.6rem;margin-right:.6rem}
   #v-day .dayhead.themed.hero{margin:0 0 .2em;border-radius:0;min-height:26vh;padding:.8em 1em 1.3em}
-  #v-day .dayhead.hero.photo{min-height:36vh}
   .dayhead.hero #dThT{font-size:1.7em}
   #v-day.hero-on #dKpi>div{padding:.2em .3em}
+}
+
+/* the picture reaches down behind the Summary / Timeline buttons to the numbers */
+.dayhead.themed.hero{overflow:visible}
+.dayhead.hero .dtfx{border-radius:16px 16px 0 0}
+#v-day.hero-on .dseg{position:relative;z-index:1;background:rgba(0,0,0,.26);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+#v-day.hero-on .dseg button{color:rgba(255,255,255,.72)}
+#v-day.hero-on .dseg button.on{background:rgba(255,255,255,.2);color:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25),inset 0 .5px 0 rgba(255,255,255,.2)}
+#v-day.hero-on #dKpi{position:relative;z-index:1}
+/* the hours and weather graphs: closed until you open them */
+html .graphtab,html.dark .graphtab{display:flex;align-items:center;justify-content:center;gap:.5em;width:100%;margin:.5em 0 0;background:none;border:none;box-shadow:none;color:var(--mute);font-size:.82em;padding:.35em}
+html .graphtab i{width:2.2em;height:4px;border-radius:2px;background:var(--line2,var(--line))}
+#v-day:not(.graphs-open) #dStrip,#v-day:not(.graphs-open) #dWx{display:none}
+/* the map, full screen */
+.mapfullbtn{width:34px;height:34px;padding:0;border-radius:8px;background:var(--panel);color:var(--ink);border:1px solid var(--line2,var(--line));font-size:17px;line-height:1;box-shadow:0 1px 3px rgba(0,0,0,.25);cursor:pointer}
+html.mapfull,html.mapfull body{overflow:hidden}
+html.mapfull #v-day{will-change:auto!important;transform:none!important;overflow:visible!important;animation:none!important}
+html.mapfull #dMap{position:fixed!important;inset:0!important;z-index:3000;width:auto!important;height:auto!important;margin:0!important;border-radius:0!important;max-height:none!important}
+@media (max-width:640px){
+  .dayhead.hero .dtfx{border-radius:0}
+  /* the same height every day, so the map and everything under it never move */
+  #v-day .dayhead.themed.hero{height:max(26vh,12.5em);min-height:0}
+  .dayhead.hero #dThT,.dayhead.hero #dThS{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+  #dKpi>div span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #v-day.tab-sum #dKpi{min-height:3em}   /* a day with nothing to count keeps the room, so the map stays put */
+  #dGraphs{order:5}
+  #dStrip{order:6}
+  #dWx{order:7}
+  #dStats{order:8}
+  .feedcol{order:9}
+  #v-day.tab-tl #dGraphs{display:none}
+  html.mapfull #dMap{top:0!important;padding-top:env(safe-area-inset-top)}
 }

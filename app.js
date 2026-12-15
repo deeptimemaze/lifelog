@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 102, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 103, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1192,12 +1192,20 @@ function phoneSetup() {
   // the day: Summary (one screen) or Timeline
   $('#dSeg').onclick = e => { const t = e.target.closest('button')?.dataset.t; if (t) setDayTab(t); };
 }
+function setGraphs(on) {
+  S.graphs = on; $('#v-day').classList.toggle('graphs-open', on);
+  const b = $('#dGraphs'); if (b) { b.setAttribute('aria-expanded', on); $('span', b).textContent = on ? 'Hide hours and weather' : 'Hours and weather'; }
+  if (typeof dMap !== 'undefined' && dMap) setTimeout(() => dMap.invalidateSize(), 30);
+  if (HERO.args && $('#v-day .dayhead.hero')) requestAnimationFrame(() => heroStart(...HERO.args));
+}
+document.addEventListener('click', e => { if (e.target.closest?.('#dGraphs')) setGraphs(!S.graphs); });
 function setDayTab(t) {
   S.dayTab = t || S.dayTab || 'sum';
   const vd = $('#v-day'); vd.classList.toggle('tab-sum', S.dayTab === 'sum'); vd.classList.toggle('tab-tl', S.dayTab === 'tl');
   $$('#dSeg button').forEach(b => b.classList.toggle('on', b.dataset.t === S.dayTab));
   lockScroll();
   if (S.dayTab === 'sum' && typeof dMap !== 'undefined' && dMap) setTimeout(() => dMap.invalidateSize(), 30);
+  if (HERO.args && S.dayTheme && $('#v-day .dayhead.hero')) requestAnimationFrame(() => heroStart(...HERO.args));
   if (isPhone()) window.scrollTo(0, 0);
 }
 function lockScroll() {   // the day's summary on the phone is one screen: the page doesn't scroll
@@ -1634,9 +1642,20 @@ async function renderTrips() {
 
 // ---------------------------------------------------------------- day view
 let dMap, dLayer;
+function mapFull(on) {
+  on ??= !document.documentElement.classList.contains('mapfull');
+  document.documentElement.classList.toggle('mapfull', on);
+  const b = $('.mapfullbtn'); if (b) { b.textContent = on ? '✕' : '⤢'; b.title = on ? 'Back to the day' : 'Full screen'; b.setAttribute('aria-label', b.title); }
+  if (dMap) setTimeout(() => dMap.invalidateSize(), 60);
+}
+addEventListener('keydown', e => { if (e.key === 'Escape' && document.documentElement.classList.contains('mapfull')) mapFull(false); });
+addEventListener('hashchange', () => { if (document.documentElement.classList.contains('mapfull')) mapFull(false); });
 function ensureDayMap() {
   if (dMap) return;
   dMap = L.map('dMap', {preferCanvas: true, zoomControl: true});
+  new (L.Control.extend({options: {position: 'topright'}, onAdd() {
+    const b = L.DomUtil.create('button', 'mapfullbtn'); b.type = 'button'; b.textContent = '⤢'; b.title = 'Full screen'; b.setAttribute('aria-label', 'Full screen');
+    L.DomEvent.disableClickPropagation(b); L.DomEvent.on(b, 'click', () => mapFull()); return b; }}))().addTo(dMap);
   tiles().addTo(dMap);
   dLayer = L.layerGroup().addTo(dMap);
   dMap.setView([30, 0], 2);
@@ -2075,11 +2094,12 @@ function renderTheme(date, rec, items) {
   if (on) heroStart(date, rec, items, t); else heroStop();
 }
 // ---- The day's picture: a photo you added fills the top of the day and moves slowly; the light follows the
-// weather and the sun at that hour; your route is drawn over it as a trail of light; the photo's own colour
-// tints the page. Days without a photo get a sky for that day's weather and light. Drawn live on this device
+// weather and the sun at that hour. It reaches down behind the Summary / Timeline buttons and fades into the page
+// just above the numbers; the header is the same height with or without a photo, so nothing below moves. Days without a photo get a sky for that day's weather and light. Drawn live on this device
 // (a canvas), nothing stored: the photo is already in your files.
 const HERO = {raf: 0, run: 0, vis: true, io: null};
 function heroStop() { cancelAnimationFrame(HERO.raf); HERO.raf = 0; HERO.run++; }
+addEventListener('resize', () => { clearTimeout(HERO.rt); HERO.rt = setTimeout(() => { if (HERO.args && $('#v-day.on .dayhead.hero')) heroStart(...HERO.args); }, 250); });
 function heroPhoto(items) {
   const ph = items.filter(i => i.kind === 'photo' && (i.view || i.blob));
   return ph.find(i => i.hero) || ph.sort((a, b) => (b.created || 0) - (a.created || 0))[0] || null;
@@ -2108,28 +2128,6 @@ function heroSun(t, minute) {
   const f = Math.max(0.03, Math.min(0.97, (minute - sr) / Math.max(60, ss - sr)));
   return {x: 0.08 + f * 0.84, y: 0.62 - Math.sin(f * Math.PI) * 0.5, up: minute > sr - 30 && minute < ss + 30};
 }
-// the day's track, flattened and fitted into the upper part of the picture
-function heroRoute(rec, W, H) {
-  let P = rec?.p?.length ? rec.p : [];
-  if (P.length) { const bad = analyzeDrift(rec).bad; P = P.filter((p, i) => !bad.has(i)); }
-  let pts = P.map(p => [p[0], p[1]]);
-  const vis = rec?.v?.length ? dayVisitsOf(rec).map(v => S.places.get(v.pid)?.ll).filter(Boolean) : [];
-  if (pts.length < 2) pts = vis;
-  if (pts.length < 2) return null;
-  const step = Math.max(1, Math.floor(pts.length / 400)); pts = pts.filter((_, i) => i % step === 0);
-  const lat0 = pts.reduce((a, p) => a + p[0], 0) / pts.length, kx = Math.cos(lat0 * Math.PI / 180);
-  const xs = pts.map(p => p[1] * kx), ys = pts.map(p => -p[0]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), span = Math.max(x1 - x0, y1 - y0);
-  if (span * 111 < 0.3) return null;           // stayed in one place: no trail
-  const wide = W / H > 1.6, bx = wide ? [0.56 * W, 0.94 * W] : [0.1 * W, 0.9 * W], by = wide ? [0.14 * H, 0.8 * H] : [0.14 * H, 0.56 * H], sc = Math.min((bx[1] - bx[0]) / Math.max(x1 - x0, 1e-9), (by[1] - by[0]) / Math.max(y1 - y0, 1e-9));
-  const ox = (bx[0] + bx[1]) / 2 - (x0 + x1) / 2 * sc, oy = (by[0] + by[1]) / 2 - (y0 + y1) / 2 * sc;
-  const xy = (la, lo) => [lo * kx * sc + ox, -la * sc + oy];
-  const line = pts.map(p => xy(p[0], p[1]));
-  let len = 0; const acc = [0]; for (let i = 1; i < line.length; i++) { len += Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]); acc.push(len); }
-  const stops = (rec?.v?.length ? dayVisitsOf(rec) : []).filter(v => minsBetween(v.s, v.e) >= 15).map(v => S.places.get(v.pid)?.ll).filter(Boolean).map(ll => {
-    const q = xy(ll[0], ll[1]); let bi = 0, bd = 1e18; line.forEach((p, i) => { const d = (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2; if (d < bd) { bd = d; bi = i; } }); return {p: q, at: len ? acc[bi] / len : 0}; });
-  return {line, acc, len, stops};
-}
 async function heroStart(date, rec, items, t) {
   heroStop(); const run = HERO.run;
   const head = $('#v-day .dayhead'), box = $('#dTfx');
@@ -2138,11 +2136,16 @@ async function heroStart(date, rec, items, t) {
   if (ph) { try { const url = await blobURL(ph.view || ph.blob); img = await new Promise((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = no; im.src = url; }); } catch { img = null; } }
   if (run !== HERO.run || S.day !== date) return;
   head.classList.toggle('photo', !!img);
+  HERO.args = [date, rec, items, t];
   const cv = document.createElement('canvas'); box.innerHTML = ''; box.appendChild(cv);
-  const dpr = Math.min(2, devicePixelRatio || 1), W = cv.width = Math.round(head.clientWidth * dpr), H = cv.height = Math.round(head.clientHeight * dpr);
+  const vis = e => e && e.offsetParent !== null && getComputedStyle(e).display !== 'none';
+  const kpi = $('#dKpi'), seg = $('#dSeg'), hb = head.getBoundingClientRect().bottom;
+  const ext = Math.max(0, Math.round(vis(kpi) && kpi.children.length ? kpi.getBoundingClientRect().top - hb : vis(seg) ? seg.getBoundingClientRect().bottom + 10 - hb : 0));
+  box.style.bottom = -ext + 'px';
+  const dpr = Math.min(2, devicePixelRatio || 1), hh = head.clientHeight * dpr, W = cv.width = Math.round(head.clientWidth * dpr), H = cv.height = Math.round((head.clientHeight + ext) * dpr);
   if (!W || !H) return;
   const cx = cv.getContext('2d'), cs = getComputedStyle(head), dark = document.documentElement.classList.contains('dark');
-  const bg = getComputedStyle(document.body).backgroundColor;
+  const bg = getComputedStyle(document.body).backgroundColor, bgc = (bg.match(/[\d.]+/g) || [21, 24, 28]).slice(0, 3).join(',');
   // the colour that tints the page
   // no photo: a sky for the weather and the light (deep enough for white words)
   const SKY = {sun: ['#1f4e8c', '#d9915a'], cloud: ['#36465a', '#8a97a8'], rain: ['#243246', '#5d6f86'], storm: ['#1d1a2e', '#4b4a66'], snow: ['#4a6582', '#b9c8d8'], fog: ['#56606b', '#a4abb3'], none: ['#2b3a52', '#7d8fa8']};
@@ -2151,7 +2154,7 @@ async function heroStart(date, rec, items, t) {
   const acc = img ? heroPalette(img) : heroAccent([rgb(sky1), rgb(sky2)]);
   $('#v-day').style.setProperty('--dacc', `rgb(${acc})`);
   const minute = img && ph && !ph.allDay && ph.t?.length >= 16 ? minOfDay(ph.t, date) : 13 * 60;
-  const sun = heroSun({date}, minute), wx = t.wx, route = heroRoute(rec, W, H);
+  const sun = heroSun({date}, minute), wx = t.wx;
   // weather particles, made once
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const parts = wx === 'rain' || wx === 'storm' ? [...Array(wx === 'storm' ? 140 : 90)].map(() => ({x: rnd(), y: rnd(), v: 0.9 + rnd() * 0.6, l: 0.03 + rnd() * 0.05, a: 0.08 + rnd() * 0.16}))
@@ -2196,22 +2199,13 @@ async function heroStart(date, rec, items, t) {
     }
     if (wx === 'snow') for (const p of parts) { const y = ((p.y + s * p.v) % 1.05) * H, x = (p.x + Math.sin(s * 0.5 + p.ph) * 0.01) * W, r = p.r * dpr, g = cx.createRadialGradient(x, y, 0, x, y, r);
       g.addColorStop(0, `rgba(255,255,255,${p.a})`); g.addColorStop(1, 'rgba(255,255,255,0)'); cx.fillStyle = g; cx.beginPath(); cx.arc(x, y, r, 0, 7); cx.fill(); }
-    if (route) {   // the day's route as a trail of light, drawn along once every 16 seconds, then resting
-      const prog = Math.min(1, (s % 16) / 10), upto = prog * route.len;
-      cx.lineCap = 'round'; cx.lineJoin = 'round';
-      for (const [w, a] of [[10, 0.1], [4.5, 0.22], [1.8, 0.95]]) {
-        cx.strokeStyle = `rgba(${acc},${a})`; cx.lineWidth = w * dpr; cx.beginPath(); let last = null;
-        for (let i = 0; i < route.line.length && route.acc[i] <= upto; i++) { const p = route.line[i]; i ? cx.lineTo(p[0], p[1]) : cx.moveTo(p[0], p[1]); last = p; }
-        cx.stroke();
-        if (last && prog < 1 && w === 10) { const g = cx.createRadialGradient(last[0], last[1], 0, last[0], last[1], 18 * dpr); g.addColorStop(0, 'rgba(255,255,255,.9)'); g.addColorStop(0.35, `rgba(${acc},.5)`); g.addColorStop(1, 'rgba(0,0,0,0)'); cx.fillStyle = g; cx.beginPath(); cx.arc(last[0], last[1], 18 * dpr, 0, 7); cx.fill(); }
-      }
-      route.stops.forEach((st, j) => { if (st.at > prog) return; const ph = (s * 0.8 + j * 0.37) % 2, r = (3 + ph * 7) * dpr;
-        cx.strokeStyle = `rgba(255,255,255,${0.55 * (1 - ph / 2)})`; cx.lineWidth = 1.2 * dpr; cx.beginPath(); cx.arc(st.p[0], st.p[1], r, 0, 7); cx.stroke();
-        cx.fillStyle = 'rgba(255,255,255,.95)'; cx.beginPath(); cx.arc(st.p[0], st.p[1], 2.6 * dpr, 0, 7); cx.fill(); });
-    }
-    // a dark veil for the words, then into the page's own colour: no edge
-    const sc = cx.createLinearGradient(0, H * 0.35, 0, H); sc.addColorStop(0, 'rgba(0,0,0,0)'); sc.addColorStop(0.7, `rgba(0,0,0,${img ? 0.5 : 0.32})`); sc.addColorStop(0.9, `rgba(0,0,0,${img ? 0.45 : 0.25})`); sc.addColorStop(1, bg);
-    cx.fillStyle = sc; cx.fillRect(0, 0, W, H);
+    // a dark veil behind the words, then a long, eased fade into the page's own colour: no edge
+    const vl = cx.createLinearGradient(0, hh * 0.3, 0, H), va = img ? 0.48 : 0.3, yv = y => Math.max(0, Math.min(1, (y - hh * 0.3) / (H - hh * 0.3)));
+    vl.addColorStop(0, 'rgba(0,0,0,0)'); vl.addColorStop(yv(hh * 0.75), `rgba(0,0,0,${va})`); vl.addColorStop(yv(hh), `rgba(0,0,0,${va * 0.8})`); vl.addColorStop(1, 'rgba(0,0,0,0)');
+    cx.fillStyle = vl; cx.fillRect(0, 0, W, H);
+    const y0 = hh * (dark ? 0.5 : 0.9), fd = cx.createLinearGradient(0, y0, 0, H);
+    for (let i = 0; i <= 10; i++) { const f = i / 10; fd.addColorStop(f, `rgba(${bgc},${(f * f * (3 - 2 * f)).toFixed(3)})`); }
+    cx.fillStyle = fd; cx.fillRect(0, y0, W, H - y0);
     const tg = cx.createLinearGradient(0, 0, 0, H * 0.25); tg.addColorStop(0, 'rgba(0,0,0,.35)'); tg.addColorStop(1, 'rgba(0,0,0,0)'); cx.fillStyle = tg; cx.fillRect(0, 0, W, H * 0.25);
     cx.globalCompositeOperation = 'overlay'; cx.save(); cx.translate(-Math.random() * 160, -Math.random() * 160); cx.fillStyle = gpat; cx.fillRect(0, 0, W + 160, H + 160); cx.restore(); cx.globalCompositeOperation = 'source-over';
   };
