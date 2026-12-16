@@ -36,6 +36,7 @@ const CATS = {
   bank:{i:'🏧',l:'Bank / ATM'}, diy:{i:'🔨',l:'Hardware / DIY'}, electronics:{i:'🖥',l:'Electronics'}, clothes:{i:'👕',l:'Clothing / shoes'},
   furniture:{i:'🛋',l:'Home / furniture'}, games:{i:'🎲',l:'Games / toys'}, fastfood:{i:'🍔',l:'Fast food'}, sights:{i:'📸',l:'Sights / landmark'},
   friends:{i:'👥',l:'Friends'}, family:{i:'👪',l:'Family'},
+  photo:{i:'📷',l:'Camera shop'}, art:{i:'🎨',l:'Art supplies'}, watches:{i:'⌚',l:'Watches / jeweller'}, optician:{i:'👓',l:'Optician'},
   health:{i:'🏥',l:'Health'}, school:{i:'🎓',l:'School'}, worship:{i:'⛪',l:'Church / worship'}, work:{i:'💼',l:'Work'},
   home:{i:'🏠',l:'Home'}, other:{i:'📍',l:'Other'},
 };
@@ -43,10 +44,10 @@ const cat = c => c ? (CATS[c] || {i:'🏷', l:c}) : null;
 // visit groups for the day timeline: each has its own hue, and a badge shape
 const VGROUPS = {
   home: ['home'], work: ['work'], food: ['restaurant', 'cafe', 'bar', 'fastfood'], grocery: ['grocery', 'alcohol'],
-  shop: ['shop', 'records', 'books', 'secondhand', 'electronics', 'clothes', 'furniture', 'games', 'diy'],
+  shop: ['shop', 'records', 'books', 'secondhand', 'electronics', 'clothes', 'furniture', 'games', 'diy', 'photo', 'art', 'watches'],
   culture: ['museum', 'gallery', 'music', 'cinema', 'theatre', 'sights', 'library'], nature: ['park', 'beach', 'sport'],
   travel: ['hotel', 'airport', 'station', 'fuel', 'car', 'parking'], people: ['friends', 'family'],
-  service: ['beauty', 'pharmacy', 'dentist', 'health', 'bank', 'school', 'worship'],
+  service: ['beauty', 'pharmacy', 'dentist', 'optician', 'health', 'bank', 'school', 'worship'],
 };
 const VGROUP_OF = Object.fromEntries(Object.entries(VGROUPS).flatMap(([g, cs]) => cs.map(c => [c, g])));
 const VG_STYLE = {home: [220, 18, 'Home'], work: [205, 75, 'Work'], food: [32, 90, 'Food & drink'], grocery: [78, 70, 'Grocery'], shop: [318, 75, 'Shopping'],
@@ -60,7 +61,7 @@ function osmCat(c, t) {
   const k = c + '/' + t;
   const M = [[/shop\/(alcohol|wine|beverages)/,'alcohol'],[/amenity\/fast_food/,'fastfood'],[/shop\/(second_hand|charity|antiques)/,'secondhand'],[/amenity\/fuel/,'fuel'],
     [/shop\/(car_repair|tyres|car_parts)|amenity\/car_wash/,'car'],[/amenity\/(parking|parking_entrance)/,'parking'],
-    [/shop\/(hairdresser|beauty|cosmetics|perfumery)/,'beauty'],[/amenity\/pharmacy|shop\/chemist/,'pharmacy'],[/amenity\/dentist/,'dentist'],
+    [/shop\/(hairdresser|beauty|cosmetics|perfumery)/,'beauty'],[/amenity\/pharmacy|shop\/chemist/,'pharmacy'],[/amenity\/dentist/,'dentist'],[/shop\/optician/,'optician'],[/shop\/(photo|camera)/,'photo'],[/shop\/(art|craft)/,'art'],[/shop\/(watches|jewelry)/,'watches'],
     [/amenity\/library/,'library'],[/amenity\/(bank|atm|bureau_de_change)/,'bank'],[/shop\/(doityourself|hardware|trade|paint)/,'diy'],
     [/shop\/(electronics|computer|mobile_phone|hifi)/,'electronics'],[/shop\/(clothes|shoes|fashion|boutique|sports)/,'clothes'],
     [/shop\/(furniture|interior_decoration|houseware|frame|kitchen)/,'furniture'],[/shop\/(games|toys|hobby|model|video_games|anime)/,'games'],
@@ -134,7 +135,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 110, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 111, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -452,7 +453,7 @@ function findDuplicates() {
   }
 }
 function indexItems() {
-  S.qual = null;
+  S.qual = null; placeBuyMap = null;
   S.byDay = new Map(); usualCache.clear();
   findDuplicates(); buildNames();
   for (const it of S.items.values()) {
@@ -524,6 +525,8 @@ const NAME_CATS = [
   ['secondhand', /myrorna|stadsmission|erikshj[aä]lpen|r[oö]da korset|second ?hand|kupan|l[aä]karmissionen|emmaus|bj[oö]rk[aå]|loppis|antik|vintage|skopan|fyndet|[aå]tervinningen|thrift|goodwill/i],
   ['fuel', /circle ?k|okq8|preem|\bst1\b|\bingo\b|\bshell\b|\bcng\b|bensin|tankstation|gas station|\bq8\b|statoil|uno-?x|\besso\b/i],
   ['car', /biltv[aä]tt|bilverkstad|mekonomen|bilia|besiktning|bilprovning|carglass|d[aä]ckia|vianor|car wash|torvalla bil/i],
+  ['sport', /nordic wellness|friskis|\bsats\b|actic|\bgym\b|fitness|simhall|badhus|eriksdalsbadet/i],
+  ['optician', /synsam|specsavers|\boptik/i], ['pharmacy', /apotek|kronans|hjärtat|lloyds apotek/i], ['dentist', /tandl[aä]k|folktandv|tandv[aå]rd|\bdental\b/i],
   ['parking', /parkering|parking|p-hus|easypark|betala p\b/i],
   ['beauty', /fris[oö]r|hair|barber|nails?\b|\bkicks\b|sk[oö]nhet|beauty|salong|\bspa\b|cleancut/i],
   ['pharmacy', /apotek|pharmacy|kronans|lloyds|hj[aä]rtat|\bcvs\b|walgreens/i],
@@ -544,9 +547,29 @@ function nameCat(name) {
   if (!nameCatCache.has(name)) nameCatCache.set(name, NAME_CATS.find(([, re]) => re.test(name))?.[0] || null);
   return nameCatCache.get(name);
 }
-function placeCat(p) {
+function placeCatOwn(p) {
   if (!p) return null;
   return p.cat || p.g?.cat || (/HOME/.test(p.type) ? 'home' : /WORK/.test(p.type) ? 'work' : null) || nameCat(p.name || p.g?.name);
+}
+function placeCat(p) { return !p ? null : placeCatOwn(p) || placeBuy().get(p.id)?.c || null; }
+// a place without a kind takes the one most of what you paid there says (a record shop, a pharmacy); never over one you or the map gave it
+let placeBuyMap = null, placeBuyBusy = false;
+function placeBuy() {
+  if (placeBuyMap) return placeBuyMap;
+  if (placeBuyBusy || !S.items || !S.money) return new Map();
+  placeBuyBusy = true;
+  try {
+    const by = new Map();
+    for (const it of S.items.values()) {
+      if (it.kind !== 'transaction' || !it.pid || S.dupOf?.has(it.id)) continue;
+      const pid = rootOf(it.pid), pl = S.places.get(pid); if (!pl || placeCatOwn(pl)) continue;
+      const k = lineKind(spendBox(it)); if (!by.has(pid)) by.set(pid, []); by.get(pid).push(k);
+    }
+    placeBuyMap = new Map();
+    for (const [pid, ks] of by) { const n = new Map(); for (const k of ks) if (k) n.set(k, (n.get(k) || 0) + 1);
+      const [c, m] = [...n].sort((a, b) => b[1] - a[1])[0] || []; if (c && m / ks.length >= 0.6) placeBuyMap.set(pid, {c, n: m, of: ks.length}); }
+  } finally { placeBuyBusy = false; }
+  return placeBuyMap;
 }
 // Place merging: place.alias = target pid ("I was never here, it was there"), or one visit reassigned.
 const visitKey = v => v.s + '|' + v.e + '|' + v.pid;
@@ -1752,7 +1775,7 @@ const NAME_CAT2 = [['cash', /^(automatuttag|bankomat|uttag)\b/i], ['fees', /bank
   ['gifts', /greenpeace|unicef|röda korset insamling|läkare utan gränser|wwf/i], ['subscriptions', /spotify|netflix|hbo|disney|youtube|tidal|viaplay|tele2|telia|telenor|halebop|comviq/i]];
 const PLACE_CAT2 = {grocery: 'groceries', alcohol: 'alcohol', restaurant: 'eating', cafe: 'eating', fastfood: 'eating', bar: 'eating', records: 'records', clothes: 'clothes',
   furniture: 'home', diy: 'home', electronics: 'electronics', games: 'hobbies', books: 'hobbies', museum: 'culture', cinema: 'culture', theatre: 'culture', music: 'culture', sights: 'culture',
-  gallery: 'culture', pharmacy: 'health', dentist: 'health', health: 'health', hotel: 'travel', airport: 'travel', station: 'travel', fuel: 'car', car: 'car', parking: 'car'};
+  gallery: 'culture', pharmacy: 'health', dentist: 'health', optician: 'health', health: 'health', photo: 'electronics', art: 'hobbies', watches: 'hobbies', sport: 'culture', hotel: 'travel', airport: 'travel', station: 'travel', fuel: 'car', car: 'car', parking: 'car'};
 const catText = it => (it.meta?.Category || '').trim() || (it.tags || []).join(' / ');
 const txCatCache = new Map();
 // {cat, src: 'you' | 'category' | 'name' | 'place' | 'shop' | 'none', from}
@@ -1766,7 +1789,7 @@ function txCat(it) {
   else if (tag && tag !== (it.meta?.Category || '').split(' / ')[0] && it.tagBy === 'you') { const m = CAT_RULES.find(([, re]) => re.test(tag)); if (m) r = {cat: m[0], src: 'you', from: tag}; }
   if (!r && c) { const m = CAT_RULES.find(([, re]) => re.test(c)); if (m) r = {cat: m[0], src: 'category', from: c}; }
   if (!r) { const m = NAME_CAT2.find(([, re]) => re.test(it.title || '')); if (m) r = {cat: m[0], src: 'name', from: c}; }
-  if (!r) { const pc = it.pid ? placeCat(S.places.get(rootOf(it.pid))) : nameCat(it.title); if (PLACE_CAT2[pc]) r = {cat: PLACE_CAT2[pc], src: 'place', from: c}; }
+  if (!r) { const pc = it.pid ? placeCatOwn(S.places.get(rootOf(it.pid))) : nameCat(it.title); if (PLACE_CAT2[pc]) r = {cat: PLACE_CAT2[pc], src: 'place', from: c}; }
   if (!r) r = {cat: 'other', src: c ? 'category' : 'none', from: c};
   txCatCache.set(it.id, r); return r;
 }
@@ -1848,8 +1871,59 @@ const BOXES = {
   eatout: {l: 'Eating out', s: 'sat down somewhere', subs: ['Restaurants', 'Pubs and bars', 'Cafés']},
   car: {l: 'Car', s: 'wherever it was paid', subs: [...CAR_SUBS.map(c => c[0]), 'Other']},
   family: {l: 'Family', s: 'Sigge and Ivan', subs: ['Sigge', 'Ivan', 'Gifts for Sigge', 'Gifts for Ivan', 'Kids']},
-  rest: {l: 'Everyday and the rest', s: 'food at home, travel, outings', subs: ['Groceries', 'Alcohol', 'Travel and transport', 'Culture and outings', 'Health', 'Gifts and donations', 'Paid for others', 'Fees and tax', 'Other']}};
-const BOX_ORDER = ['fixed', 'digital', 'things', 'lunch', 'takeaway', 'eatout', 'car', 'family', 'rest'];
+  health: {l: 'Health', s: 'care and medicine', subs: ['Pharmacy', 'Dentist', 'Healthcare', 'Glasses']},
+  travel: {l: 'Travel', s: 'getting around, staying away', subs: ['Public transport', 'Taxi', 'Flights', 'Hotels', 'Holiday, other']},
+  culture: {l: 'Culture and outings', s: 'tickets and entries', subs: ['Concerts and clubs', 'Cinema', 'Museums and sights', 'Theatre', 'Swimming and sport', 'Other']},
+  rest: {l: 'Everyday and the rest', s: 'food at home, gifts, fees', subs: ['Groceries', 'Alcohol', 'Gifts and donations', 'Paid for others', 'Fees and tax', 'Other']}};
+const BOX_ORDER = ['fixed', 'digital', 'things', 'lunch', 'takeaway', 'eatout', 'car', 'health', 'travel', 'culture', 'family', 'rest'];
+// the line in Health, Travel or Culture: your spreadsheet's subcategory first, then the kind of place you paid at, then who you paid
+const KIND_LINES = {
+  health: [['Dentist', /tandläk|tandvård|\btdl\b|dental|dentist/i, ['dentist']], ['Glasses', /glasögon|optik|synsam|specsavers|optician|kontaktlins/i, ['optician']],
+    ['Pharmacy', /apote[kt]|pharmac|apotea|hjärtat|lloyds/i, ['pharmacy']], ['Healthcare', /vårdcentral|sjukhus|läkare|doctor|clinic|klinik|1177|kry\b|min doktor/i, ['health']]],
+  travel: [['Taxi', /taxi|\buber\b|\bbolt\b|cabonline/i, []], ['Flights', /flyg(?!buss)|\bsas\b|scandinavian air|norwegian|ryanair|lufthansa|\bklm\b|finnair|airline|airways|anaair|british airways|austrian|\bana\b|lot polish|amadeus/i, ['airport']],
+    ['Hotels', /hotel|hotell|scandic|hilton|radisson|novotel|booking|airbnb|marriott|courtyard|thon |clarion|best western|bed & breakfast|b&b|vandrarhem|hostel|embassy suites/i, ['hotel']],
+    ['Public transport', /kollektivtrafik|lokaltrafik|\bsl\b|månadskort|reskassa|terminskort|arlanda ?express|flygbuss|\bsj\b|tåg|\bmtr\b|transit|amtrak|icoca|suica|pasmo|metro|\bbvg\b|\bkvb\b|västtrafik|skånetrafik|\bul\b/i, ['station']]],
+  culture: [['Cinema', /\bbio(?!log)|biograf|filmstaden|sf bio|cinema|zita|capitol/i, ['cinema']], ['Theatre', /teater|theatre|opera|dramaten/i, ['theatre']],
+    ['Museums and sights', /museum|museet|museer|kaknäs|skansen|tornet|\bzoo\b|gröna lund|akvari|utställning|slott/i, ['museum', 'gallery', 'sights']],
+    ['Concerts and clubs', /konsert|concert|debaser|nalen|fasching|berns|cirkus|tickster|billetto|ticketmaster|eventim|nortic|tixly|klubb|\bclub\b|live nation|annexet|slaktkyrkan|kägelbanan/i, ['music']],
+    ['Swimming and sport', /\bbad\b|badhus|simhall|simskola|\bgym\b|sport|eriksdalsbadet|friskis|nordic wellness|bowling/i, ['sport', 'beach', 'park']]]};
+const KIND_DEFAULT = {health: 'Healthcare', travel: 'Holiday, other', culture: 'Other'};
+const ANYTHING_GOES = new Set(['shop', 'work', 'home', 'friends', 'family', 'other', 'school', 'worship']);
+function kindsFit(pk, lk) {
+  if (!pk || !lk || pk === lk || lk === 'parking' || ANYTHING_GOES.has(pk)) return true;
+  const gp = VGROUP_OF[pk], gl = VGROUP_OF[lk];
+  if (gp === gl) return true;
+  if (gl === 'food' && ['culture', 'nature', 'travel', 'service'].includes(gp)) return true;   // a café at the museum, a beer at the venue, a coffee at the station
+  if (gp === 'food' && ['culture', 'nature'].includes(gl)) return true;   // and the other way: the ticket bought at the café in the tower, a gig at a bar
+  if (gl === 'grocery' && ['station', 'airport', 'fuel', 'hotel'].includes(pk)) return true;   // snacks on the way
+  if (pk === 'fuel' && ['car', 'grocery', 'food'].includes(gl === 'travel' ? 'car' : gl)) return true;
+  if (pk === 'secondhand' && gl === 'shop') return true;
+  if (pk === 'sport' && gl === 'culture') return true;
+  return false;
+}
+function placeMisfits(list) {
+  const by = new Map();
+  for (const it of list) {
+    if (!it.pid || isWorkTx(it)) continue;
+    const pid = rootOf(it.pid), pk = placeCatOwn(S.places.get(pid)), r = spendBox(it), lk = lineKind(r);
+    if (kindsFit(pk, lk)) continue;
+    const k = shopKey(it.title) + '|' + pid; if (!by.has(k)) by.set(k, {pid, pk, r, l: []}); by.get(k).l.push(it);
+  }
+  return [...by.values()].sort((a, b) => b.l.length - a.l.length);
+}
+function kindLine(b, it, why) {
+  const L = KIND_LINES[b], cat = catText(it), sub = cat.includes('/') ? cat : '', pk = it.pid ? placeCatOwn(S.places.get(rootOf(it.pid))) : null;
+  const hit = (txt, src) => { const r = L.find(x => x[1].test(txt)); return r && (why ? src : r[0]); };
+  return (sub && hit(sub, 'your category')) || (pk && (r => r && (why ? 'the kind of place' : r[0]))(L.find(x => x[2].includes(pk))))
+    || (cat && hit(cat, 'your category')) || hit(it.title || '', 'the payee') || (why ? '' : KIND_DEFAULT[b]);
+}
+// the place kind each purchase line belongs to: so a place and what you paid there can be checked against each other
+const LINE_KIND = {'things|Records': 'records', 'things|Clothes and shoes': 'clothes', 'things|Consumer electronics': 'electronics', 'things|Hi-fi': 'electronics', 'things|Cameras and photography': 'photo',
+  'things|Art supplies': 'art', 'things|Watches': 'watches', 'things|Home and furniture': 'furniture', 'rest|Groceries': 'grocery', 'rest|Alcohol': 'alcohol', 'lunch|Grocery lunch': 'grocery',
+  'eatout|Restaurants': 'restaurant', 'eatout|Cafés': 'cafe', 'eatout|Pubs and bars': 'bar', 'takeaway|Burgers': 'fastfood', 'health|Pharmacy': 'pharmacy', 'health|Dentist': 'dentist',
+  'health|Healthcare': 'health', 'health|Glasses': 'optician', 'culture|Cinema': 'cinema', 'culture|Concerts and clubs': 'music', 'culture|Museums and sights': 'museum', 'culture|Theatre': 'theatre',
+  'culture|Swimming and sport': 'sport', 'travel|Hotels': 'hotel', 'travel|Public transport': 'station', 'travel|Flights': 'airport', 'car|Fuel': 'fuel', 'car|Car wash': 'car', 'car|Service and inspection': 'car', 'car|Parking': 'parking'};
+const lineKind = r => !r?.b ? null : LINE_KIND[r.b + '|' + r.s] || (r.b === 'takeaway' || r.b === 'lunch' ? 'restaurant' : null);
 const FIX_RULES = [['Loan', /stabelo|bostad ?\/ ?ränta|bolån|amortering|\bsbab\b|studielån|\bcsn\b|^lån|\/ ?lån|ränta/i], ['Housing', /bostad ?\/ ?avgift|^bostad$|fastighetsägarna|\bhsb\b|\bbrf\b|bostadsrättsförening|hyra|hyresavi/i],
   ['Electricity', /ellevio|fortum|vattenfall|bostad ?\/ ?el\b|elnät|tibber|greenely/i], ['Insurance', /försäkring|\bif skadeförsäkring|folksam|trygg-?hansa|länsförsäkring|gjensidige/i],
   ['Union', /^fack|\/ ?fack|a-kassa|akademikerförbund|unionen|\bdik\b|sveriges ingenjörer|naturvetarna/i],
@@ -1870,7 +1944,7 @@ const THING_RULES = [['Watches', /klock|\bur\b|nymans ur|watch|seiko|casio|omega
 const CARDS_MODELS = /pok[eé]mon|gundam|bandai|gunpla|games workshop|warhammer|samlarkort|trading card|\bmtg\b|magic the gathering/i;
 const ONLINE_SHOP = /ebay|tradera|amazon|discogs|cdon|aliexpress|etsy|wish\.com|temu|blocket/i;
 // what an online order was, read from its item names (your spreadsheet's note, or the order mail): first rule that fits each item
-const ITEM_RULES = [['rest', 'Travel and transport', /icoca|suica|pasmo|transportation ic card|nj transit|amtrak|\bmytix\b/i],
+const ITEM_RULES = [['travel', 'Public transport', /icoca|suica|pasmo|transportation ic card|nj transit|amtrak|\bmytix\b/i],
   ['things', 'Trading cards', /pok[eé]mon card|pokemon card|pok[eé]mon.*(promo|holo|\bsr\b|vmax|\bgx\b)|top ?loaders?|penny sleeves|\bcgc\b|\btcg\b|yu-?gi/i],
   ['things', 'Books, games and hobbies', /\bbook\b|gamecube|\bgc\b|nintendo|game ?boy|playstation|\bps[1-5]\b|\bsega\b|\bxbox\b|die ?cast|tootsie|\btoys?\b|figure|\blego\b|manga/i],
   ['things', 'Hi-fi', /\b(mds|tc|ta|cdp|st)-[a-z]{0,3}\d|mini ?disc (recorder|deck|player)|cassette deck|\bdeck\b|amplifier|\bdac\b|schiit|speakers?\b|turntable|\btuner\b|receiver|headphone|beovox|bang ?& ?olufsen|\bremote\b/i],
@@ -1933,9 +2007,9 @@ function autoBox(it) {
     case 'kids': return ['family', 'Kids'];
     case 'groceries': return ['rest', 'Groceries'];
     case 'alcohol': return ['rest', 'Alcohol'];
-    case 'travel': return ['rest', 'Travel and transport'];
-    case 'culture': return ['rest', 'Culture and outings'];
-    case 'health': return ['rest', 'Health'];
+    case 'travel': return ['travel', kindLine('travel', it)];
+    case 'culture': return ['culture', kindLine('culture', it)];
+    case 'health': return ['health', kindLine('health', it)];
     case 'gifts': return ['rest', 'Gifts and donations'];
     case 'fees': return ['rest', 'Fees and tax'];
     case 'subscriptions': return ['digital', 'Other'];
@@ -1948,8 +2022,10 @@ function autoBox(it) {
   return ['rest', 'Other'];
 }
 // "takeaway" alone: the box is yours, the line in it is worked out
+const OLD_BOX = {'rest/Health': 'health', 'rest/Travel and transport': 'travel', 'rest/Culture and outings': 'culture'};
 function chosenBox(v, it) {
-  const [b, s] = String(v).split('/'); if (!BOXES[b]) return null;
+  const [b, s] = String(OLD_BOX[v] || v).split('/'); if (!BOXES[b]) return null;
+  if (KIND_LINES[b] && !s) return [b, kindLine(b, it)];
   if (s && (!BOXES[b].subs.length || BOXES[b].subs.includes(s))) return [b, s];
   if (b === 'lunch') return ['lunch', eatType(it) === 'grocery' ? 'Grocery lunch' : lunchName(it)];
   if (b === 'takeaway') return ['takeaway', EAT_CUISINE[eatType(it)] || 'Other'];
@@ -2006,6 +2082,10 @@ async function setSort(it, q, val, payee) {
 }
 // why Lifelog put a purchase where it did
 function whyBox(it) {
+  const w = whyBox0(it), b = spendBox(it), k = b && KIND_LINES[b.b] && kindLine(b.b, it, true);
+  return k && k !== 'your category' && !w.includes(k) ? `${w}; “${b.s}” from ${k}` : w;
+}
+function whyBox0(it) {
   if (forWho(it)) return `bought for ${forWho(it)}`;
   if (S.money?.get(it.id) === 'car') return 'a car cost';
   if ((ONLINE_SHOP.test(it.title || '') || ITEM_SRC.has(S.mailBy?.get(it.id)?.src)) && itemBox(it)) return 'from what you bought';
@@ -2026,7 +2106,8 @@ async function ensureEatStays(list) {
 }
 // lunch places: "WKB" and "WKB Gärdet", "Restaurang UMI" and "Restaurang Umi" are one line
 const lunchKey = n => shopKey(String(n).replace(/^(restaurang|restaurant)\s+/i, '')).split(' ')[0] || shopKey(n);
-const BOX_COL = {fixed: 'var(--bx-fixed)', digital: 'var(--bx-digital)', things: 'var(--bx-things)', lunch: 'var(--bx-lunch)', takeaway: 'var(--bx-takeaway)', eatout: 'var(--bx-eatout)', car: 'var(--bx-car)', family: 'var(--bx-family)', rest: 'var(--bx-rest)'};
+const BOX_COL = {fixed: 'var(--bx-fixed)', digital: 'var(--bx-digital)', things: 'var(--bx-things)', lunch: 'var(--bx-lunch)', takeaway: 'var(--bx-takeaway)', eatout: 'var(--bx-eatout)', car: 'var(--bx-car)',
+  health: 'var(--bx-health)', travel: 'var(--bx-travel)', culture: 'var(--bx-culture)', family: 'var(--bx-family)', rest: 'var(--bx-rest)'};
 function boxSubs(b, list) {
   const m = new Map();
   for (const i of list) {
@@ -2090,7 +2171,7 @@ async function renderSpend(arg) {
       <select id="spPer"><option value="">All years</option>${months.map(m => `<option value="${m}" selected>${esc(new Date(m + '-15T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'}))}</option>`).join('')}${years.map(y => `<option value="${y}"${S.spPeriod === y ? ' selected' : ''}>${y}</option>`).join('')}</select>
       <select id="spBox"><option value="">Every box</option>${BOX_ORDER.map(b => `<option value="${b}"${S.spBox === b ? ' selected' : ''}>${esc(BOXES[b].l)}</option>`).join('')}<option value="other"${S.spBox === 'other' ? ' selected' : ''}>Not sorted (Everyday · Other)</option><option value="mine"${S.spBox === 'mine' ? ' selected' : ''}>Your own choices</option><option value="gift"${S.spBox === 'gift' ? ' selected' : ''}>Gifts</option><option value="work"${S.spBox === 'work' ? ' selected' : ''}>For work, not counted</option><option value="owed"${S.spBox === 'owed' ? ' selected' : ''}>Paid for others, paid back</option></select>
     </div>
-    <div id="spSum" class="mute"></div><div id="spList"></div>`;
+    <div id="spSum" class="mute"></div><div id="spMis"></div><div id="spList"></div>`;
   const draw = () => {
     const q = (S.spQ || '').trim().toLowerCase();
     let res = all.filter(i => !S.spPeriod || i.day.startsWith(S.spPeriod));
@@ -2105,6 +2186,11 @@ async function renderSpend(arg) {
     for (const i of res) { const k = payKey(i) || i.id; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
     const G = [...groups].map(([k, l]) => ({k, l, v: l.reduce((t, i) => t + (spendBox(i) ? amountOf(i) : 0), 0)})).sort((a, b) => b.v - a.v || b.l.length - a.l.length);
     const tot = G.reduce((t, g) => t + g.v, 0);
+    { const mis = placeMisfits(res), n = mis.reduce((t, g) => t + g.l.length, 0);
+      $('#spMis').innerHTML = !mis.length ? '' : `<details class="spmis"${S.spMisOpen ? ' open' : ''}><summary>⚠️ Place and purchase disagree <span class="mute">· ${n} purchase${n > 1 ? 's' : ''} at ${mis.length} place${mis.length > 1 ? 's' : ''}</span></summary>
+        <p class="mute"><small>What you bought doesn't fit the kind of place it's linked to, so the link may be wrong (a shop next door) or the place's kind is. Pairs that go together by nature aren't listed: a car wash at a gas station, a drink at a hotel or a concert, a café at a museum or a ticket bought at a café, parking at work, records at a second-hand shop, anything in a shopping centre.</small></p>
+        <table class="mtable small">${mis.slice(0, 40).map(g => `<tr><td>${esc(nm(g.l[0]))}${g.l.length > 1 ? ` <span class="mute"><small>× ${g.l.length}</small></span>` : ''} <span class="mute"><small>· ${esc(boxLabel(g.r))}</small></span></td><td><a href="#" data-place="${esc(g.pid)}">${esc(placeName(g.pid))}</a> <span class="mute"><small>· ${esc(cat(g.pk)?.l || '')}</small></span></td><td><button data-open="${esc(g.l[0].id)}">Fix link</button></td></tr>`).join('')}</table></details>`;
+      const d = $('#spMis details'); if (d) d.ontoggle = () => { S.spMisOpen = d.open; }; }
     $('#spSum').innerHTML = `${res.length.toLocaleString(LANG)} payments from ${G.length.toLocaleString(LANG)} payees · ${fmtMoney(tot)}${G.length > S.spMax ? ` · the ${S.spMax} biggest shown` : ''}`;
     $('#spList').innerHTML = G.slice(0, S.spMax).map(g => {
       const rs = g.l.map(spendBox), lbls = new Map(); rs.forEach(r => { const l = boxLabel(r); lbls.set(l, (lbls.get(l) || 0) + 1); });
@@ -3878,7 +3964,8 @@ function openBills(start = '') {
 }
 document.addEventListener('click', e => { const bl = e.target.closest?.('[data-bills]'); if (bl) { e.preventDefault(); openBills(bl.dataset.bills || ''); } });
 // a purchase on the month page opens itself, not a day where it isn't shown
-document.addEventListener('click', e => { const o = e.target.closest?.('a[data-open]'); if (o) { e.preventDefault(); openItem(o.dataset.open); } });
+document.addEventListener('click', e => { const o = e.target.closest?.('a[data-open], #spMis button[data-open]'); if (o) { e.preventDefault(); openItem(o.dataset.open); } });
+document.addEventListener('click', e => { const o = e.target.closest?.('#spMis a[data-place]'); if (o) { e.preventDefault(); openPlace(o.dataset.place); } });
 // purchases not on the map, one day at a time: started from the month page, a bar on the day page steps on
 const openTxDays = ym => [...new Set([...S.items.values()].filter(i => i.day?.startsWith(ym) && txMapState(i, null) === 'open').map(i => i.day))].sort();
 document.addEventListener('click', e => {
@@ -3941,7 +4028,7 @@ async function openPlace(pid, ctx) {
   const inf = ctx?.inferred && !ctx.gps ? ctx : null; if (inf) ctx = null;
   const p = S.places.get(pid); if (!p) return;
   const days = [...(p.edays || p.days || [])].reverse();
-  const auto = p.g?.cat || nameCat(p.name || p.g?.name) || null, autoSrc = p.g?.cat ? 'from map lookup' : 'guessed from the name';
+  const pb = placeBuy().get(pid), auto = p.g?.cat || nameCat(p.name || p.g?.name) || pb?.c || null, autoSrc = p.g?.cat ? 'from map lookup' : nameCat(p.name || p.g?.name) ? 'guessed from the name' : `from what you paid there: ${pb.n} of ${pb.of}`;
   const kids = mergedInto(pid);
   const movedHere = ctx ? ctx.raws.filter(x => x.pid !== pid) : [];
   const ranked = nearbyPlaces(p, 1500).slice(0, 8), bestId = ranked[0]?.q.id;

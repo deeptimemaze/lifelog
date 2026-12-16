@@ -912,3 +912,11 @@ details.spg[open]>summary{border-bottom:1px solid var(--line)}
 .workline{display:flex;align-items:center;gap:.6em;flex-wrap:wrap}
 .workline button{font-size:.8em;padding:.2em .6em}
 .workpick label.chk{display:inline}
+/* three boxes out of "Everyday and the rest" */
+html:root{--bx-health:#d0342c;--bx-travel:#3f5bd8;--bx-culture:#a0522d}
+html.dark:root{--bx-health:#ff5a4f;--bx-travel:#7d8cff;--bx-culture:#e09a5c}
+.mcard.bx-health{--bxc:var(--bx-health)}.mcard.bx-travel{--bxc:var(--bx-travel)}.mcard.bx-culture{--bxc:var(--bx-culture)}
+.spmis{margin:.6em 0;border:1px solid var(--line);padding:.4em .7em}
+.spmis summary{cursor:pointer}
+.spmis td:last-child{text-align:right}
+.spmis button{font-size:.8em;padding:.15em .55em}
