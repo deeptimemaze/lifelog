@@ -135,7 +135,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 113, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 114, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -332,6 +332,8 @@ function findRecurring() {
   }
 }
 // Paying the American Express bill: the purchases on the card are already counted one by one
+// a parking payment (EasyPark and the like): shown on the parking line, not inside the visit
+const isParkPay = it => it.kind === 'transaction' && S.money?.get(it.id) === 'car' && carSub(it) === 'Parking';
 const CARD_BILL = it => /american express|\bamex\b/i.test(it.title || '') && !/årsavgift|annual fee/i.test(it.title || '');
 // a bill-like payment that is really shopping, parking or travel: online shops, parking apps, the car
 const NOT_FIXED = it => /parkering|^bil\b|kollektivtrafik|kläder|hemelektronik|livsmedel|hem\/hushåll|utlägg/i.test((it.tags || []).join(' ') + ' ' + (it.meta?.Category || ''))
@@ -2831,6 +2833,17 @@ async function renderDay(date) {
     const ta = tripFor(it, rec.a.filter(a => !hidden.has(a)));
     if (ta) { if (!tripItems.has(ta.a)) tripItems.set(ta.a, []); tripItems.get(ta.a).push(it); attached.add(it); }
   }
+  const parkPay = new Map(), rcptPark = items.filter(i => i.kind === 'parking' && i.meta?.Start);
+  const paidOf = i => parseFloat(String(i.meta?.Paid || '').replace(/\s/g, '').replace(',', '.')) || 0;
+  for (const it of items) {
+    if (attached.has(it) || !isParkPay(it)) continue;
+    // one receipt for the same amount; or the day's receipts together (one charge for several parkings): on the first of them
+    const pr = rcptPark.find(p => !parkPay.has(p.id) && Math.abs(paidOf(p) - amountOf(it)) < 1.5)
+      || (rcptPark.length && !parkPay.size && (it.epWhy === 'receipts' || Math.abs(rcptPark.reduce((t, p) => t + paidOf(p), 0) - amountOf(it)) < 1.5) && [...rcptPark].sort((a, b) => a.t < b.t ? -1 : 1)[0]);
+    if (pr) { parkPay.set(pr.id, it); attached.add(it); continue; }
+    const v = visitFor(it, vis);
+    if (v && !v.park) { entries.push({t: v.s < date ? date + 'T00:00' : isoMinus(v.s, 1), type: 'parkpay', it, v}); attached.add(it); }
+  }
   for (const it of items) {
     if (attached.has(it)) continue;
     const v = lunchTx.get(it) || visitFor(it, vis);
@@ -2892,6 +2905,10 @@ async function renderDay(date) {
       const driftShare = inside.length >= 3 ? inside.filter(i => drift.bad.has(i)).length / inside.length : 0;
       return `<li class="act" data-ai="${rec.a.indexOf(a)}" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(effDist(a))} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}${fixed && (fixed.m && fixed.m !== a.mode || fixed.dist != null) ? ' <span title="Corrected by you">✎</span>' : ''}${iss ? ` <span class="warn" title="${esc(iss.msg)}">⚠︎ ${esc(iss.msg)}</span>` : ''}${driftShare >= 0.3 ? ` <span class="warn" title="Many GPS points during this trip are drift, so the trip may not have happened">⚡ ${Math.round(driftShare * 100)}% GPS drift, maybe not a real trip</span>` : ''}${tripItems.get(a) ? `<div class="attached">${tripItems.get(a).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(nm(it) || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
     }
+    if (e.type === 'parkpay') {
+      const it = e.it;
+      return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>Parked at ${esc(placeName(e.v.pid))} · ${esc(nm(it))} <b>${esc(it.meta?.Amount || '')}</b>${it.payDay ? ` · charged ${esc(fmtDay(it.payDay, {weekday: 'short', day: 'numeric', month: 'short'}))}` : ''} · no receipt, so the start time isn't known</small></div></li>`;
+    }
     if (e.type === 'pleg') {
       const l = e.l, min = l.m1 - l.m0;
       return `<li class="act pleg" style="--mc:#7c3aed"><span class="tm">${mhm(l.m0)}</span><span class="ic">📷</span><div class="bd">Moved ${fmtKm(l.d)}${min >= 5 ? ` · some time between ${mhm(l.m0)} and ${mhm(l.m1)}` : ''} <span class="mute">· between photos, not in Google Timeline (straight line)</span></div></li>`;
@@ -2906,7 +2923,7 @@ async function renderDay(date) {
         <div class="strip">${e.list.map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy">`).join('')}</div></div></li>`;
     }
     const it = e.it, K = kind(it.kind);
-    if (it.kind === 'parking' && it.meta?.Start) return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>Parked ${esc(it.meta.Start)} · ${esc(it.meta.Zone || '')} · ${esc(it.meta.Paid || '')}${(() => { const c = epChargeOf(date); return c && c.it === it.id ? ` · 💳 charged ${esc(fmtDay(c.c.payDay, {day: 'numeric', month: 'short'}))}${c.n > 1 ? ' with the rest of the day' : ''}` : ''; })()}</small></div></li>`;
+    if (it.kind === 'parking' && it.meta?.Start) return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>Parked ${esc(it.meta.Start)} · ${esc(it.meta.Zone || '')} · ${esc(it.meta.Paid || '')}${(t => t ? ` · <span class="att" data-id="${t.id}">paid: ${esc(nm(t))} ${esc(t.meta?.Amount || '')}${Math.abs(amountOf(t) - paidOf(it)) >= 1.5 ? ' for all the day’s parking' : ''} ›</span>` : '')(parkPay.get(it.id))}${(() => { const c = epChargeOf(date); return c && c.it === it.id ? ` · 💳 charged ${esc(fmtDay(c.c.payDay, {day: 'numeric', month: 'short'}))}${c.n > 1 ? ' with the rest of the day' : ''}` : ''; })()}</small></div></li>`;
     if (it.kind === 'parking') return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>${esc(nm(it))} · ${hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}${it.meta?.Paid ? ' · ' + esc(it.meta.Paid) : ''} (${esc((it.meta?.From || '').replace('your email · ', ''))})</small></div></li>`;
     const tg = it.kind === 'transaction' ? txGeoHtml(it, rec) : '';
     return `<li class="item${tg.includes('txgeo open') ? ' txopen' : ''}" data-id="${it.id}"><span class="tm">${it.allDay ? '' : hm(it.t)}</span><span class="ic">${K.i}</span><div class="bd"><b>${esc(nm(it) || it.fname || K.l)}</b>
