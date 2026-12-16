@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 116, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 117, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1841,7 +1841,8 @@ function eatType(it, pid) {
   const p = pid ? S.places.get(rootOf(pid)) : it?.pid ? S.places.get(rootOf(it.pid)) : null;
   if (p?.eatType) return p.eatType;
   const sub = (it?.meta?.Category || '').split(' / ').slice(1).join(' ');
-  for (const t of [sub, p ? placeName(p.id) : '', it?.title || '']) { if (!t) continue; const m = EAT_RULES.find(([, re]) => re.test(t)); if (m) return m[0]; }
+  const fm = it && S.mailBy?.get(it.id), mf = fm?.kind === 'food' ? [fm.place || '', (fm.items || []).map(x => x[0]).join(' ')] : [];
+  for (const t of [sub, p ? placeName(p.id) : '', ...mf, it?.title || '']) { if (!t) continue; const m = EAT_RULES.find(([, re]) => re.test(t)); if (m) return m[0]; }
   const pc = p && placeCat(p); return pc === 'cafe' ? 'cafe' : pc === 'bar' ? 'bar' : pc === 'fastfood' ? 'burgers' : 'restaurant';
 }
 // a category for a purchase without one: what you've tagged this shop before, else what the name says
@@ -4623,8 +4624,10 @@ function mailFind(r, taken) {   // the purchase or concert already in Lifelog th
   const on = d => (S.byDay.get(d) || []).filter(i => !taken.has(i.id) && !(i.src === 'mail'));
   if (r.kind === 'event') return r.film ? null : on(r.date).find(i => i.kind === 'concert') || null;
   if (r.kind === 'parking' || (r.cur && r.cur !== 'SEK')) return null;
-  for (const d of r.kind === 'pickup' ? [0, 1, 2, 3, 4, 5, 6, 7].map(n => addDays(r.date, n)) : [r.date]) {
-    const it = on(d).find(i => i.kind === 'transaction' && (r.total ? Math.abs(amountOf(i) - r.total) < 1.5 : MAIL_NAME[r.src]?.test(i.title || '')));
+  const w = r.kind === 'food' ? shopKey(r.place || '').slice(0, 5) : '';
+  const fits = i => r.kind !== 'food' || TAKEAWAY_TX.test(i.title || '') || (w.length >= 4 && (shopKey(i.title || '').includes(w) || shopKey(r.place || '').includes(shopKey(i.title || '').slice(0, 5))));
+  for (const d of r.kind === 'pickup' ? [0, 1, 2, 3, 4, 5, 6, 7].map(n => addDays(r.date, n)) : r.kind === 'food' ? [0, 1, 2, 3].map(n => addDays(r.date, n)) : [r.date]) {
+    const it = on(d).find(i => i.kind === 'transaction' && fits(i) && (r.total ? Math.abs(amountOf(i) - r.total) < 1.5 : MAIL_NAME[r.src]?.test(i.title || '')));
     if (it) return it;
   }
   return null;
