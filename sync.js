@@ -16,7 +16,7 @@
 const DBX_KEY = localStorage.getItem('lifelog-dbx-key') || 'xaelmc552g4krig';
 const DBX_FOLDER = 'Deeptimemaze-Lifelog';   // Dropbox names the app's folder after the app: Dropbox → Apps → <this>
 const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'spendFix', 'nameFix', 'whoFix', 'payerFix', 'noLunch', 'shopGeo', 'photoPts', 'receipts', 'prodGroup', 'parkFix', 'mail'];
-const metaLocal = k => k === 'photoPts' ? S.pp || {} : k === 'receipts' ? Object.fromEntries(S.rcpt || []) : S[k] || {};
+const metaLocal = k => k === 'photoPts' ? ppOwn() : k === 'receipts' ? Object.fromEntries(S.rcpt || []) : S[k] || {};
 const PLACE_LOCAL = ['en', 'edays', 'n', 'days'];     // worked out on each device from its own timeline
 const TEXT_KINDS = new Set(['diary', 'note']);
 const SY = {on: false, muted: 0, key: null, st: null, ver: new Map(), hash: new Map(), meta: {}, queue: [], busy: false, status: '', err: '', log: []};
@@ -548,7 +548,7 @@ async function renderSyncCard() {
     <tr><td>Edits waiting to upload</td><td>${waiting.toLocaleString(LANG)}</td></tr>
     ${others.map(o => `<tr><td>${esc(o.name)}</td><td>last edit ${ago(o.at)}</td></tr>`).join('')}</table>
     ${SY.err ? `<p class="warn"><small>${esc(SY.err)}</small></p>` : ''}
-    <p class="mute"><small>To add new data, put the file in <b>Dropbox → Apps → ${esc(DBX_FOLDER || 'your Lifelog folder')} → Inbox</b>: a Google Timeline export, a bank export (.xlsx, .csv, or an American Express PDF invoice), digital receipts from Kivra, the ICA app or Willys (PDF, as many as you like), photo locations, a setlist.fm list, photos (each goes to the day it was taken, as a small copy). The next device that syncs imports it and keeps an encrypted copy in “archive”. A full backup is made daily (30 days, then monthly for a year).</small></p>
+    <p class="mute"><small>To add new data, put the file in <b>Dropbox → Apps → ${esc(DBX_FOLDER || 'your Lifelog folder')} → Inbox</b>: a Google Timeline export, a bank export (.xlsx, .csv, or an American Express PDF invoice), digital receipts from Kivra, the ICA app or Willys (PDF, as many as you like), EasyPark receipts (PDF), receipts read from your email (Lifelog's .json files), photo locations, calendars (.ics), emails (.eml), a setlist.fm list, a Lifelog backup file, photos (each goes to the day it was taken, as a small copy). The next device that syncs imports it and keeps an encrypted copy in “archive”. A full backup is made daily (30 days, then monthly for a year).</small></p>
     ${SY.log.length ? `<ol class="mlist">${SY.log.slice(0, 5).map(l => `<li><small>${esc(l.name)} · ${esc(l.msg)}</small></li>`).join('')}</ol>` : ''}
     <div class="btns"><button class="primary" id="syNow">Sync now</button><button id="syOff">Disconnect this device</button></div>`;
   $('#syNow').onclick = () => syncNow('button');

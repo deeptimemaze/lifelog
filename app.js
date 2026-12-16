@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 118, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 120, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1558,7 +1558,7 @@ async function renderOverview() {
   if (!dates.size) {
     el.innerHTML = `<div class="card" style="max-width:640px;margin:2em auto"><h2>Welcome to Lifelog</h2>
       <p>Your personal timeline: Google Timeline data, photos, receipts, tickets, emails and notes, all on one time axis.</p>
-      <p>Everything stays in this browser on this device.</p>
+      <p>Your data stays on your devices. If you turn on sync, it's also kept in your own Dropbox, encrypted with a passphrase only you know.</p>
       <p><a href="#/data"><button class="primary">Import your Google Timeline</button></a></p></div>`;
     return;
   }
@@ -4880,7 +4880,7 @@ async function receiptFileDialog(files) {
 }
 async function runReceiptImport(files, prog) {
   const r = await importReceipts(files, prog), own = [...S.rcpt.values()].filter(x => x.tx?.startsWith(RX)).length;
-  const msg = `${r.n} receipt${r.n === 1 ? '' : 's'} read${r.dup ? ` (${r.dup} already there)` : ''}. ${r.matched - own} match a bank purchase${own ? `, ${own} counted from the receipt alone (no bank purchase)` : ''}: ${r.timed} got their exact time, ${r.linked} linked to a visit, ${r.made} visit${r.made === 1 ? '' : 's'} added that Google Timeline missed.${r.unmatched ? ` ${r.unmatched} not counted (see Groceries).` : ''}${r.bad.length ? ` ${r.bad.length} could not be read: ${r.bad.slice(0, 3).join(', ')}${r.bad.length > 3 ? '…' : ''}` : ''}`;
+  const msg = `${r.n} receipt${r.n === 1 ? '' : 's'} read${r.dup ? ` (${r.dup} already there)` : ''}. ${r.matched - own} match a purchase${own ? `, ${own} counted from the receipt alone (not in your spreadsheet or bank exports)` : ''}: ${r.timed} got their exact time, ${r.linked} linked to a visit, ${r.made} visit${r.made === 1 ? '' : 's'} added that Google Timeline missed.${r.unmatched ? ` ${r.unmatched} not counted (see Groceries).` : ''}${r.bad.length ? ` ${r.bad.length} could not be read: ${r.bad.slice(0, 3).join(', ')}${r.bad.length > 3 ? '…' : ''}` : ''}`;
   prog(msg); toast(msg, 9000); route();
   return r;
 }
@@ -5031,17 +5031,18 @@ function minusHtml() {
 function sourcesHtml() {
   if (!S.rcpt?.size) return '';
   const Y = new Map(), y = d => { const k = d.slice(0, 4); if (!Y.has(k)) Y.set(k, {bank: 0, own: 0, ownKr: 0, not: 0}); return Y.get(k); };
-  for (const it of S.items.values()) if (it.kind === 'transaction' && !ownTx(it)) y(it.day).bank++;
+  const rec = it => it.kind === 'transaction' && !ownTx(it) && it.src !== 'mail';   // your spreadsheet and bank exports
+  for (const it of S.items.values()) if (rec(it)) y(it.day).bank++; else if (it.kind === 'transaction' && it.src === 'mail') { const o = y(it.day); o.own++; o.ownKr += amountOf(it); }
   for (const r of S.rcpt.values()) { if (r.tx?.startsWith(RX)) { const o = y(r.date); o.own++; o.ownKr += r.paid ?? r.total; } else if (!r.tx) y(r.date).not++; }
   const ys = [...Y.keys()].filter(k => Y.get(k).own || Y.get(k).not).sort();
   if (!ys.length) return '';
   const own = [...S.rcpt.values()].filter(r => r.tx?.startsWith(RX)), byCard = new Map();
   for (const r of own) { const k = r.card || 'an unknown card'; if (!byCard.has(k)) byCard.set(k, []); byCard.get(k).push(r.date); }
-  const top = [...byCard.entries()].sort((a, b) => b[1].length - a[1].length)[0], last = [...S.items.values()].filter(it => it.kind === 'transaction' && !ownTx(it)).reduce((m, it) => it.day > m ? it.day : m, '');
-  const old = top && top[1].filter(d => d <= last).sort(), tip = old?.length >= 3 ? `Most purchases counted from receipts were paid with ${esc(top[0])} (${old.length}, ${old[0].slice(0, 4)}–${old[old.length - 1].slice(0, 4)}): your bank file has only some of that card's purchases then.${/amex/i.test(top[0]) ? ' Your American Express invoices (PDF) for those years would fill the rest: add them with “Choose files…” or in the Dropbox Inbox, and the receipts step aside for them.' : ' That card\'s statements for those years would fill the rest; the receipts step aside for them.'}` : '';
+  const top = [...byCard.entries()].sort((a, b) => b[1].length - a[1].length)[0], last = [...S.items.values()].filter(rec).reduce((m, it) => it.day > m ? it.day : m, '');
+  const old = top && top[1].filter(d => d <= last).sort(), tip = old?.length >= 3 ? `Most purchases counted from receipts were paid with ${esc(top[0])} (${old.length}, ${old[0].slice(0, 4)}–${old[old.length - 1].slice(0, 4)}): your spreadsheet and bank exports have only some of that card's purchases then.${/amex/i.test(top[0]) ? ' Your American Express invoices (PDF) for those years would fill the rest: add them with “Choose files…” or in the Dropbox Inbox, and the receipts step aside for them.' : ' That card\'s statements for those years would fill the rest; the receipts step aside for them.'}` : '';
   return `<div class="card"><h3>Where your purchases come from</h3>
-    <table class="gtab"><tr><th></th><th>Bank file</th><th>From receipts</th><th>Receipts not counted</th></tr>${ys.map(k => { const o = Y.get(k); return `<tr><td>${k}</td><td>${o.bank.toLocaleString(LANG)}</td><td>${o.own ? `+${o.own} · ${fmtMoney(o.ownKr)}` : '–'}</td><td>${o.not || '–'}</td></tr>`; }).join('')}</table>
-    <p class="mute"><small>Each purchase counts once, from your bank file when it has it, else from its receipt. Only years with receipts are shown.${last ? ` Your bank files end ${esc(fmtDay(last, {day: 'numeric', month: 'short', year: 'numeric'}))}; newer receipts count until bank files bring them.` : ''}</small></p>
+    <table class="gtab"><tr><th></th><th>Spreadsheet, bank</th><th>From receipts</th><th>Receipts not counted</th></tr>${ys.map(k => { const o = Y.get(k); return `<tr><td>${k}</td><td>${o.bank.toLocaleString(LANG)}</td><td>${o.own ? `+${o.own} · ${fmtMoney(o.ownKr)}` : '–'}</td><td>${o.not || '–'}</td></tr>`; }).join('')}</table>
+    <p class="mute"><small>Each purchase counts once: from your spreadsheet or a bank export when they have it, else from its receipt (a digital receipt, or one in your email such as a parking receipt). Only years with receipts are shown.${last ? ` Your spreadsheet and bank exports end ${esc(fmtDay(last, {day: 'numeric', month: 'short', year: 'numeric'}))}; newer receipts count until a bank export brings them.` : ''}</small></p>
     ${tip ? `<p class="warn"><small>${tip}</small></p>` : ''}</div>`;
 }
 function otherStoresHtml(R) {
@@ -5853,7 +5854,7 @@ async function renderData() {
       ${[['auto', 'Same as device'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<label><input type="radio" name="theme" value="${v}" ${(S.settings.theme || 'auto') === v ? 'checked' : ''}> ${l}</label>`).join('')}</div>
     <div class="card"><h3>Google Timeline</h3>
       <p>${info ? `Imported ${new Date(info.at).toLocaleString(LANG)}: ${info.visits.toLocaleString(LANG)} visits, ${info.acts.toLocaleString(LANG)} trips, ${info.pts.toLocaleString(LANG)} GPS points.` : 'Not imported yet.'}</p>
-      <p class="mute"><small>Export on your phone: Settings → Location → Timeline → Export (Android), or Google Maps → Your Timeline → ⋯ → Location & privacy settings → Export (iPhone). Old Google Takeout files (Semantic Location History, Records.json) also work. Re-importing replaces the timeline but keeps your place names and items.</small></p>
+      <p class="mute"><small>Export on your phone: Settings → Location → Location services → Timeline → Export Timeline data (Android), or Google Maps → your picture → Your Timeline → ⋯ → Location and privacy settings → Export Timeline data (iPhone). Or put the file in the Dropbox Inbox. Old Google Takeout files (Semantic Location History, Records.json) also work. Re-importing replaces the timeline but keeps your place names and items.</small></p>
       <input type="file" id="tlIn" accept=".json,application/json" hidden>
       <button class="primary" id="tlBtn">${info ? 'Re-import' : 'Import'} Timeline JSON</button>
       <p id="tlProg" class="mute"></p></div>
@@ -5866,27 +5867,27 @@ async function renderData() {
     ${sourcesHtml()}
     ${minusHtml()}
     <div class="card"><h3>Digital receipts</h3>
-      <p>Add receipt copies from Kivra or the ICA app (the “Kvittokopia” PDFs), from any store, and Willys' own receipts (PDF). Each receipt is matched to its bank purchase, which gets the exact time and, where it fits, the visit to the store. Grocery receipts also show what you buy, your prices over time and your shopping habits. Receipts are never counted as costs of their own.</p>
-      <p class="mute"><small>Read on this device. You can also put them in the Dropbox Inbox; with sync on, your other devices get them, encrypted like the rest. ${S.rcpt.size ? (() => { const all = [...S.rcpt.values()], f = all.filter(isFood).length, o = all.length - f; return `Now: ${f ? `${f} grocery receipt${f === 1 ? '' : 's'}` : ''}${f && o ? ', ' : ''}${o ? `${o} from other stores` : ''}; ${all.filter(r => r.tx && !r.tx.startsWith(RX)).length} matched to a bank purchase, ${all.filter(r => r.tx?.startsWith(RX)).length} counted from the receipt alone. <a href="#/groceries">Open Groceries →</a>`; })() : ''}</small></p>
+      <p>Add receipt copies from Kivra or the ICA app (the “Kvittokopia” PDFs), from any store, and Willys' own receipts (PDF). Each receipt is matched to its purchase in your spreadsheet or bank export, which gets the exact time and, where it fits, the visit to the store. Grocery receipts also show what you buy, your prices over time and your shopping habits. Receipts are never counted as costs of their own.</p>
+      <p class="mute"><small>Read on this device. You can also put them in the Dropbox Inbox; with sync on, your other devices get them, encrypted like the rest. ${S.rcpt.size ? (() => { const all = [...S.rcpt.values()], f = all.filter(isFood).length, o = all.length - f; return `Now: ${f ? `${f} grocery receipt${f === 1 ? '' : 's'}` : ''}${f && o ? ', ' : ''}${o ? `${o} from other stores` : ''}; ${all.filter(r => r.tx && !r.tx.startsWith(RX)).length} matched to a purchase, ${all.filter(r => r.tx?.startsWith(RX)).length} counted from the receipt alone. <a href="#/groceries">Open Groceries →</a>`; })() : ''}</small></p>
       <div class="btns"><label class="btn primary"><input type="file" id="rcIn" accept=".pdf,application/pdf" multiple hidden>Add receipts…</label>${S.rcpt.size ? '<button id="rcDel">Remove all receipts</button>' : ''}</div>
       <p id="rcProg" class="mute"></p></div>
 
     <div class="card"><h3>Place names</h3>
-      <p>Google's export has no place names. You can name places yourself (tap any visit), or look up addresses from OpenStreetMap.</p>
+      <p>Google's phone export has no place names (old Takeout files do). You can name places yourself (tap any visit), or look up addresses from OpenStreetMap.</p>
       <p class="mute"><small>Looking up sends the coordinates of each place (not times) to nominatim.openstreetmap.org, one per second. ${named.toLocaleString(LANG)} of ${S.places.size.toLocaleString(LANG)} looked up.</small></p>
       <label><input type="checkbox" id="geoAuto" ${S.settings.geoAuto ? 'checked' : ''}> Look up places automatically on days I open</label>
-      <div class="btns"><button id="geoAll">Look up all places (≈${Math.ceil((S.places.size - named) * 1.1 / 60)} min)</button><button id="geoStop" ${geo.busy ? '' : 'hidden'}>Stop</button></div>
+      <div class="btns">${S.places.size > named ? `<button id="geoAll">Look up the other ${(S.places.size - named).toLocaleString(LANG)} (≈${Math.max(1, Math.ceil((S.places.size - named) * 1.1 / 60))} min)</button>` : ''}<button id="geoStop" ${geo.busy ? '' : 'hidden'}>Stop</button></div>
       <p id="geoProg" class="mute"></p></div>
 
     <div class="card"><h3>Locations from your photos</h3>
       <p>Your photos know where and when they were taken. Lifelog uses that to fill gaps where Google Timeline has nothing (including the years before it started) and to check visits: if your photos were taken somewhere else, the visit is flagged.</p>
-      <p class="mute"><small>Run <code>python3 tools/photo_points.py "&lt;photo folder&gt;" …</code> on your computer. It reads only the time and GPS position stored in each photo and video, nothing is uploaded, and writes <code>photo-points.json</code>. Add that file here. ${Object.keys(S.pp || {}).length ? `Now: ${Object.values(S.ppSum || {}).reduce((t, x) => t + x.n, 0).toLocaleString(LANG)} photo locations on ${Object.keys(S.pp).length.toLocaleString(LANG)} days.` : ''}</small></p>
+      <p class="mute"><small>Run <code>python3 tools/photo_points.py "&lt;photo folder&gt;" …</code> on your computer (the tools folder next to Lifelog's app folder). It reads only the time and GPS position stored in each photo and video, nothing is uploaded, and writes <code>photo-points.json</code>. Add that file here, or put it in the Dropbox Inbox. With sync on, the locations reach your other devices, encrypted. ${Object.keys(S.pp || {}).length ? `Now: ${Object.values(S.ppSum || {}).reduce((t, x) => t + x.n, 0).toLocaleString(LANG)} photo locations on ${Object.keys(S.pp).length.toLocaleString(LANG)} days.` : ''}</small></p>
       <div class="btns"><label class="btn"><input type="file" id="ppIn" accept=".json" hidden>${Object.keys(S.pp || {}).length ? 'Replace photo locations…' : 'Add photo-points.json…'}</label>${Object.keys(S.pp || {}).length ? '<button id="ppDel">Remove photo locations</button>' : ''}</div>
       <p id="ppProg" class="mute"></p></div>
 
     <div class="card"><h3>Photos from Flickr</h3>
       <p>Your public Flickr albums, shown on the day each photo was taken: in the visit where you took it, or as a stop of its own on days with no timeline. Geotagged photos get a pin on the day's map.</p>
-      <p class="mute"><small>Uses your own Flickr API key, kept on this device. Lifelog asks api.flickr.com only for the album's photos and keeps their details and picture links, not the pictures. Nothing from your timeline is sent.</small></p>
+      <p class="mute"><small>Uses your own Flickr API key, kept on this device only (not synced, not in backups). Lifelog asks api.flickr.com only for the album's photos and keeps their details and picture links, not the pictures; with sync on, the photos reach your other devices. Nothing from your timeline is sent.</small></p>
       <div class="form"><label>API key</label><input id="fkKey" type="password" autocomplete="off" value="${esc(S.flickr?.key || '')}" placeholder="from flickr.com/services/apps">
         <label>Album link</label><input id="fkAlbum" value="" placeholder="https://flic.kr/s/… or …/albums/7217…"></div>
       ${Object.entries(S.flickr?.albums || {}).map(([id, a]) => `<p><small>📷 <b>${esc(a.title)}</b> · ${a.n} photos · read ${esc(fmtDay(new Date(a.at).toISOString().slice(0, 10)))} <button data-fkagain="${esc(id)}">Check again</button></small></p>`).join('')}
@@ -5895,15 +5896,16 @@ async function renderData() {
 
     <div class="card"><h3>Weather</h3>
       <p>Show each day's weather: high and low, rain, snow, wind, sunshine, sunrise and sunset, plus an hourly strip on the day page. Historical data from Open-Meteo.</p>
-      <p class="mute"><small>Fetching sends rounded locations (squares of about 20 × 10 km, never exact places) and date ranges to archive-api.open-meteo.com. Areas where you spend a lot of time are fetched a whole year at a time, so the requests don't show which days you were there; places you visited briefly, such as trips, are fetched for those days. Nothing else is sent. ${Object.keys(S.wxDays || {}).length.toLocaleString(LANG)} days have weather. Weather is not part of backups: fetch it again on each device.</small></p>
+      <p class="mute"><small>Fetching sends rounded locations (squares of about 20 × 10 km, never exact places) and date ranges to archive-api.open-meteo.com. Areas where you spend a lot of time are fetched a whole year at a time, so the requests don't show which days you were there; places you visited briefly, such as trips, are fetched for those days. Nothing else is sent. ${Object.keys(S.wxDays || {}).length.toLocaleString(LANG)} days have weather. Weather isn't synced: each device fetches its own, or include it in a backup file.</small></p>
       <label><input type="checkbox" id="wxAuto" ${S.settings.wx ? 'checked' : ''}> Keep weather up to date when I open Lifelog</label>
       <div class="btns"><button id="wxGo">${Object.keys(S.wxDays || {}).length ? 'Fetch missing weather…' : 'Fetch weather…'}</button></div>
       <p id="wxProg" class="mute"></p></div>
 
     <div class="card"><h3>Backup & move to another device</h3>
-      <p>Data lives only in this browser. Export a backup file to keep it safe, or to move it to your phone/computer and restore it there.</p>
+      <p>${SY.on ? 'Your data is kept in this browser and, with sync on, in your own Dropbox, encrypted with your passphrase (see Sync and backup above). A backup file is an extra copy you keep yourself, or a way to move your data to a device without sync.' : 'Your data is kept in this browser on this device. Turn on sync above to keep it in your own Dropbox too, encrypted with your passphrase; or export a backup file to keep it safe, or to move it to another device and restore it there.'}</p>
+      <p class="mute"><small>A backup file is not encrypted: keep it somewhere private.</small></p>
       <p class="mute"><small>This is Lifelog v${APP_V}. Restore on a device running the same version or newer: an older version skips what it doesn't know about.</small></p>
-      <p class="mute"><small>Always included: ${[...S.items.values()].filter(i => i.kind === 'transaction').length.toLocaleString(LANG)} purchases and their links to visits, your shop rules, ${[...S.items.values()].filter(i => i.kind !== 'transaction').length.toLocaleString(LANG)} notes, photos, concerts and other items, place names, categories, merges and moves, places you named for single visits, visit and transport corrections, and lunches you removed.</small></p>
+      <p class="mute"><small>Always included: ${[...S.items.values()].filter(i => i.kind === 'transaction').length.toLocaleString(LANG)} purchases and their links to visits, your shop rules, ${[...S.items.values()].filter(i => i.kind !== 'transaction').length.toLocaleString(LANG)} notes, photos, concerts and other items, place names, categories, merges and moves, places you named for single visits, visit and transport corrections, lunches you removed, how you sorted purchases (boxes, who pays, who it was for, names), bills, parking corrections, shop places on the map, receipts and email order details. Not your Flickr key or Dropbox passphrase.</small></p>
       <label><input type="checkbox" id="bkTl" checked> Include timeline data</label>
       <label><input type="checkbox" id="bkPp" ${Object.keys(S.pp || {}).length ? 'checked' : 'disabled'}> Include photo locations${Object.keys(S.pp || {}).length ? ` (${Object.values(S.ppSum || {}).reduce((t, x) => t + x.n, 0).toLocaleString(LANG)})` : ' (none added)'}</label>
       <label><input type="checkbox" id="bkWx" ${Object.keys(S.wxDays || {}).length ? 'checked' : 'disabled'}> Include weather${Object.keys(S.wxDays || {}).length ? ` (${Object.keys(S.wxDays).length.toLocaleString(LANG)} days, saves fetching it again)` : ' (none fetched)'}</label>
@@ -5936,7 +5938,7 @@ async function renderData() {
   $('#geoAuto').onchange = async e => { S.settings.geoAuto = e.target.checked; await dbPut('meta', S.settings, 'settings'); };
   const gp = $('#geoProg');
   geo.onEach = p => { gp.textContent = geo.busy ? `Looked up ${geo.done}… ${geo.q.length} left${p?.g ? ' · ' + p.g.name : ''}` : `Done (${[...S.places.values()].filter(x => x.g).length} named)`; $('#geoStop').hidden = !geo.busy; };
-  $('#geoAll').onclick = () => { geo.done = 0; queueGeo([...S.places.values()].sort((a, b) => b.n - a.n).map(p => p.id)); $('#geoStop').hidden = false; };
+  if ($('#geoAll')) $('#geoAll').onclick = () => { geo.done = 0; queueGeo([...S.places.values()].sort((a, b) => b.n - a.n).map(p => p.id)); $('#geoStop').hidden = false; };
   $('#geoStop').onclick = () => { geo.stop = true; geo.q = []; };
   const fkRun = async link => {
     const key = $('#fkKey').value.trim(); if (!key) return toast('Add your Flickr API key first');
@@ -5951,7 +5953,7 @@ async function renderData() {
       const msg = await importPhotoPoints(d, m => $('#ppProg').textContent = m); toast(msg); renderData(); }
     catch (er) { $('#ppProg').textContent = 'Could not add: ' + er.message; } };
   if ($('#ppDel')) $('#ppDel').onclick = async () => { if (!confirm('Remove all photo locations from Lifelog? Your photos are not touched, and you can add the file again.')) return;
-    await dbPut('meta', {}, 'photoPts'); S.pp = {}; computePpSum(); S.phantoms = null; toast('Photo locations removed'); renderData(); };
+    await dbPut('meta', {}, 'photoPts'); S.pp = {}; flickrPts(); S.phantoms = null; toast('Photo locations removed'); renderData(); };
   $('#wxAuto').onchange = async e => { S.settings.wx = e.target.checked; await dbPut('meta', S.settings, 'settings'); };
   $('#wxGo').onclick = async () => {
     const pr = $('#wxProg'), btn = $('#wxGo'); btn.disabled = true; pr.textContent = 'Working out which areas and dates are needed…';
@@ -5971,7 +5973,7 @@ async function renderData() {
   $('#bkIn').onchange = async e => { const f = e.target.files[0]; if (f) { try { const msg = await importBackup(f, m => $('#bkProg').textContent = m); $('#bkProg').textContent = msg || ''; toast(msg || 'Backup restored'); } catch (er) { $('#bkProg').textContent = 'Restore failed: ' + er.message; } } };
   const ps = $('#persist'); if (ps) ps.onclick = async () => { const ok = await navigator.storage.persist(); toast(ok ? 'Data protected' : 'The browser declined. On iPhone, add to Home Screen first.'); renderData(); };
   $('#wipe').onclick = async () => {
-    if (!confirm('Delete ALL Lifelog data on this device: timeline, places, notes, photos and files? This cannot be undone.')) return;
+    if (!confirm(SY.on ? 'Delete ALL Lifelog data on this device: timeline, places, notes, photos and files? Your encrypted copy in Dropbox is kept, and this device fills up again from it while sync is on (disconnect first to keep it empty).' : 'Delete ALL Lifelog data on this device: timeline, places, notes, photos and files? This cannot be undone.')) return;
     for (const s of ['days', 'places', 'trips', 'items', 'blobs', 'meta']) await dbClear(s);
     await syncForgetLocal();      // still connected: Dropbox fills this device up again
     location.reload();
@@ -5984,7 +5986,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   const parts = [`{"format":"lifelog-backup","v":${BACKUP_V},"app":${APP_V},"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
   const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
-  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"parkFix":${JSON.stringify(S.parkFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
   if (opt.pp && Object.keys(ppOwn()).length) parts.push(`,"photoPts":${JSON.stringify(ppOwn())}`);
   if (opt.wx && Object.keys(S.wxDays || {}).length) {
     onProg('Packing weather…');
@@ -6051,7 +6053,7 @@ async function importBackup(file, onProg) {
   if (d.mail) await dbPut('meta', {...S.mail, ...d.mail}, 'mail');
   if (rcptList(d.receipts).length) { const m = new Map(rcptList(await dbGet('meta', 'receipts')).map(r => [r.id, r])); for (const r of rcptList(d.receipts)) m.set(r.id, r); await dbPut('meta', Object.fromEntries(m), 'receipts'); }
   if (d.prodGroup) await dbPut('meta', {...((await dbGet('meta', 'prodGroup')) || {}), ...d.prodGroup}, 'prodGroup');
-  if (d.photoPts) { onProg('Restoring photo locations…'); await dbPut('meta', {...(S.pp || {}), ...d.photoPts}, 'photoPts'); }
+  if (d.photoPts) { onProg('Restoring photo locations…'); await dbPut('meta', {...ppOwn(), ...d.photoPts}, 'photoPts'); }
   if (d.weather) {
     onProg('Restoring weather…');
     for (const [k, v] of Object.entries(d.weather.docs || {})) await dbPut('meta', v, k);
