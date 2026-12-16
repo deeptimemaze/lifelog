@@ -891,6 +891,7 @@ details.spg[open]>summary{border-bottom:1px solid var(--line)}
 .sppay{display:flex;flex-wrap:wrap;align-items:center;gap:.5em 1em;margin-bottom:.6em}
 .sppay label{font-size:.78em;text-transform:uppercase;letter-spacing:.1em;color:var(--mute)}
 .sptab select{max-width:24em;font-size:.85em;padding:.2em .4em}
+.sptab .spitems{color:var(--mute);display:inline-block;max-width:46em;line-height:1.3}
 #spMore{margin-top:.8em}
 @media (max-width:640px){
   .sptab tr{display:grid;grid-template-columns:1fr auto;gap:.2em .5em;padding:.4em 0;border-bottom:1px solid var(--line)}
