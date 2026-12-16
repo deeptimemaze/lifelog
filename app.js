@@ -135,7 +135,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 112, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 113, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -4032,7 +4032,7 @@ async function openPlace(pid, ctx) {
   const inf = ctx?.inferred && !ctx.gps ? ctx : null; if (inf) ctx = null;
   const p = S.places.get(pid); if (!p) return;
   const days = [...(p.edays || p.days || [])].reverse();
-  const pb = placeBuy().get(pid), auto = p.g?.cat || nameCat(p.name || p.g?.name) || pb?.c || null, autoSrc = p.g?.cat ? 'from map lookup' : nameCat(p.name || p.g?.name) ? 'guessed from the name' : `from what you paid there: ${pb.n} of ${pb.of}`;
+  const pb = placeBuy().get(pid), auto = p.g?.cat || nameCat(p.name || p.g?.name) || pb?.c || null, autoSrc = p.g?.cat ? 'from map lookup' : nameCat(p.name || p.g?.name) ? 'guessed from the name' : pb ? `from what you paid there: ${pb.n} of ${pb.of}` : '';
   const kids = mergedInto(pid);
   const movedHere = ctx ? ctx.raws.filter(x => x.pid !== pid) : [];
   const ranked = nearbyPlaces(p, 1500).slice(0, 8), bestId = ranked[0]?.q.id;
