@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 106, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 107, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -368,6 +368,55 @@ function moneyKind(it) {
 }
 // the same payment imported twice from two different files (same day, same amount): counted once
 const txFamily = it => String(it.id).replace(/\d+$/, '');
+// ---- Names: the bank's "ICA GARDET ROKUBBSG" reads as the "ICA Gärdet Rökubbsgatan" your spreadsheet calls it.
+// Your own name for a payee wins (S.nameFix, by the name as imported); else a copy of the same payment in your
+// spreadsheet says what it is; else the spreadsheet name it starts like, the one you have bought from most.
+const isRawName = t => /[A-ZÅÄÖ]{2}/.test(t || '') && !/[a-zåäö]/.test(t || '');
+const nm = x => x?.kind === 'transaction' ? (S.dispName?.get(x.id) ?? x.title) : x?.title;
+const payKey = it => shopKey(nm(it));
+function buildNames() {
+  S.dispName = new Map(); S.nameAuto = new Map();
+  const titles = new Map();
+  for (const it of S.items.values()) if (it.kind === 'transaction' && it.title && !isRawName(it.title) && !S.dupOf?.has(it.id)) {
+    const k = shopKey(it.title); if (!k) continue; const m = titles.get(k) || new Map(); m.set(it.title, (m.get(it.title) || 0) + 1); titles.set(k, m); }
+  const clean = new Map(), by3 = new Map();
+  for (const [k, m] of titles) { clean.set(k, {t: [...m].sort((a, b) => b[1] - a[1])[0][0].replace(/(\s+-?\d+[,.]\d\d)+$/, ''), n: [...m.values()].reduce((a, b) => a + b, 0)});
+    const f = k.replace(/ /g, '').slice(0, 3); if (!by3.has(f)) by3.set(f, []); by3.get(f).push(k); }
+  // copies of one payment: the name as imported, and your spreadsheet's
+  const votes = new Map();
+  for (const [dup, prim] of S.dupOf || []) {
+    const a = S.items.get(dup), b = S.items.get(prim); if (!a || !b) continue;
+    const [raw, cl] = isRawName(a.title) && !isRawName(b.title) ? [a, b] : isRawName(b.title) && !isRawName(a.title) ? [b, a] : [];
+    if (!raw) continue; const rk = shopKey(raw.title), m = votes.get(rk) || new Map(); m.set(cl.title, (m.get(cl.title) || 0) + 1); votes.set(rk, m);
+  }
+  const memo = new Map();
+  const auto = rk => {
+    if (memo.has(rk)) return memo.get(rk);
+    let r = null;
+    if (clean.has(rk)) r = clean.get(rk).t;
+    const v = votes.get(rk); if (!r && v) r = [...v].sort((a, b) => b[1] - a[1])[0][0];
+    if (!r) {
+      const rt = rk.split(' ').filter(t => !/^\d+$/.test(t)), rc = rt.join(''); let best = null;
+      for (const ck of by3.get(rc.slice(0, 3)) || []) {
+        const ct = ck.split(' '), cc = ct.join(''); let i = 0, sc = 0;
+        while (i < rt.length && i < ct.length && ct[i].startsWith(rt[i])) i++;
+        if (i >= 2 && (i === rt.length || i === ct.length)) sc = 100 + i * 10 + (i === ct.length ? 5 : 0);
+        else if (cc.length >= 6 && rc.startsWith(cc)) sc = cc.length;
+        else if (rc.length >= 6 && cc.startsWith(rc)) sc = rc.length;
+        if (!sc) continue;
+        const n = clean.get(ck).n; if (!best || sc > best.sc || (sc === best.sc && n > best.n)) best = {sc, n, t: clean.get(ck).t};
+      }
+      r = best?.t || null;
+    }
+    memo.set(rk, r); return r;
+  };
+  for (const it of S.items.values()) {
+    if (it.kind !== 'transaction' || !it.title) continue;
+    const k = shopKey(it.title), own = S.nameFix?.[k], a = isRawName(it.title) ? auto(k) : null, n = own || a;
+    if (a && !own) S.nameAuto.set(k, a);
+    if (n && n !== it.title) S.dispName.set(it.id, n);
+  }
+}
 function findDuplicates() {
   S.dupOf = new Map(); S.dupsOf = new Map();
   const by = new Map();
@@ -405,7 +454,7 @@ function findDuplicates() {
 function indexItems() {
   S.qual = null;
   S.byDay = new Map(); usualCache.clear();
-  findDuplicates();
+  findDuplicates(); buildNames();
   for (const it of S.items.values()) {
     if (S.dupOf.has(it.id)) continue;
     if (!S.byDay.has(it.day)) S.byDay.set(it.day, []);
@@ -1531,7 +1580,7 @@ async function renderOverview() {
     return `<li><a href="#/day/${dayOf(t.s)}"><b>${fmtDay(dayOf(t.s), {day: 'numeric', month: 'short', year: 'numeric'})}</b> <span class="mute"><small>· ${fmtDur(t.d ?? minsBetween(t.s, t.e))} · ${t.km.toLocaleString(LANG)} km away</small></span>${names.length ? `<div><small>${esc(names.join(', '))}</small></div>` : ''}</a></li>`;
   }).join('');
   const recent = [...S.items.values()].filter(i => i.kind !== 'diary').sort((a, b) => (b.created || 0) - (a.created || 0)).slice(0, 8)
-    .map(i => `<li><a href="#/day/${i.day}">${kind(i.kind).i} <b>${esc(i.title || i.fname || kind(i.kind).l)}</b> <span class="mute"><small>${fmtDay(i.day, {day: 'numeric', month: 'short', year: 'numeric'})}</small></span></a></li>`).join('');
+    .map(i => `<li><a href="#/day/${i.day}">${kind(i.kind).i} <b>${esc(nm(i) || i.fname || kind(i.kind).l)}</b> <span class="mute"><small>${fmtDay(i.day, {day: 'numeric', month: 'short', year: 'numeric'})}</small></span></a></li>`).join('');
 
   const ykm = new Map(); for (const [d, x] of Object.entries(S.summary)) ykm.set(d.slice(0, 4), (ykm.get(d.slice(0, 4)) || 0) + (x?.km || 0));
   const ymx = Math.max(0, ...ykm.values());
@@ -1873,12 +1922,13 @@ function spendBox(it) {
   if (isWorkTx(it)) return null;
   if (it.gift) return {b: 'family', s: 'Gifts for ' + it.gift, by: 'you'};
   let r = it.box && chosenBox(it.box, it); if (r) return {b: r[0], s: r[1], by: 'you'};
-  const pf = S.spendFix?.[shopKey(it.title)]; r = pf && chosenBox(pf, it); if (r) return {b: r[0], s: r[1], by: 'payee'};
+  const pf = payFix(it); r = pf && chosenBox(pf, it); if (r) return {b: r[0], s: r[1], by: 'payee'};
   r = autoBox(it); return {b: r[0], s: r[1], by: 'auto'};
 }
 const boxLabel = r => r ? `${BOXES[r.b].l} · ${r.s}` : 'Not counted';
 // paid for work and paid back by your employer: yours to mark, for one purchase or a payee
-const isWorkTx = it => it.box === 'work' || (!it.box && !it.gift && S.spendFix?.[shopKey(it.title)] === 'work');
+const payFix = it => S.spendFix?.[payKey(it)] ?? S.spendFix?.[shopKey(it.title)];
+const isWorkTx = it => it.box === 'work' || (!it.box && !it.gift && payFix(it) === 'work');
 // how long you stayed where you paid for food: a quick stop is take-away, a sit-down is eating out
 async function ensureEatStays(list) {
   S.eatStay ||= new Map();
@@ -1909,7 +1959,7 @@ function moneySection(ym, {transfers, back = [], tx, dups = []}) {
   const sum = a => a.reduce((t, i) => t + amountOf(i), 0);
   const card = (cls, h, sub, body, note) => `<div class="card mcard ${cls}"><div class="chead"><h3>${h}</h3><small>${sub}</small></div>${body}${note ? `<p class="mute"><small>${note}</small></p>` : ''}</div>`;
   const list = items => `<details><summary class="mute"><small>All ${items.length}</small></summary><table class="mtable small">${[...items].sort((a, b) => amountOf(b) - amountOf(a)).map(i => { const r = spendBox(i);
-    return `<tr><td>${esc(i.title)}${r?.by !== 'auto' && r ? ' <span class="mute"><small>· yours</small></span>' : ''}</td><td><a href="#" data-open="${esc(i.id)}">${+i.day.slice(8)}</a></td><td>${fmtMoney(amountOf(i))}</td></tr>`; }).join('')}</table></details>`;
+    return `<tr><td>${esc(nm(i))}${r?.by !== 'auto' && r ? ' <span class="mute"><small>· yours</small></span>' : ''}</td><td><a href="#" data-open="${esc(i.id)}">${+i.day.slice(8)}</a></td><td>${fmtMoney(amountOf(i))}</td></tr>`; }).join('')}</table></details>`;
   const counted = tx.filter(i => spendBox(i)), total = sum(counted), by = new Map();
   for (const i of counted) { const b = spendBox(i).b; if (!by.has(b)) by.set(b, []); by.get(b).push(i); }
   const order = BOX_ORDER.filter(b => by.has(b));
@@ -1925,19 +1975,19 @@ function moneySection(ym, {transfers, back = [], tx, dups = []}) {
     <div class="card mcard c-all"><div class="chead"><h3>Where the money went</h3><small>${counted.length} payments, each counted once${back.length ? ` · ${fmtMoney(sum(back))} back, net ${fmtMoney(total - sum(back))}` : ''} · <a href="#/spend/${ym}">sort them ›</a></small></div><div class="bxt">${fmtMoney(total)}</div>${bar}</div>
     <div class="mgrid">
     ${order.map(boxCard).join('')}
-    ${back.length ? card('c-back', 'Money back', `refunds and money paid back to you · −${fmtMoney(sum(back))}`, `<table class="mtable small">${[...back].sort((a, b) => amountOf(b) - amountOf(a)).map(i => `<tr><td>${esc(i.title)}</td><td><a href="#/day/${i.day}">${+i.day.slice(8)}</a></td><td>−${fmtMoney(amountOf(i))}</td></tr>`).join('')}</table>`,
+    ${back.length ? card('c-back', 'Money back', `refunds and money paid back to you · −${fmtMoney(sum(back))}`, `<table class="mtable small">${[...back].sort((a, b) => amountOf(b) - amountOf(a)).map(i => `<tr><td>${esc(nm(i))}</td><td><a href="#/day/${i.day}">${+i.day.slice(8)}</a></td><td>−${fmtMoney(amountOf(i))}</td></tr>`).join('')}</table>`,
       `A minus in your spreadsheet: subtracted from what you spent. If a minus was a slip, open the purchase and mark it a cost.`) : ''}
-    ${transfers.length || dups.length || work.length ? card('c-tr', 'Not counted', `card bill, cash, copies${work.length ? ` · ${fmtMoney(sum(work))} for work` : ''}`, `<table class="mtable small">${work.map(i => `<tr><td>${esc(i.title)} <span class="mute"><small>· for work</small></span></td><td><a href="#" data-open="${esc(i.id)}">${+i.day.slice(8)}</a></td><td>${fmtMoney(amountOf(i))}</td></tr>`).join('')}${transfers.map(i => `<tr><td>${esc(i.title)}</td><td><a href="#/day/${i.day}">${+i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}${dups.map(i => { const p = S.items.get(S.dupOf.get(i.id));
-        return `<tr><td>${esc(i.title)} <span class="mute"><small>· a copy of “${esc(p?.title || '')}”</small></span></td><td><a href="#" data-open="${esc(i.id)}">${+i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`; }).join('')}</table>`,
+    ${transfers.length || dups.length || work.length ? card('c-tr', 'Not counted', `card bill, cash, copies${work.length ? ` · ${fmtMoney(sum(work))} for work` : ''}`, `<table class="mtable small">${work.map(i => `<tr><td>${esc(nm(i))} <span class="mute"><small>· for work</small></span></td><td><a href="#" data-open="${esc(i.id)}">${+i.day.slice(8)}</a></td><td>${fmtMoney(amountOf(i))}</td></tr>`).join('')}${transfers.map(i => `<tr><td>${esc(nm(i))}</td><td><a href="#/day/${i.day}">${+i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}${dups.map(i => { const p = S.items.get(S.dupOf.get(i.id));
+        return `<tr><td>${esc(nm(i))} <span class="mute"><small>· a copy of “${esc(p ? nm(p) : '')}”</small></span></td><td><a href="#" data-open="${esc(i.id)}">${+i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`; }).join('')}</table>`,
       `Cash is counted when you take it out, not as spending, and the card bill pays for purchases already counted one by one. A payment that is in two of your files is counted once; open it if two were really different purchases. Work purchases your employer paid back are marked on the Purchases page.`) : ''}
     ${untagged.length ? card('c-tag', 'Needs a category', `${untagged.length} purchase${untagged.length > 1 ? 's' : ''}`, `<table class="mtable small tagfix">${untagged.sort((a, b) => a.day < b.day ? -1 : 1).map(i => { const g = suggestTag(i);
-      return `<tr><td>${esc(i.title)} <span class="mute"><small>· <a href="#/day/${i.day}">${+i.day.slice(8)}</a> · ${esc(i.meta?.Amount || '')}</small></span></td><td>${g ? `<button class="chip sug" data-tagacc="${esc(i.id)}" data-sugtag="${esc(g.tag)}" title="${esc(g.why)}">${esc(TXCATS[g.tag]?.[1] || g.tag)}?</button>` : ''}<select data-tagset="${esc(i.id)}"><option value="">Pick…</option>${tagOpts.map(t => `<option value="${esc(t)}">${esc(txCatL(t))}</option>`).join('')}</select></td></tr>`; }).join('')}</table>`,
+      return `<tr><td>${esc(nm(i))} <span class="mute"><small>· <a href="#/day/${i.day}">${+i.day.slice(8)}</a> · ${esc(i.meta?.Amount || '')}</small></span></td><td>${g ? `<button class="chip sug" data-tagacc="${esc(i.id)}" data-sugtag="${esc(g.tag)}" title="${esc(g.why)}">${esc(TXCATS[g.tag]?.[1] || g.tag)}?</button>` : ''}<select data-tagset="${esc(i.id)}"><option value="">Pick…</option>${tagOpts.map(t => `<option value="${esc(t)}">${esc(txCatL(t))}</option>`).join('')}</select></td></tr>`; }).join('')}</table>`,
       `Nothing about these says what they were, so they sit under Everyday and the rest. <a href="#/spend/${ym}">Sort them on the Purchases page ›</a>`) : ''}
     </div></div>`;
 }
 
 // what a purchase would be without its own choice: the payee's, else worked out
-function baseLabel(i) { const pf = S.spendFix?.[shopKey(i.title)]; if (pf === 'work' && !i.gift) return 'As the payee: for work, not counted'; const c = pf && chosenBox(pf, i), a = c || autoBox(i); return (c ? 'As the payee: ' : 'Worked out: ') + BOXES[a[0]].l + ' · ' + a[1]; }
+function baseLabel(i) { const pf = payFix(i); if (pf === 'work' && !i.gift) return 'As the payee: for work, not counted'; const c = pf && chosenBox(pf, i), a = c || autoBox(i); return (c ? 'As the payee: ' : 'Worked out: ') + BOXES[a[0]].l + ' · ' + a[1]; }
 // ---- Purchases: search everything you have paid for, and put a purchase, or everything from one payee, in its box
 const boxOptions = (cur, withAuto) => (withAuto ? `<option value="">${esc(withAuto)}</option>` : '') + BOX_ORDER.map(b => `<optgroup label="${esc(BOXES[b].l)}">${
   b === 'lunch' ? `<option value="lunch"${cur === 'lunch' ? ' selected' : ''}>Workday lunch (by place)</option>` : (b === 'takeaway' || b === 'car' ? [`${b}`] : []).map(v => `<option value="${v}"${cur === v ? ' selected' : ''}>${esc(BOXES[b].l)} (worked out)</option>`).join('') + BOXES[b].subs.map(s => `<option value="${b}/${esc(s)}"${cur === `${b}/${s}` ? ' selected' : ''}>${esc(s)}</option>`).join('')}</optgroup>`).join('')
@@ -1961,14 +2011,14 @@ async function renderSpend(arg) {
   const draw = () => {
     const q = (S.spQ || '').trim().toLowerCase();
     let res = all.filter(i => !S.spPeriod || i.day.startsWith(S.spPeriod));
-    if (q) res = res.filter(i => [i.title, catText(i), i.meta?.Amount, i.pid ? placeName(rootOf(i.pid)) : '', boxLabel(spendBox(i))].join(' ').toLowerCase().includes(q));
+    if (q) res = res.filter(i => [i.title, nm(i), catText(i), i.meta?.Amount, i.pid ? placeName(rootOf(i.pid)) : '', boxLabel(spendBox(i))].join(' ').toLowerCase().includes(q));
     if (S.spBox === 'other') res = res.filter(i => { const r = spendBox(i); return r?.b === 'rest' && r.s === 'Other'; });
     else if (S.spBox === 'mine') res = res.filter(i => { const r = spendBox(i); return r && r.by !== 'auto'; });
     else if (S.spBox === 'gift') res = res.filter(i => i.gift);
     else if (S.spBox === 'work') res = res.filter(isWorkTx);
     else if (S.spBox) res = res.filter(i => spendBox(i)?.b === S.spBox);
     const groups = new Map();
-    for (const i of res) { const k = shopKey(i.title) || i.id; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
+    for (const i of res) { const k = payKey(i) || i.id; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
     const G = [...groups].map(([k, l]) => ({k, l, v: l.reduce((t, i) => t + (spendBox(i) ? amountOf(i) : 0), 0)})).sort((a, b) => b.v - a.v || b.l.length - a.l.length);
     const tot = G.reduce((t, g) => t + g.v, 0);
     $('#spSum').innerHTML = `${res.length.toLocaleString(LANG)} payments from ${G.length.toLocaleString(LANG)} payees · ${fmtMoney(tot)}${G.length > S.spMax ? ` · the ${S.spMax} biggest shown` : ''}`;
@@ -1976,7 +2026,7 @@ async function renderSpend(arg) {
       const rs = g.l.map(spendBox), lbls = new Map(); rs.forEach(r => { const l = boxLabel(r); lbls.set(l, (lbls.get(l) || 0) + 1); });
       const top = [...lbls].sort((a, b) => b[1] - a[1]).map(([l, n]) => [l === 'Not counted' ? 'Not counted (work, card bill, cash or money back)' : l, n]), pf = S.spendFix?.[g.k] || '', yrs = [...new Set(g.l.map(i => i.day.slice(0, 4)))].sort();
       const b0 = rs.find(Boolean)?.b, nWork = g.l.filter(isWorkTx).length;
-      return `<details class="spg" data-k="${esc(g.k)}"${S.spOpen.has(g.k) ? ' open' : ''}><summary><i class="bxdot" style="background:${b0 ? BOX_COL[b0] : 'var(--line2)'}"></i><span class="spn">${esc(g.l[0].title.replace(/\s+\d[\d ,.-]*$/, ''))}</span>
+      return `<details class="spg" data-k="${esc(g.k)}"${S.spOpen.has(g.k) ? ' open' : ''}><summary><i class="bxdot" style="background:${b0 ? BOX_COL[b0] : 'var(--line2)'}"></i><span class="spn">${esc(nm(g.l[0]).replace(/\s+\d[\d ,.-]*$/, ''))}</span>
         <span class="spm">${g.l.length} × · ${yrs[0]}${yrs.length > 1 ? '–' + yrs.at(-1) : ''}</span><span class="spv">${fmtMoney(g.v)}</span>
         <span class="spb">${esc(top[0][0])}${top.length > 1 ? ` <span class="mute">+ ${top.length - 1} other</span>` : ''}${pf ? ' <span class="yours">payee: yours</span>' : ''}${nWork ? ` <span class="mute">· ${nWork} for work, not counted</span>` : ''}</span></summary>
         <div class="spbody">${S.spOpen.has(g.k) ? spBody(g) : ''}</div></details>`; }).join('') + (G.length > S.spMax ? `<button id="spMore">Show more</button>` : '');
@@ -1984,15 +2034,33 @@ async function renderSpend(arg) {
     $('#spMore') && ($('#spMore').onclick = () => { S.spMax += 150; draw(); });
   };
   const spBody = g => { const pf = S.spendFix?.[g.k] || '';
-    return `<div class="sppay"><label>Everything from this payee</label><select data-sppay="${esc(g.k)}">${boxOptions(pf, 'Worked out, one by one')}</select></div>
+    const raws = new Map(); g.l.forEach(i => { const k = shopKey(i.title); if (!raws.has(k)) raws.set(k, {t: i.title, n: 0}); raws.get(k).n++; });
+    const own = [...raws.keys()].some(k => S.nameFix?.[k]), auto = [...raws.keys()].some(k => S.nameAuto?.has(k) && !S.nameFix?.[k]);
+    const other = [...raws.values()].filter(r => r.t !== nm(g.l[0]));
+    return `<div class="sppay spname"><label>Name</label><input data-spname="${esc(g.k)}" value="${esc(nm(g.l[0]))}"><button data-spnamesave="${esc(g.k)}">Rename</button>${own ? `<button data-spnameauto="${esc(g.k)}">Back to ${auto ? 'automatic' : 'as imported'}</button>` : ''}
+      ${other.length ? `<small class="mute">${own ? 'Your name' : 'Named automatically'} for ${other.map(r => `“${esc(r.t)}” (${r.n})`).join(', ')}</small>` : ''}</div>
+      <div class="sppay"><label>Everything from this payee</label><select data-sppay="${esc(g.k)}">${boxOptions(pf, 'Worked out, one by one')}</select></div>
       <table class="mtable small sptab">${[...g.l].sort((a, b) => a.day < b.day ? 1 : -1).map(i => { const r = spendBox(i);
-        return `<tr><td><a href="#" data-open="${esc(i.id)}">${esc(fmtDay(i.day, {day: 'numeric', month: 'short', year: 'numeric'}))}</a> <span class="mute"><small>${esc(catText(i))}</small></span></td><td>${isNeg(i) ? '−' : ''}${fmtMoney(amountOf(i))}</td>
+        return `<tr><td><a href="#" data-open="${esc(i.id)}">${esc(fmtDay(i.day, {day: 'numeric', month: 'short', year: 'numeric'}))}</a> <span class="mute"><small>${nm(i) !== i.title ? esc(i.title) + ' · ' : ''}${esc(catText(i))}</small></span></td><td>${isNeg(i) ? '−' : ''}${fmtMoney(amountOf(i))}</td>
           <td>${r || isWorkTx(i) ? `<select data-spit="${esc(i.id)}">${boxOptions(i.box || '', baseLabel(i))}</select>` : '<span class="mute"><small>not counted</small></span>'}</td>
           <td>${r ? `<select data-spgift="${esc(i.id)}"><option value="">Not a gift</option>${FOR_WHO.map(w => `<option value="${w}"${i.gift === w ? ' selected' : ''}>Gift for ${w}</option>`).join('')}</select>` : ''}</td></tr>`; }).join('')}</table>`; };
   S.spMax = 150;
   let tm; $('#spQ').oninput = e => { clearTimeout(tm); tm = setTimeout(() => { S.spQ = e.target.value; S.spMax = 150; draw(); }, 200); };
   $('#spPer').onchange = e => { S.spPeriod = e.target.value; draw(); };
   $('#spBox').onchange = e => { S.spBox = e.target.value; draw(); };
+  el.onclick = async e => {
+    const sv = e.target.closest('[data-spnamesave]'), au = e.target.closest('[data-spnameauto]'); if (!sv && !au) return;
+    const k = (sv || au).dataset.spnamesave || (sv || au).dataset.spnameauto, g = [...new Map(all.map(i => [payKey(i), 1])).keys()].includes(k) ? all.filter(i => payKey(i) === k) : [];
+    const name = sv ? $(`input[data-spname="${CSS.escape(k)}"]`, el).value.trim() : '';
+    S.nameFix ||= {};
+    for (const rk of new Set(g.map(i => shopKey(i.title)))) { if (name && name !== g.find(i => shopKey(i.title) === rk).title) S.nameFix[rk] = name; else delete S.nameFix[rk]; }
+    await dbPut('meta', S.nameFix, 'nameFix'); buildNames();
+    // what you chose for the payee follows it to its new name
+    const nk = g.length ? payKey(g[0]) : k;
+    if (nk !== k && S.spendFix?.[k] != null) { S.spendFix[nk] ??= S.spendFix[k]; delete S.spendFix[k]; await dbPut('meta', S.spendFix, 'spendFix'); }
+    if (S.spOpen.delete(k)) S.spOpen.add(nk);
+    toast(name ? `Shown as “${name}”` : 'Name back to automatic'); const y = scrollY; draw(); scrollTo(0, y);
+  };
   el.onchange = async e => {
     const s = e.target; const y = scrollY;
     if (s.dataset.spit) { const it = S.items.get(s.dataset.spit); if (s.value) it.box = s.value; else delete it.box; it.updated = Date.now(); await dbPut('items', it); }
@@ -2633,14 +2701,14 @@ async function renderDay(date) {
       return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.drive ? '🚦' : v.gps && v.shop ? (CATS[shopCatOf(v)]?.i || '💳') : v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) && !(v.shop && !v.shopAt) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
         ${v.items?.some(i => AUTO_ATTACH.has(i.kind)) ? `<div class="strip">${v.items.filter(i => AUTO_ATTACH.has(i.kind)).map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy" title="${hm(i.t)}">`).join('')}</div>` : ''}
-        ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}${S.mailBy?.has(it.id) ? `<small class="mute">${mailNote(it)}</small>` : ''}${it.payDay || it.epWhy === 'fee' ? `<small class="mute">${epNote(it)}</small>` : ''}${it.bookDay ? `<small class="mute">${esc(bookNote(it))}</small>` : ''}${S.rcptByTx.has(it.id) ? ` <small class="mute">🧾 ${hm(it.t)} · ${rcptBrief(S.rcptByTx.get(it.id))}</small>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
+        ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(nm(it) || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}${S.mailBy?.has(it.id) ? `<small class="mute">${mailNote(it)}</small>` : ''}${it.payDay || it.epWhy === 'fee' ? `<small class="mute">${epNote(it)}</small>` : ''}${it.bookDay ? `<small class="mute">${esc(bookNote(it))}</small>` : ''}${S.rcptByTx.has(it.id) ? ` <small class="mute">🧾 ${hm(it.t)} · ${rcptBrief(S.rcptByTx.get(it.id))}</small>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
     }
     if (e.type === 'act') {
       const a = e.a, M = mode(effMode(a)), iss = checkAct(a), fixed = S.modeFix[actKey(a)];
       const m0 = minOfDay(a.s, date), m1 = minOfDay(a.e, date);
       const inside = rec.p.map((p, i) => i).filter(i => rec.p[i][2] >= m0 && rec.p[i][2] <= m1);
       const driftShare = inside.length >= 3 ? inside.filter(i => drift.bad.has(i)).length / inside.length : 0;
-      return `<li class="act" data-ai="${rec.a.indexOf(a)}" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(effDist(a))} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}${fixed && (fixed.m && fixed.m !== a.mode || fixed.dist != null) ? ' <span title="Corrected by you">✎</span>' : ''}${iss ? ` <span class="warn" title="${esc(iss.msg)}">⚠︎ ${esc(iss.msg)}</span>` : ''}${driftShare >= 0.3 ? ` <span class="warn" title="Many GPS points during this trip are drift, so the trip may not have happened">⚡ ${Math.round(driftShare * 100)}% GPS drift, maybe not a real trip</span>` : ''}${tripItems.get(a) ? `<div class="attached">${tripItems.get(a).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(it.title || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
+      return `<li class="act" data-ai="${rec.a.indexOf(a)}" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(effDist(a))} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}${fixed && (fixed.m && fixed.m !== a.mode || fixed.dist != null) ? ' <span title="Corrected by you">✎</span>' : ''}${iss ? ` <span class="warn" title="${esc(iss.msg)}">⚠︎ ${esc(iss.msg)}</span>` : ''}${driftShare >= 0.3 ? ` <span class="warn" title="Many GPS points during this trip are drift, so the trip may not have happened">⚡ ${Math.round(driftShare * 100)}% GPS drift, maybe not a real trip</span>` : ''}${tripItems.get(a) ? `<div class="attached">${tripItems.get(a).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(nm(it) || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
     }
     if (e.type === 'pleg') {
       const l = e.l, min = l.m1 - l.m0;
@@ -2657,20 +2725,20 @@ async function renderDay(date) {
     }
     const it = e.it, K = kind(it.kind);
     if (it.kind === 'parking' && it.meta?.Start) return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>Parked ${esc(it.meta.Start)} · ${esc(it.meta.Zone || '')} · ${esc(it.meta.Paid || '')}${(() => { const c = epChargeOf(date); return c && c.it === it.id ? ` · 💳 charged ${esc(fmtDay(c.c.payDay, {day: 'numeric', month: 'short'}))}${c.n > 1 ? ' with the rest of the day' : ''}` : ''; })()}</small></div></li>`;
-    if (it.kind === 'parking') return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>${esc(it.title)} · ${hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}${it.meta?.Paid ? ' · ' + esc(it.meta.Paid) : ''} (${esc((it.meta?.From || '').replace('your email · ', ''))})</small></div></li>`;
+    if (it.kind === 'parking') return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>${esc(nm(it))} · ${hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}${it.meta?.Paid ? ' · ' + esc(it.meta.Paid) : ''} (${esc((it.meta?.From || '').replace('your email · ', ''))})</small></div></li>`;
     const tg = it.kind === 'transaction' ? txGeoHtml(it, rec) : '';
-    return `<li class="item${tg.includes('txgeo open') ? ' txopen' : ''}" data-id="${it.id}"><span class="tm">${it.allDay ? '' : hm(it.t)}</span><span class="ic">${K.i}</span><div class="bd"><b>${esc(it.title || it.fname || K.l)}</b>
+    return `<li class="item${tg.includes('txgeo open') ? ' txopen' : ''}" data-id="${it.id}"><span class="tm">${it.allDay ? '' : hm(it.t)}</span><span class="ic">${K.i}</span><div class="bd"><b>${esc(nm(it) || it.fname || K.l)}</b>
       <div class="sub">${esc(K.l)}${S.rcptByTx.has(it.id) ? ' · 🧾 ' + rcptBrief(S.rcptByTx.get(it.id)) : ''}${mailNote(it)}${it.kind === 'transaction' ? epNote(it) : ''}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
       ${it.text ? `<p>${esc(it.text.length > 280 ? it.text.slice(0, 280) + '…' : it.text)}</p>` : ''}${tg}</div></li>`;
   }).join('');
   // paid without a place: one line, opened on a click
   { const ep = epChargeOf(date), offCar = (S.byDay.get(date) || []).filter(i => S.money?.get(i.id) === 'car' && S.offDay.has(i.id) && i.id !== ep?.c.id);
     if (offCar.length) feed.insertAdjacentHTML('beforeend', `<li class="npline"><details><summary>🚗 ${offCar.length} car cost${offCar.length > 1 ? 's' : ''} without a place · ${fmtMoney(offCar.reduce((t, i) => t + amountOf(i), 0))}</summary>
-        <div class="attached">${offCar.map(it => `<span class="att" data-id="${it.id}">💳 ${esc(it.title)} <b>${esc(it.meta?.Amount || '')}</b> <small class="mute">${esc(carSub(it).toLowerCase())}</small></span>`).join('')}</div></details></li>`); }
+        <div class="attached">${offCar.map(it => `<span class="att" data-id="${it.id}">💳 ${esc(nm(it))} <b>${esc(it.meta?.Amount || '')}</b> <small class="mute">${esc(carSub(it).toLowerCase())}</small></span>`).join('')}</div></details></li>`); }
   { const np = (S.byDay.get(date) || []).filter(i => S.money?.get(i.id) === 'noplace' || S.money?.get(i.id) === 'transfer');
     if (np.length) { const cnt = np.filter(i => S.money.get(i.id) === 'noplace'), tot = cnt.reduce((t, i) => t + amountOf(i), 0);
       feed.insertAdjacentHTML('beforeend', `<li class="npline"><details><summary>🌐 ${cnt.length ? `${cnt.length} off the timeline · ${fmtMoney(tot)}` : ''}${np.length > cnt.length ? `${cnt.length ? ' · ' : ''}card bill, not counted` : ''}</summary>
-        <div class="attached">${np.map(it => `<span class="att${S.money.get(it.id) === 'transfer' ? ' off' : ''}" data-id="${it.id}">💳 ${esc(it.title)} <b>${esc(it.meta?.Amount || '')}</b></span>`).join('')}</div></details></li>`); } }
+        <div class="attached">${np.map(it => `<span class="att${S.money.get(it.id) === 'transfer' ? ' off' : ''}" data-id="${it.id}">💳 ${esc(nm(it))} <b>${esc(it.meta?.Amount || '')}</b></span>`).join('')}</div></details></li>`); } }
   { const gs = [...new Set(vis.map(vgOf))];
     if (gs.length > 1) feed.insertAdjacentHTML('beforeend', `<li class="vkey">${Object.keys(VG_STYLE).filter(g => gs.includes(g)).map(g => `<span class="vg-${g}"><i></i>${VG_STYLE[g][2]}</span>`).join('')}<span><i class="dash"></i>worked out, not in Google</span></li>`); }
   for (const img of $$('img[data-thumb]', feed)) blobURL(img.dataset.thumb).then(u => { if (u) img.src = u; });
@@ -2717,7 +2785,7 @@ async function renderDay(date) {
     if (it.ll || attached.has(it) || txMapState(it, rec) !== 'placed') continue;
     const g = S.shopGeo?.[geoKeyFor(it.title)];
     S.txMarks.set(it.id, L.marker(geoOf(it), {icon: L.divIcon({className: 'imark', html: kind(it.kind).i, iconSize: [22, 22]})})
-      .bindTooltip(`${esc(it.title)} · ${esc(it.meta?.Amount || '')}${g?.name ? '<br><small>' + esc(g.name) + '</small>' : ''}`).on('click', () => openItem(it.id)).addTo(dLayer));
+      .bindTooltip(`${esc(nm(it))} · ${esc(it.meta?.Amount || '')}${g?.name ? '<br><small>' + esc(g.name) + '</small>' : ''}`).on('click', () => openItem(it.id)).addTo(dLayer));
   }
   for (const it of items) {
     if (!it.ll || attached.has(it)) continue;
@@ -2924,6 +2992,10 @@ function modal(html, onOpen) {
   onOpen && onOpen($('#mBody'));
 }
 function closeModal() { $('#modal').hidden = true; $('#mBody').innerHTML = ''; }
+// "rename" in a purchase window: the payee on the Purchases page, opened
+document.addEventListener('click', e => { const a = e.target.closest?.('a[data-spfind]'); if (!a) return; e.preventDefault();
+  const it = [...S.items.values()].find(i => i.kind === 'transaction' && i.title === a.dataset.spfind);
+  S.spQ = a.dataset.spfind; S.spPeriod = ''; S.spBox = ''; if (it) (S.spOpen ||= new Set()).add(payKey(it)); closeModal(); go('#/spend'); });
 
 async function openItem(id) {
   const it = S.items.get(id); if (!it) return;
@@ -2947,10 +3019,10 @@ async function openItem(id) {
       <div class="btns"><button id="iUnlink">Not part of this visit</button>${rule ? '<button id="iForget">Stop linking this shop automatically</button>' : ''}</div></div>`
     : visits.length ? `<div class="linkbox"><label for="iVisit">Part of a visit this day?</label>
       <select id="iVisit"><option value="">— choose a visit —</option>${[...new Map(visits.map(v => [v.pid, v])).values()].map(v => `<option value="${esc(v.pid)}">${hm(v.s < it.day ? it.day + 'T00:00' : v.s)} ${esc(placeName(v.pid))}</option>`).join('')}</select>
-      ${it.kind === 'transaction' && sk ? `<label class="chk"><input type="checkbox" id="iRule" checked> Also link other purchases from “${esc(it.title)}”${it.meta?.Address ? ' (' + esc(it.meta.Address) + ')' : ''} on days I was there</label>` : ''}
+      ${it.kind === 'transaction' && sk ? `<label class="chk"><input type="checkbox" id="iRule" checked> Also link other purchases from “${esc(nm(it))}”${it.meta?.Address ? ' (' + esc(it.meta.Address) + ')' : ''} on days I was there</label>` : ''}
       <div class="btns"><button class="primary" id="iLink">Link</button></div></div>` : '';
   const gk = it.kind === 'transaction' ? shopKey(it.title) : '', geo = gk && S.shopGeo?.[gk]?.ll ? S.shopGeo[gk] : null, nSame = gk ? [...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === gk).length : 0;
-  const geoHtml = !gk || it.pid || ta0(it, rec) ? '' : `<div class="linkbox">📍 ${it.llSrc === 'manual' && it.ll ? 'You placed this purchase on the map.' : geo ? `You placed “${esc(it.title)}” on the map${geo.name ? ' at ' + esc(geo.name) : ''}, but no visit that day was near it.` : 'Lifelog doesn\'t know where this shop is.'}
+  const geoHtml = !gk || it.pid || ta0(it, rec) ? '' : `<div class="linkbox">📍 ${it.llSrc === 'manual' && it.ll ? 'You placed this purchase on the map.' : geo ? `You placed “${esc(nm(it))}” on the map${geo.name ? ' at ' + esc(geo.name) : ''}, but no visit that day was near it.` : 'Lifelog doesn\'t know where this shop is.'}
       <div class="btns"><button id="gSet">${it.llSrc === 'manual' || geo ? 'Move on the map' : 'Place on the map'}</button></div></div>`;
   const away = it.kind === 'transaction' && !it.bookDay ? await awayOf(it) : null;
   const awayMore = away?.day ? (await Promise.all((S.byDay.get(it.day) || []).filter(o => o !== it && awayPlace(o)).map(async o => [o, await awayOf(o)])))
@@ -2977,17 +3049,17 @@ async function openItem(id) {
       const say = {day: 'Shown in the day’s timeline, at its place and time.', off: 'Kept out of the timeline: online purchases, gifts, Swish, money paid back. Counted on the month page; on the day only in the folded line at the end.', bill: 'A fixed cost that comes back every month: shown on the month page, not on the day.'}[cur];
       return `<div class="linkbox wherebox"><b>Where it belongs</b>
         <div class="seg wseg">${[['day', 'In the timeline'], ['off', 'Off the timeline'], ['bill', 'Bill']].map(([v, l]) => `<button data-where="${v}" class="${v === cur ? 'on' : ''}">${l}</button>`).join('')}</div>
-        <div class="seg wseg wscope"><button data-scope="one" class="${who !== 'payee' ? 'on' : ''}">Only this one</button><button data-scope="payee" class="${who === 'payee' ? 'on' : ''}">Every one from “${esc(it.title)}”</button></div>
-        <small class="mute">${say} ${who === 'one' ? 'You set this purchase.' : who === 'payee' ? `You set every purchase from “${esc(it.title)}”.` : 'Lifelog’s own choice.'}${who ? ` <a href="#" id="bAuto">Let Lifelog decide again</a> <span class="mute">(it would say: ${{bill: 'bill', off: 'off the timeline', day: 'in the timeline', other: 'a car cost or not counted'}[autoWhere([...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === bk))]})</span>` : ''}</small></div>`; })();
+        <div class="seg wseg wscope"><button data-scope="one" class="${who !== 'payee' ? 'on' : ''}">Only this one</button><button data-scope="payee" class="${who === 'payee' ? 'on' : ''}">Every one from “${esc(nm(it))}”</button></div>
+        <small class="mute">${say} ${who === 'one' ? 'You set this purchase.' : who === 'payee' ? `You set every purchase from “${esc(nm(it))}”.` : 'Lifelog’s own choice.'}${who ? ` <a href="#" id="bAuto">Let Lifelog decide again</a> <span class="mute">(it would say: ${{bill: 'bill', off: 'off the timeline', day: 'in the timeline', other: 'a car cost or not counted'}[autoWhere([...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === bk))]})</span>` : ''}</small></div>`; })();
   modal(`
     ${view ? `<img class="big" src="${view}" alt="">` : ''}
     <div class="mute"><small>${K.i} ${esc(K.l)} · ${fmtDay(it.day)} ${it.allDay ? '' : hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}</small></div>
-    <h2>${esc(it.title || it.fname || K.l)}</h2>
+    <h2>${esc(nm(it) || it.fname || K.l)}</h2>${it.kind === 'transaction' ? `<p class="mute" style="margin:-.3em 0 .6em"><small>${nm(it) !== it.title ? `As imported: ${esc(it.title)} · ` : ''}<a href="#/spend" data-spfind="${esc(it.title)}">rename</a></small></p>` : ''}
     ${awayHtml}
     ${it.payDay ? `<div class="linkbox">🅿️ <b>Charged ${esc(fmtDay(it.payDay))}</b> <span class="mute"><small>· EasyPark charges your card the day after you park, so it's shown on the day you parked${it.epWhy === 'receipts' ? `: your parking receipts for ${it.epCover ? it.epCover.map(d => esc(fmtDay(d, {day: 'numeric', month: 'short'}))).join(' and ') : 'this day'} add up to it${it.epFee ? ' with the monthly 49 kr fee' : ''}` : ': the last day before it that the car was out'}</small></span></div>` : it.epWhy === 'fee' ? `<div class="linkbox">🅿️ <span class="mute"><small>EasyPark’s monthly fee, not a parking</small></span></div>` : ''}
     ${(() => { const r = S.mailBy?.get(it.id); if (!r) return '';
       const head = r.kind === 'event' ? `🎫 <b>${esc(r.title || '')}</b> <span class="mute"><small>· ${r.place ? esc(r.place) + ' · ' : ''}${r.time ? 'starts ' + r.time + ' · ' : ''}${r.total ? 'ticket ' + mailMoney(r.total, r.cur) + ' · ' : ''}${MAIL_SRC[r.src]}</small></span>`
-        : `✉️ <b>${esc(r.place && r.kind !== 'pickup' ? r.place : MAIL_SRC[r.src])}</b> <span class="mute"><small>· ${r.kind === 'food' ? `ordered ${r.time}${r.pickup ? ', ready ' + r.pickup : ''}` : r.kind === 'pickup' ? `ordered ${r.date}${r.place ? ', picked up at ' + esc(r.place) : ''}` : 'receipt ' + (r.time || '')}${r.total ? ' · ' + mailMoney(r.total, r.cur) : ''} · from your email (${MAIL_SRC[r.src]})${r.place && r.kind === 'food' && shopKey(r.place) !== shopKey(it.title) ? ` · “${esc(it.title)}” in your spreadsheet` : ''}</small></span>`;
+        : `✉️ <b>${esc(r.place && r.kind !== 'pickup' ? r.place : MAIL_SRC[r.src])}</b> <span class="mute"><small>· ${r.kind === 'food' ? `ordered ${r.time}${r.pickup ? ', ready ' + r.pickup : ''}` : r.kind === 'pickup' ? `ordered ${r.date}${r.place ? ', picked up at ' + esc(r.place) : ''}` : 'receipt ' + (r.time || '')}${r.total ? ' · ' + mailMoney(r.total, r.cur) : ''} · from your email (${MAIL_SRC[r.src]})${r.place && r.kind === 'food' && shopKey(r.place) !== shopKey(it.title) ? ` · “${esc(nm(it))}” in your spreadsheet` : ''}</small></span>`;
       return `<div class="linkbox">${head}${r.items?.length ? `<p style="white-space:pre-wrap;margin:.4em 0 0"><small>${esc(mailItems(r))}</small></p>` : ''}</div>`; })()}
     ${it.url ? `<p><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a></p>` : ''}
     ${it.text ? (it.kind === 'email' ? `<pre class="mail">${esc(it.text)}</pre>` : `<p style="white-space:pre-wrap">${esc(it.text)}</p>`) : ''}
@@ -3571,9 +3643,9 @@ function startPlacing(id) {
   const cur = geoOf(it);
   placing = {it, key, n, pick: cur || null, mk: null};
   const bar = document.createElement('div'); bar.id = 'dPlaceBar'; bar.className = 'placebar';
-  bar.innerHTML = `<div><b>Where did you buy “${esc(it.title)}”?</b> <span class="mute">Click the map, or pick one of the day's stops.</span></div>
+  bar.innerHTML = `<div><b>Where did you buy “${esc(nm(it))}”?</b> <span class="mute">Click the map, or pick one of the day's stops.</span></div>
     ${stops.length ? `<div class="stops">${stops.map((v, i) => `<button data-stop="${esc(v.pid)}">${i + 1} · ${esc(placeName(v.pid))} <small class="mute">${v.s < S.day ? 'from before midnight' : hm(v.s)}</small></button>`).join('')}</div>` : ''}
-    ${n > 1 ? `<div class="scope"><label class="chk"><input type="radio" name="pScope" value="all" ${chain ? '' : 'checked'}> All ${n} purchases from “${esc(it.title)}”</label><label class="chk"><input type="radio" name="pScope" value="one" ${chain ? 'checked' : ''}> Only this one${chain ? ' <span class="mute">(it has several shops)</span>' : ''}</label></div>` : ''}
+    ${n > 1 ? `<div class="scope"><label class="chk"><input type="radio" name="pScope" value="all" ${chain ? '' : 'checked'}> All ${n} purchases from “${esc(nm(it))}”</label><label class="chk"><input type="radio" name="pScope" value="one" ${chain ? 'checked' : ''}> Only this one${chain ? ' <span class="mute">(it has several shops)</span>' : ''}</label></div>` : ''}
     <div class="btns"><button class="primary" id="pSave">Save</button><button id="pNone" title="Bought online, or paid to a person: Lifelog stops asking where it is">Online / no place</button><button id="pCancel">Cancel</button></div>`;
   $('#dMap').before(bar); $('#dMap').classList.add('placing');
   bar.scrollIntoView({block: 'nearest', behavior: 'smooth'});
@@ -3725,7 +3797,7 @@ function editItem(it) {
       <label>Type</label><input id="eKind" list="kindList" value="${esc(it.kind)}"><datalist id="kindList">${kinds.map(k => `<option value="${k}">`).join('')}</datalist>
       <label>Time</label><input id="eT" type="datetime-local" value="${esc(it.t)}">
       <label>Until</label><input id="eT2" type="datetime-local" value="${esc(it.t2 || '')}">
-      <label>Title</label><input id="eTitle" value="${esc(it.title || '')}">
+      <label>Title</label><input id="eTitle" value="${esc(nm(it) || '')}">
       <label>Text</label><textarea id="eText" rows="6">${esc(it.text || '')}</textarea>
       <label>Link</label><input id="eUrl" type="url" value="${esc(it.url || '')}" placeholder="https://… (e.g. a Google Photos album)">
       <label>Tags</label><input id="eTags" value="${esc((it.tags || []).join(', '))}" placeholder="comma, separated">
@@ -4637,7 +4709,7 @@ function minusHtml() {
   const L = [...S.items.values()].filter(it => it.kind === 'transaction' && !ownTx(it) && isNeg(it)).sort((a, b) => amountOf(b) - amountOf(a));
   if (!L.length) return '';
   const back = L.filter(isBack), fixed = L.filter(it => it.costFix);
-  const row = it => `<tr><td><a href="#/day/${it.day}">${esc(fmtDay(it.day, {day: 'numeric', month: 'short', year: 'numeric'}))}</a></td><td>${esc(it.title)}</td><td class="r">−${fmtMoney(amountOf(it))}</td><td class="r"><button class="mini" data-costfix="${esc(it.id)}">${it.costFix ? 'Money back' : 'A cost'}</button></td></tr>`;
+  const row = it => `<tr><td><a href="#/day/${it.day}">${esc(fmtDay(it.day, {day: 'numeric', month: 'short', year: 'numeric'}))}</a></td><td>${esc(nm(it))}</td><td class="r">−${fmtMoney(amountOf(it))}</td><td class="r"><button class="mini" data-costfix="${esc(it.id)}">${it.costFix ? 'Money back' : 'A cost'}</button></td></tr>`;
   return `<div class="card"><h3>Minus amounts in your spreadsheet</h3>
     <p>${back.length} entr${back.length === 1 ? 'y' : 'ies'}, ${fmtMoney(back.reduce((t, i) => t + amountOf(i), 0))}, counted as money back: refunds and money paid back to you, subtracted from what you spent.${fixed.length ? ` ${fixed.length} you marked as costs.` : ''}</p>
     <p class="mute"><small>If a minus was a slip when you typed or pasted the amount, mark it a cost.</small></p>
@@ -4797,8 +4869,8 @@ function openAct(rec, i) {
     ${iss ? `<div class="warnbox">⚠︎ ${esc(iss.msg)}. ${iss.sug ? `Probably <b>${mode(iss.sug).i} ${esc(mode(iss.sug).l)}</b>?` : ''}${iss.dist != null ? `Probably a GPS glitch. <button id="aDist">Use straight-line distance (${fmtKm(iss.dist)})</button>` : ''}</div>` : ''}
     ${(() => { const day = dayOf(a.s), its = [...(S.byDay.get(day) || []), ...(dayOf(a.e) !== day ? S.byDay.get(dayOf(a.e)) || [] : [])].filter(i => i.kind === 'transaction');
       const mine = its.filter(i => tripFor(i, rec.a)?.a === a), free = its.filter(i => !mine.includes(i) && !i.pid && !S.offDay?.has(i.id));
-      return `<h3>Purchases</h3>${mine.length ? `<div class="attached">${mine.map(i => `<span class="att" data-tid="${i.id}">💳 ${esc(i.title)} <b>${esc(i.meta?.Amount || '')}</b></span>`).join('')}</div>` : '<p class="mute"><small>No purchase linked to this trip.</small></p>'}
-        ${free.length ? `<div class="btns"><select id="aTx"><option value="">— link a purchase from this day —</option>${free.map(i => `<option value="${i.id}">${i.allDay ? '' : hm(i.t) + ' '}${esc(i.title)} · ${esc(i.meta?.Amount || '')}</option>`).join('')}</select><button id="aTxLink">Link</button></div>` : ''}`; })()}
+      return `<h3>Purchases</h3>${mine.length ? `<div class="attached">${mine.map(i => `<span class="att" data-tid="${i.id}">💳 ${esc(nm(i))} <b>${esc(i.meta?.Amount || '')}</b></span>`).join('')}</div>` : '<p class="mute"><small>No purchase linked to this trip.</small></p>'}
+        ${free.length ? `<div class="btns"><select id="aTx"><option value="">— link a purchase from this day —</option>${free.map(i => `<option value="${i.id}">${i.allDay ? '' : hm(i.t) + ' '}${esc(nm(i))} · ${esc(i.meta?.Amount || '')}</option>`).join('')}</select><button id="aTxLink">Link</button></div>` : ''}`; })()}
     <h3>Means of transport</h3>
     <div class="chips modechips">${choices.map(k => `<button type="button" data-m="${k}" class="${k === cur ? 'on' : ''}">${MODES[k].i} ${esc(MODES[k].l)}</button>`).join('')}</div>
     <div class="btns"><button class="primary" id="aSave">Save</button>
@@ -5360,7 +5432,7 @@ function renderSearch() {
     for (const i of res.slice(0, 400)) {
       const y = i.day.slice(0, 7);
       if (y !== lastY) { html += `<li class="dayhdr">${toDate(i.day).toLocaleDateString(LANG, {month: 'long', year: 'numeric', timeZone: 'UTC'})}</li>`; lastY = y; }
-      html += `<li class="item" data-id="${i.id}"><span class="tm">${i.day.slice(8)}</span><span class="ic">${kind(i.kind).i}</span><div class="bd"><b>${esc(i.title || i.fname || kind(i.kind).l)}</b>${i.text ? `<div class="sub">${esc(i.text.slice(0, 160))}</div>` : ''}</div></li>`;
+      html += `<li class="item" data-id="${i.id}"><span class="tm">${i.day.slice(8)}</span><span class="ic">${kind(i.kind).i}</span><div class="bd"><b>${esc(nm(i) || i.fname || kind(i.kind).l)}</b>${i.text ? `<div class="sub">${esc(i.text.slice(0, 160))}</div>` : ''}</div></li>`;
     }
     $('#sRes').innerHTML = html || (s || S.sKind ? '<li class="empty">No matches</li>' : '<li class="empty">Type to search everything you have added, plus place names. Use #tag for tags.</li>');
   };
@@ -5606,6 +5678,7 @@ async function loadState() {
   S.mail = (await dbGet('meta', 'mail')) || {};
   S.billFix = (await dbGet('meta', 'billFix')) || {};
   S.spendFix = (await dbGet('meta', 'spendFix')) || {};
+  S.nameFix = (await dbGet('meta', 'nameFix')) || {};
   S.shopGeo = (await dbGet('meta', 'shopGeo')) || {}; geoKeyCache.clear();
   { const d = await dbGet('meta', 'receipts'); S.rcpt = new Map(rcptList(d).map(r => [r.id, r])); if (Array.isArray(d)) await saveReceipts(); }
   S.rcptByTx = new Map([...S.rcpt.values()].filter(r => r.tx).map(r => [r.tx, r]));

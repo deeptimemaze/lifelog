@@ -898,3 +898,5 @@ details.spg[open]>summary{border-bottom:1px solid var(--line)}
   .sptab td:nth-child(3),.sptab td:nth-child(4){text-align:left!important}
   .sptab select{max-width:100%;width:100%}
 }
+.spname input{flex:1 1 14em;min-width:0}
+.spname small{flex-basis:100%}
