@@ -135,7 +135,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 111, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 112, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1970,7 +1970,11 @@ function itemBox(it) {   // the line most of the order's money (or most of its i
 }
 const EAT_CUISINE = {pizza: 'Pizza', indian: 'Indian', thai: 'Thai', japanese: 'Sushi', burgers: 'Burgers', asian: 'Other'};
 const TAKEAWAY_TX = /qopla|foodora|wolt|uber ?eats|happyorder|hemleverans|take ?away/i;
-const workdayOf = day => { const p = S.pat?.[day]; if (p) return p.t === 'work'; const wd = new Date(day + 'T12:00Z').getUTCDay(); return wd >= 1 && wd <= 5 && !swHolidays(+day.slice(0, 4))[day.slice(5)]; };
+// a workday is a day the timeline shows you at work; with no timeline that day, a weekday that isn't a holiday.
+// The day patterns are worked out in the background when they're missing (after an import or an edit), then the page is drawn again.
+let patPending = null;
+function patSoon() { if (S.pat || patPending) return; patPending = ensurePatterns().then(() => { patPending = null; route(); }, () => { patPending = null; }); }
+const workdayOf = day => { if (!S.pat) patSoon(); const p = S.pat?.[day]; if (p) return p.t === 'work'; const wd = new Date(day + 'T12:00Z').getUTCDay(); return wd >= 1 && wd <= 5 && !swHolidays(+day.slice(0, 4))[day.slice(5)]; };
 const lunchName = it => it.pid ? placeName(rootOf(it.pid)) : (it.title || '').replace(/\s+\d[\d ,.-]*$/, '');
 function eatBox(it) {
   const c = catText(it), hm = (it.t || '').slice(11, 16), timed = hm && hm !== '00:00', ty = eatType(it);
