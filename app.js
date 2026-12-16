@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 117, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 118, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -515,6 +515,7 @@ async function deleteItem(it) {
 const urlCache = new Map();
 async function blobURL(id) {
   if (!id) return null;
+  if (/^https:\/\//.test(id)) return id;   // a photo on Flickr
   if (urlCache.has(id)) return urlCache.get(id);
   const b = await dbGet('blobs', id);
   if (!b) return null;
@@ -2859,8 +2860,11 @@ async function renderDay(date) {
     const v = lunchTx.get(it) || visitFor(it, vis);
     if (v) { (v.items ||= []).push(it); attached.add(it); }
   }
-  for (const it of items) if (!attached.has(it)) entries.push({t: it.t, type: 'item', it});
   const pstays = photoStays(date, rec);
+  for (const it of items) if (!attached.has(it) && it.src === 'flickr') {
+    const c = pstays.find(c => !c.visit && !c.act && c.pts.some(x => x[6] === it.id)); if (c) { (c.items ||= []).push(it); attached.add(it); }
+  }
+  for (const it of items) if (!attached.has(it)) entries.push({t: it.t, type: 'item', it});
   for (const c of pstays) if (!c.visit && !c.act) entries.push({t: c.t0.slice(0, 16), type: 'pstay', c});
   // photo stays in gaps become stops on the day's route: legs to and from the visits and trips around them
   const pnodes = [], plegs = [];
@@ -2925,6 +2929,10 @@ async function renderDay(date) {
     }
     if (e.type === 'pstay') {
       const c = e.c, n = c.pts.length, cams = [...new Set(c.pts.map(x => x[5]).filter(Boolean))].join(', ');
+      const fk = c.items || [], noTime = fk.length && fk.length === n && fk.every(i => i.allDay);
+      if (fk.length) return `<li class="pstay" data-ps="${pstays.indexOf(c)}"><span class="tm">${noTime ? '' : hm(c.t0)}</span><span class="ic">📷</span><div class="bd"><b>${fk.length === 1 && fk[0].title ? esc(fk[0].title) : c.near ? esc(placeName(c.near)) : 'Photos taken here'}</b>
+        <div class="sub">${noTime ? 'that day' : hm(c.t0) + (c.t1.slice(0, 16) > c.t0.slice(0, 16) ? '–' + hm(c.t1) : '')}${c.near && fk.length === 1 && fk[0].title ? ' · near ' + esc(placeName(c.near)) : ''} · ${n} photo${n > 1 ? 's' : ''} · from your Flickr${n > fk.length ? ' and your camera' : ''}, not in Google Timeline</div>
+        <div class="strip">${fk.map(i => `<img data-id="${i.id}" data-thumb="${esc(i.thumb || '')}" alt="" loading="lazy" title="${esc(i.title || '')}">`).join('')}</div></div></li>`;
       return `<li class="pstay" data-ps="${pstays.indexOf(c)}"><span class="tm">${hm(c.t0)}</span><span class="ic">📷</span><div class="bd"><b>${c.near ? esc(placeName(c.near)) : 'Photos taken here'}</b>
         <div class="sub">${hm(c.t0)}${c.t1.slice(0, 16) > c.t0.slice(0, 16) ? '–' + hm(c.t1) : ''} · ${n} photo${n > 1 ? 's' : ''}${c.near ? ' · ' + esc(placeSub(c.near) || 'a place you know') : ''} · from your photos, not in Google Timeline${cams ? ' · ' + esc(cams) : ''}</div></div></li>`;
     }
@@ -3214,7 +3222,7 @@ async function openItem(id) {
   const view = it.view ? await blobURL(it.view) : (it.kind === 'photo' && it.blob ? await blobURL(it.blob) : null);
   const file = it.blob ? await blobURL(it.blob) : null;
   const metaRows = Object.entries(it.meta || {}).filter(([k, v]) => v && k !== 'Place').map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
-  const rec = it.kind !== 'diary' ? await dbGet('days', it.day) : null;
+  const rec = it.kind !== 'diary' ? await dbGet('days', it.day) : null, clk = await flickrClock(it);
   const visits = rec ? dayVisitsOf(rec) : [];
   const sk = it.title ? itemShopKey(it) : '', rule = S.shopFix[sk];
   const week = [];   // [day, its visits], this day first, then back a week
@@ -3300,7 +3308,10 @@ async function openItem(id) {
         : r.kind === 'event' ? `🎫 <b>${esc(r.title || '')}</b> <span class="mute"><small>· ${r.place ? esc(r.place) + ' · ' : ''}${r.time ? 'starts ' + r.time + ' · ' : ''}${r.total ? 'ticket ' + mailMoney(r.total, r.cur) + ' · ' : ''}${MAIL_SRC[r.src]}</small></span>`
         : `✉️ <b>${esc(r.place && r.kind !== 'pickup' ? r.place : MAIL_SRC[r.src])}</b> <span class="mute"><small>· ${r.kind === 'food' ? `ordered ${r.time}${r.pickup ? ', ready ' + r.pickup : ''}` : r.kind === 'pickup' ? `ordered ${r.date}${r.place ? ', picked up at ' + esc(r.place) : ''}` : 'receipt ' + (r.time || '')}${r.total ? ' · ' + mailMoney(r.total, r.cur) : ''} · from your email (${MAIL_SRC[r.src]})${r.place && r.kind === 'food' && shopKey(r.place) !== shopKey(it.title) ? ` · “${esc(nm(it))}” in your spreadsheet` : ''}</small></span>`;
       return `<div class="linkbox">${head}${r.items?.length ? `<p style="white-space:pre-wrap;margin:.4em 0 0"><small>${esc(mailItems(r))}</small></p>` : ''}</div>`; })()}
-    ${it.url ? `<p><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a></p>` : ''}
+    ${clk ? `<div class="warnbox">🕒 <b>The camera's clock may be off</b><div><small>At ${hm(it.t)} your timeline has you ${fmtKm(clk.off)} from where this photo was taken.${clk.fix ? ` You were there at ${hm(clk.fix)}.` : ' It never came near that place this day, so Lifelog can\'t tell the right time.'}</small></div>
+      <div class="btns">${clk.fix ? `<button class="primary" id="fkFix">Show at ${hm(clk.fix)}</button>` : ''}<button id="fkOk">The time is right</button></div></div>` : ''}
+    ${it.tFix ? `<div class="linkbox">🕒 <span class="mute"><small>Shown at ${hm(it.t)}: Flickr says ${hm(it.tFlickr.slice(0, 16))}, but you were here then by your timeline.</small></span> <button id="fkUnfix">Use Flickr's time</button></div>` : ''}
+    ${it.url ? `<p><a href="${esc(it.url)}" target="_blank" rel="noopener">${it.src === 'flickr' ? 'Open on Flickr' : esc(it.url)}</a></p>` : ''}
     ${it.text ? (it.kind === 'email' ? `<pre class="mail">${esc(it.text)}</pre>` : `<p style="white-space:pre-wrap">${esc(it.text)}</p>`) : ''}
     ${it.kind === 'transaction' ? sortHtml
       : it.tags?.length ? `<p>${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}</p>` : ''}
@@ -3364,6 +3375,9 @@ async function openItem(id) {
     if ($('#awAsk', b)) $('#awAsk', b).onclick = async e => { e.preventDefault(); delete it.away; await saveItem(it); openItem(it.id); };
     if ($('#iUnlink', b)) $('#iUnlink', b).onclick = async () => { unlinkItem(it); await saveItem(it); closeModal(); route(); toast('Unlinked'); };
     if ($('#iForget', b)) $('#iForget', b).onclick = async () => { delete S.shopFix[sk]; await dbPut('meta', S.shopFix, 'shopFix'); toast(`New purchases from “${it.title}” won't be linked automatically`); openItem(it.id); };
+    if ($('#fkFix', b)) $('#fkFix', b).onclick = async () => { it.tFix = clk.fix; it.t = clk.fix; await saveItem(it); flickrPts(); closeModal(); route(); toast('Moved to ' + hm(clk.fix)); };
+    if ($('#fkOk', b)) $('#fkOk', b).onclick = async () => { it.clockOk = true; await saveItem(it); closeModal(); route(); };
+    if ($('#fkUnfix', b)) $('#fkUnfix', b).onclick = async () => { delete it.tFix; it.t = it.tFlickr.slice(0, 16); it.clockOk = true; await saveItem(it); flickrPts(); closeModal(); route(); };
     if ($('#iLink', b)) $('#iLink', b).onclick = async () => {
       const val = $('#iVisit', b).value; if (!val) return toast('Choose a visit');
       let [d, pid] = val.includes('|') ? val.split('|') : [it.day, val], vs = visits;
@@ -5310,6 +5324,83 @@ async function ensureDrift() {
 
 // ---------------------------------------------------------------- place clean-up
 // Rarely visited places right next to a frequently visited one are probably drift.
+// ---------------------------------------------------------------- Flickr: your own albums (public photos, read with your API key)
+// The key and the album links stay on this device. Lifelog keeps each photo's details and links to its pictures, never the pictures.
+// Calls go only to api.flickr.com, asking for your album: nothing from your timeline is sent.
+const FLICKR_API = 'https://api.flickr.com/services/rest/';
+const B58 = '123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ';
+function flickrAlbumId(link) {   // an album link, long or short (flic.kr/s/…), or the number itself
+  const t = String(link || '').trim(), m = t.match(/albums\/(\d+)/) || t.match(/sets\/(\d+)/) || t.match(/^(\d{6,})$/);
+  if (m) return m[1];
+  const sh = t.match(/flic\.kr\/s\/([1-9a-zA-Z]+)/); if (!sh) return null;
+  let n = 0n; for (const c of sh[1]) { const i = B58.indexOf(c); if (i < 0) return null; n = n * 58n + BigInt(i); }
+  return n.toString();
+}
+async function flickrCall(method, args) {
+  const f = S.flickr || {}; if (!f.key) throw new Error('Add your Flickr API key first');
+  const u = new URL(FLICKR_API); for (const [k, v] of Object.entries({method, api_key: f.key, format: 'json', nojsoncallback: 1, ...args})) u.searchParams.set(k, v);
+  const r = await fetch(u); if (!r.ok) throw new Error('Flickr answered ' + r.status);
+  const j = await r.json(); if (j.stat !== 'ok') throw new Error('Flickr: ' + (j.message || 'error'));
+  return j;
+}
+// a photo's time: Flickr keeps the camera's own clock (no time zone). A scan or a photo dated by hand is at midnight: the whole day
+const flickrTime = x => {
+  const t = (x.datetaken || '').replace(' ', 'T'), g = +x.datetakengranularity || 0;
+  return {t: t.slice(0, 19), allDay: g > 0 || x.datetakenunknown === '1' || /T00:00:0\d$/.test(t.slice(0, 19)), gran: g};
+};
+async function importFlickrAlbum(link, onProg) {
+  const id = flickrAlbumId(link); if (!id) throw new Error('That doesn\'t look like a Flickr album link');
+  const extras = 'date_taken,geo,url_q,url_z,url_l,description,tags,views,path_alias';
+  let page = 1, pages = 1, set = null; const photos = [];
+  do {
+    onProg?.(`Reading the album${pages > 1 ? ` (page ${page} of ${pages})` : ''}…`);
+    const j = await flickrCall('flickr.photosets.getPhotos', {photoset_id: id, extras, per_page: 500, page});
+    set = j.photoset; pages = +set.pages || 1; photos.push(...set.photo); page++;
+  } while (page <= pages);
+  const owner = set.ownername ? set.owner : set.owner, title = set.title || 'Flickr album';
+  let n = 0, geo = 0, skip = 0;
+  for (const x of photos) {
+    const ft = flickrTime(x); if (!ft.t || ft.gran >= 6) { skip++; continue; }   // only the year: no day to show it on
+    const ll = +x.latitude || +x.longitude ? [+x.latitude, +x.longitude] : null; if (ll) geo++;
+    const old = S.items.get('flickr-' + x.id) || {};
+    const it = {...old, id: 'flickr-' + x.id, kind: 'photo', src: 'flickr', fid: x.id,
+      t: old.tFix || (ft.allDay ? ft.t.slice(0, 10) + 'T00:00' : ft.t.slice(0, 16)), allDay: ft.allDay, tFlickr: ft.t, gran: ft.gran,
+      title: /\p{L}|\d/u.test(x.title || '') ? x.title : '', text: x.description?._content || '', ll, llSrc: ll ? 'flickr' : null, acc: +x.accuracy || null,
+      thumb: x.url_q || null, view: x.url_l || x.url_z || x.url_q || null, url: `https://www.flickr.com/photos/${x.pathalias || owner}/${x.id}/`,
+      tags: old.tags || [], meta: {Source: 'Flickr · ' + title, ...(ft.allDay ? {Taken: ft.gran === 4 ? 'that month' : 'that day, no time'} : {}), ...(+x.views ? {Views: x.views} : {})},
+      created: old.created || Date.now(), album: id};
+    it.day = dayOf(it.t);
+    if (JSON.stringify(it) !== JSON.stringify(old)) { await saveItem(it); n++; }
+  }
+  const f = S.flickr; f.albums = {...(f.albums || {}), [id]: {link, title, n: photos.length, at: Date.now()}}; await dbPut('meta', f, 'flickr');
+  flickrPts(); indexItems();
+  return `${title}: ${photos.length} photos, ${geo} with a place${n ? `, ${n} new or changed` : ''}${skip ? ` (${skip} dated only by year left out)` : ''}`;
+}
+// geotagged Flickr photos join the photo locations: stops on days with no timeline, pins on the map
+function flickrPts() {
+  const pp = S.pp || {};
+  for (const d of Object.keys(pp)) { pp[d] = pp[d].filter(x => x[4] !== 'flickr'); if (!pp[d].length) delete pp[d]; }
+  for (const it of S.items.values()) if (it.src === 'flickr' && it.ll && !it.gone) (pp[it.day] ||= []).push([it.allDay ? it.day + 'T12:00:00' : it.t + ':00', it.ll[0], it.ll[1], null, 'flickr', 'Flickr', it.id, null]);
+  for (const a of Object.values(pp)) a.sort((x, y) => x[0] < y[0] ? -1 : 1);
+  S.pp = pp; computePpSum();
+}
+const ppOwn = () => Object.fromEntries(Object.entries(S.pp || {}).map(([d, a]) => [d, a.filter(x => x[4] !== 'flickr')]).filter(([, a]) => a.length));
+// where the timeline had you when a Flickr photo was taken: a clock set wrong (a trip in another time zone) shows as a place far away
+async function flickrClock(it) {
+  if (it.src !== 'flickr' || it.allDay || !it.ll || it.clockOk) return null;
+  const rec = await dbGet('days', it.day); const P = rec?.p || []; if (P.length < 5) return null;
+  const m = minOfDay(it.t, it.day); let best = null;
+  for (const pt of P) { const dt = Math.abs(pt[2] - m); if (!best || dt < best.dt) best = {dt, pt}; }
+  // where you were then: the track near that minute, else the visit the timeline has you at
+  const v = dayVisitsOf(rec).find(v => minOfDay(v.s, it.day) <= m && m <= minOfDay(v.e, it.day)), vll = v && S.places.get(v.pid)?.ll;
+  let at = vll || (best && best.dt <= 30 ? [best.pt[0], best.pt[1]] : null);   // a visit is surer than a single track point
+  if (!at) return null;   // nothing to compare with
+  const off = hav(at, it.ll); if (off < 1000) return null;
+  const near = P.map(pt => ({d: hav([pt[0], pt[1]], it.ll), m: pt[2]})).sort((a, b) => a.d - b.d)[0];
+  const mhm = x => `${pad(Math.floor(x / 60))}:${pad(Math.floor(x % 60))}`;
+  return {off, fix: near && near.d <= 300 ? it.day + 'T' + mhm(near.m) : null, nearD: near?.d};
+}
+
 // ---------------------------------------------------------------- photo points (made on your computer by tools/photo_points.py)
 // S.pp: {date: [[localTime, lat, lng, accuracy, kind, camera, path], ...]}, never sent anywhere
 async function importPhotoPoints(d, onProg) {
@@ -5325,7 +5416,7 @@ async function importPhotoPoints(d, onProg) {
   }
   for (const a of Object.values(by)) a.sort((x, y) => x[0] < y[0] ? -1 : 1);
   await dbPut('meta', by, 'photoPts');
-  S.pp = by; computePpSum(); S.phantoms = null; findPhantoms().catch(console.error);
+  S.pp = by; flickrPts(); S.phantoms = null; findPhantoms().catch(console.error);
   const n = Object.values(by).reduce((t, a) => t + a.length, 0), days = Object.keys(by).length, gap = Object.keys(by).filter(x => !S.summary[x]).length;
   return `Added ${n.toLocaleString(LANG)} photo locations on ${days.toLocaleString(LANG)} days, ${gap.toLocaleString(LANG)} of them with no Google Timeline${skipped.length ? `. Left out ${skipped.reduce((t, [, k]) => t + k, 0)} photos from cameras that are probably not yours (${skipped.map(([c, k]) => `${c || 'unknown'}: ${k}`).join(', ')})` : ''}`;
 }
@@ -5342,7 +5433,7 @@ function clusterPhotos(pts, date) {          // photos taken close together, in 
 function computePpSum() {
   S.ppSum = {};
   S.ppCl = null;
-  for (const [d, pts] of Object.entries(S.pp || {})) S.ppSum[d] = {n: pts.length, c: clusterPhotos(pts, d).length};
+  for (const [d, pts] of Object.entries(S.pp || {})) S.ppSum[d] = {n: pts.filter(x => x[4] !== 'flickr').length, c: clusterPhotos(pts, d).length};   // a Flickr photo is counted as the photo itself
 }
 function photoStays(date, rec) {
   const pts = S.pp?.[date]; if (!pts?.length) return [];
@@ -5793,6 +5884,15 @@ async function renderData() {
       <div class="btns"><label class="btn"><input type="file" id="ppIn" accept=".json" hidden>${Object.keys(S.pp || {}).length ? 'Replace photo locations…' : 'Add photo-points.json…'}</label>${Object.keys(S.pp || {}).length ? '<button id="ppDel">Remove photo locations</button>' : ''}</div>
       <p id="ppProg" class="mute"></p></div>
 
+    <div class="card"><h3>Photos from Flickr</h3>
+      <p>Your public Flickr albums, shown on the day each photo was taken: in the visit where you took it, or as a stop of its own on days with no timeline. Geotagged photos get a pin on the day's map.</p>
+      <p class="mute"><small>Uses your own Flickr API key, kept on this device. Lifelog asks api.flickr.com only for the album's photos and keeps their details and picture links, not the pictures. Nothing from your timeline is sent.</small></p>
+      <div class="form"><label>API key</label><input id="fkKey" type="password" autocomplete="off" value="${esc(S.flickr?.key || '')}" placeholder="from flickr.com/services/apps">
+        <label>Album link</label><input id="fkAlbum" value="" placeholder="https://flic.kr/s/… or …/albums/7217…"></div>
+      ${Object.entries(S.flickr?.albums || {}).map(([id, a]) => `<p><small>📷 <b>${esc(a.title)}</b> · ${a.n} photos · read ${esc(fmtDay(new Date(a.at).toISOString().slice(0, 10)))} <button data-fkagain="${esc(id)}">Check again</button></small></p>`).join('')}
+      <div class="btns"><button class="primary" id="fkGo">Add album</button></div>
+      <p id="fkProg" class="mute"></p></div>
+
     <div class="card"><h3>Weather</h3>
       <p>Show each day's weather: high and low, rain, snow, wind, sunshine, sunrise and sunset, plus an hourly strip on the day page. Historical data from Open-Meteo.</p>
       <p class="mute"><small>Fetching sends rounded locations (squares of about 20 × 10 km, never exact places) and date ranges to archive-api.open-meteo.com. Areas where you spend a lot of time are fetched a whole year at a time, so the requests don't show which days you were there; places you visited briefly, such as trips, are fetched for those days. Nothing else is sent. ${Object.keys(S.wxDays || {}).length.toLocaleString(LANG)} days have weather. Weather is not part of backups: fetch it again on each device.</small></p>
@@ -5838,6 +5938,14 @@ async function renderData() {
   geo.onEach = p => { gp.textContent = geo.busy ? `Looked up ${geo.done}… ${geo.q.length} left${p?.g ? ' · ' + p.g.name : ''}` : `Done (${[...S.places.values()].filter(x => x.g).length} named)`; $('#geoStop').hidden = !geo.busy; };
   $('#geoAll').onclick = () => { geo.done = 0; queueGeo([...S.places.values()].sort((a, b) => b.n - a.n).map(p => p.id)); $('#geoStop').hidden = false; };
   $('#geoStop').onclick = () => { geo.stop = true; geo.q = []; };
+  const fkRun = async link => {
+    const key = $('#fkKey').value.trim(); if (!key) return toast('Add your Flickr API key first');
+    S.flickr = {...(S.flickr || {}), key}; await dbPut('meta', S.flickr, 'flickr');
+    try { const m = await importFlickrAlbum(link, t => $('#fkProg').textContent = t); toast(m, 6000); renderData(); }
+    catch (e) { $('#fkProg').textContent = String(e.message || e); }
+  };
+  $('#fkGo').onclick = () => { const l = $('#fkAlbum').value.trim(); if (!l) return toast('Paste the album link'); fkRun(l); };
+  $$('[data-fkagain]').forEach(b => b.onclick = () => fkRun(S.flickr.albums[b.dataset.fkagain].link));
   $('#ppIn').onchange = async e => { const f = e.target.files[0]; if (!f) return;
     try { const d = JSON.parse(await f.text()); if (d.format !== 'lifelog-photopoints') throw new Error('this is not a photo-points.json file');
       const msg = await importPhotoPoints(d, m => $('#ppProg').textContent = m); toast(msg); renderData(); }
@@ -5877,7 +5985,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   const items = [...S.items.values()];
   const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
   parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
-  if (opt.pp && Object.keys(S.pp || {}).length) parts.push(`,"photoPts":${JSON.stringify(S.pp)}`);
+  if (opt.pp && Object.keys(ppOwn()).length) parts.push(`,"photoPts":${JSON.stringify(ppOwn())}`);
   if (opt.wx && Object.keys(S.wxDays || {}).length) {
     onProg('Packing weather…');
     const wx = {}; for (const k of await dbKeys('meta')) if (String(k).startsWith('wx:')) wx[k] = await dbGet('meta', k);
@@ -5889,7 +5997,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   }
   if (withFiles) {
     parts.push(`,"blobs":{`);
-    const ids = items.flatMap(i => [i.thumb, i.view, i.blob]).filter(Boolean);
+    const ids = items.flatMap(i => [i.thumb, i.view, i.blob]).filter(x => x && !/^https:/.test(x));
     let n = 0;
     for (const id of ids) {
       const b = await dbGet('blobs', id); if (!b) continue;
@@ -5972,7 +6080,7 @@ async function loadState() {
   S.visitFix = (await dbGet('meta', 'visitFix')) || {};
   S.shopFix = (await dbGet('meta', 'shopFix')) || {};
   S.wxDays = (await dbGet('meta', 'wxDays')) || {};
-  S.pp = (await dbGet('meta', 'photoPts')) || {}; computePpSum();
+  S.pp = (await dbGet('meta', 'photoPts')) || {}; S.flickr = (await dbGet('meta', 'flickr')) || {}; flickrPts();
   S.noLunch = (await dbGet('meta', 'noLunch')) || {};
   S.parkFix = (await dbGet('meta', 'parkFix')) || {};
   S.mail = (await dbGet('meta', 'mail')) || {};
