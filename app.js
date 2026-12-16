@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 109, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 110, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1785,6 +1785,7 @@ function whoOf(it) {   // {v: 'me' | 'Sigge' | 'gift:Sigge' …, by: 'you' | 'pa
   if (it.gift) return {v: 'gift:' + it.gift, by: 'you'};
   if (it.forWho !== undefined) return {v: it.forWho || 'me', by: 'you'};
   const p = S.whoFix?.[payKey(it)]; if (p) return {v: p, by: 'payee'};
+  const m = S.mailBy?.get(it.id)?.who; if (m) return {v: m, by: 'auto', mail: true};
   return {v: forWhoAuto(it) || 'me', by: 'auto'};
 }
 const forWho = it => { const v = whoOf(it).v; return v === 'me' || v.startsWith('gift:') ? null : v; };
@@ -1869,21 +1870,21 @@ const THING_RULES = [['Watches', /klock|\bur\b|nymans ur|watch|seiko|casio|omega
 const CARDS_MODELS = /pok[eé]mon|gundam|bandai|gunpla|games workshop|warhammer|samlarkort|trading card|\bmtg\b|magic the gathering/i;
 const ONLINE_SHOP = /ebay|tradera|amazon|discogs|cdon|aliexpress|etsy|wish\.com|temu|blocket/i;
 // what an online order was, read from its item names (your spreadsheet's note, or the order mail): first rule that fits each item
-const ITEM_RULES = [['rest', 'Travel and transport', /icoca|suica|pasmo|transportation ic card/i],
+const ITEM_RULES = [['rest', 'Travel and transport', /icoca|suica|pasmo|transportation ic card|nj transit|amtrak|\bmytix\b/i],
   ['things', 'Trading cards', /pok[eé]mon card|pokemon card|pok[eé]mon.*(promo|holo|\bsr\b|vmax|\bgx\b)|top ?loaders?|penny sleeves|\bcgc\b|\btcg\b|yu-?gi/i],
   ['things', 'Books, games and hobbies', /\bbook\b|gamecube|\bgc\b|nintendo|game ?boy|playstation|\bps[1-5]\b|\bsega\b|\bxbox\b|die ?cast|tootsie|\btoys?\b|figure|\blego\b|manga/i],
   ['things', 'Hi-fi', /\b(mds|tc|ta|cdp|st)-[a-z]{0,3}\d|mini ?disc (recorder|deck|player)|cassette deck|\bdeck\b|amplifier|\bdac\b|schiit|speakers?\b|turntable|\btuner\b|receiver|headphone|beovox|bang ?& ?olufsen|\bremote\b/i],
   ['things', 'Watches', /swatch|\bwatch|armbanduhr|seiko|casio|g-shock/i],
   ['things', 'Plastic model kits', /gunpla|1\/(144|100|60|35|48|72)\b|model kit|plastic model|\bbandai\b/i],
   ['things', 'Cameras and photography', /\blens\b|takumar|pentax|zeiss|distagon|\bm42\b|camera|\bfilter\b|fujifilm|nikon|canon|leica|tripod/i],
-  ['things', 'Records', /mini ?disc|\bmd\b|\bcds?\b|\bdvds?\b|\bvhs\b|blu-?ray|vinyl|\blp\b|cassette|\btape\b|record sleeves|\balbum\b|\brpm\b/i],
+  ['things', 'Records', /mini ?disc|\bmd\b|\bcds?\b|\bdvds?\b|\bvhs\b|blu-?ray|vinyl|\blp\b|cassette|\btape\b|record sleeves|\balbum\b|\brpm\b|discogs order|bleep order|bandcamp/i],
   ['things', 'Art supplies', /rotring|kuru ?toga|uni-?ball|mechanical pencil|pencils?\b|ballpoint|\bpens?\b|fountain pen|\bink\b|staedtler|copic/i],
   ['things', 'Clothes and shoes', /hoodie|sweater|t-?shirt|jacket|sneakers?|shoes?\b|under armour/i],
   ['things', 'Home and furniture', /poster|plakat|\bclock\b|coaster|map of/i]];
 // the things an online purchase was: the lines of your spreadsheet's note after the amount, and the items of its order mail
 function itemsOf(it) {
   const own = (it.text || '').replace(/^-?[\d\s.,]+ ?(SEK|kr)\s*(·\s*)?/i, '').split('\n').map(x => x.trim()).filter(x => x.length > 3);
-  const r = S.mailBy?.get(it.id), mail = r?.kind === 'order' ? r.items.map(([n, q, a]) => [n, a]) : [];
+  const r = S.mailBy?.get(it.id), mail = r?.kind === 'order' ? (r.items.length ? r.items.map(([n, q, a]) => [n, a]) : r.seller ? [[r.seller, null]] : []) : [];
   return mail.length ? mail : own.map(n => [n, null]);
 }
 function itemBox(it) {   // the line most of the order's money (or most of its items) went to
@@ -1915,7 +1916,7 @@ function autoBox(it) {
   if (forWho(it)) return ['family', forWho(it)];
   if (S.money?.get(it.id) === 'car') return ['car', carSub(it)];
   if (payerOf(it).v === 'other') return ['rest', 'Paid for others'];
-  if (ONLINE_SHOP.test(it.title || '') || S.mailBy?.get(it.id)?.kind === 'order') { const b = itemBox(it); if (b) return b; }
+  if (ONLINE_SHOP.test(it.title || '') || ITEM_SRC.has(S.mailBy?.get(it.id)?.src)) { const b = itemBox(it); if (b) return b; }
   const cat = txCat(it).cat, t = (it.title || '') + ' ' + catText(it);
   if (['subscriptions', 'housing', 'insurance', 'fees', 'other'].includes(cat) || S.money?.get(it.id) === 'bill') {
     const d = DIG_RULES.find(([, re]) => re.test(t)); if (d) return ['digital', d[0]];
@@ -2007,7 +2008,7 @@ async function setSort(it, q, val, payee) {
 function whyBox(it) {
   if (forWho(it)) return `bought for ${forWho(it)}`;
   if (S.money?.get(it.id) === 'car') return 'a car cost';
-  if ((ONLINE_SHOP.test(it.title || '') || S.mailBy?.get(it.id)?.kind === 'order') && itemBox(it)) return 'from what you bought';
+  if ((ONLINE_SHOP.test(it.title || '') || ITEM_SRC.has(S.mailBy?.get(it.id)?.src)) && itemBox(it)) return 'from what you bought';
   const r = txCat(it); return r.src === 'you' ? 'from the category you set' : r.src === 'category' ? `from your category “${r.from}”` : r.src === 'name' ? 'from the shop’s name' : r.src === 'place' ? 'from the kind of place' : 'nothing says what it was';
 }
 // how long you stayed where you paid for food: a quick stop is take-away, a sit-down is eating out
@@ -3156,7 +3157,7 @@ async function openItem(id) {
       <div class="sortq"><div class="sortl">Who pays in the end</div>${seg('payer', P.v, PAYER_L)}
         <small class="mute">${work ? 'For work: kept on the day, left out of your spending, listed under “Not counted · for work” on the month page. ' : P.v === 'other' ? 'Counted under “Paid for others”; when they pay you back, that comes in as money back and evens it out. ' : ''}${by({...P, q: 'payer', next: nextOf('payer')}, P.by === 'auto' && isOwed(it) ? 'from your category “Utlägg”' : '')}</small></div>
       <div class="sortq${work ? ' sortoff' : ''}"><div class="sortl">Who it was for</div>${seg('who', W.v, WHO_L)}
-        <small class="mute">${work ? 'Not asked while your employer pays.' : by({...W, q: 'who', next: nextOf('who')}, W.by === 'auto' && W.v !== 'me' ? 'from your category' : '')}</small></div>
+        <small class="mute">${work ? 'Not asked while your employer pays.' : by({...W, q: 'who', next: nextOf('who')}, W.mail ? `from the ${MAIL_SRC[S.mailBy.get(it.id).src]} receipt in your email, bought on ${esc(W.v)}’s account` : W.by === 'auto' && W.v !== 'me' ? 'from your category' : '')}</small></div>
       <div class="sortq${work ? ' sortoff' : ''}"><div class="sortl">What it was</div><select data-swhat${work ? ' disabled' : ''}>${boxOptions(it.box || '', work ? 'For work: not counted' : whatBy === 'you' ? baseLabel(it) : (whatBy === 'payee' ? 'As the payee: ' : 'Lifelog’s guess: ') + (B.b ? BOXES[B.b].l + ' · ' + B.s : ''))}</select>
         <small class="mute">${work ? 'Not counted, so in no box.' : by({by: whatBy, q: 'what', next: nextOf('what')}, whatBy === 'auto' ? whyBox(it) : '')}${it.tags?.length ? ` · Your Swedish category: ${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}${it.meta?.Category && it.meta.Category !== it.tags[0] ? ' · ' + esc(it.meta.Category) : ''}` : ''}</small></div>
       ${billHtml}</div>`; })();
@@ -3167,7 +3168,7 @@ async function openItem(id) {
     ${awayHtml}
     ${it.payDay ? `<div class="linkbox">🅿️ <b>Charged ${esc(fmtDay(it.payDay))}</b> <span class="mute"><small>· EasyPark charges your card the day after you park, so it's shown on the day you parked${it.epWhy === 'receipts' ? `: your parking receipts for ${it.epCover ? it.epCover.map(d => esc(fmtDay(d, {day: 'numeric', month: 'short'}))).join(' and ') : 'this day'} add up to it${it.epFee ? ' with the monthly 49 kr fee' : ''}` : ': the last day before it that the car was out'}</small></span></div>` : it.epWhy === 'fee' ? `<div class="linkbox">🅿️ <span class="mute"><small>EasyPark’s monthly fee, not a parking</small></span></div>` : ''}
     ${(() => { const r = S.mailBy?.get(it.id); if (!r) return '';
-      const head = r.kind === 'order' ? `📦 <b>${MAIL_SRC[r.src]} order</b> <span class="mute"><small>· ${r.date} ${r.time}${r.seller ? ' · seller ' + esc(r.seller) : ''}${r.total ? ' · ' + mailMoney(r.total) : ''} · from your email${[...S.mailBy].filter(([, x]) => x === r).length > 1 ? ' · charged in two parts' : ''}</small></span>`
+      const head = r.kind === 'order' ? `📦 <b>${ORDER_L[r.src] || MAIL_SRC[r.src] + ' order'}</b> <span class="mute"><small>· ${r.date} ${r.time || ''}${r.seller && r.seller !== MAIL_SRC[r.src] ? (r.src === 'paypal' || r.src === 'klarna' ? ' · to ' : r.src === 'gplay' ? ' · from ' : r.src === 'torvalla' ? ' · car ' : ' · seller ') + esc(r.seller) : ''}${r.total ? ' · ' + mailMoney(r.total, r.cur) : ''} · from your email${[...S.mailBy].filter(([, x]) => x === r).length > 1 ? ' · charged in two parts' : ''}</small></span>`
         : r.kind === 'event' ? `🎫 <b>${esc(r.title || '')}</b> <span class="mute"><small>· ${r.place ? esc(r.place) + ' · ' : ''}${r.time ? 'starts ' + r.time + ' · ' : ''}${r.total ? 'ticket ' + mailMoney(r.total, r.cur) + ' · ' : ''}${MAIL_SRC[r.src]}</small></span>`
         : `✉️ <b>${esc(r.place && r.kind !== 'pickup' ? r.place : MAIL_SRC[r.src])}</b> <span class="mute"><small>· ${r.kind === 'food' ? `ordered ${r.time}${r.pickup ? ', ready ' + r.pickup : ''}` : r.kind === 'pickup' ? `ordered ${r.date}${r.place ? ', picked up at ' + esc(r.place) : ''}` : 'receipt ' + (r.time || '')}${r.total ? ' · ' + mailMoney(r.total, r.cur) : ''} · from your email (${MAIL_SRC[r.src]})${r.place && r.kind === 'food' && shopKey(r.place) !== shopKey(it.title) ? ` · “${esc(nm(it))}” in your spreadsheet` : ''}</small></span>`;
       return `<div class="linkbox">${head}${r.items?.length ? `<p style="white-space:pre-wrap;margin:.4em 0 0"><small>${esc(mailItems(r))}</small></p>` : ''}</div>`; })()}
@@ -4436,19 +4437,36 @@ async function syncGapItems() {
   return want.size;
 }
 // ---- receipts from your email (a Gmail export): food orders, tickets, parking, store receipts
-const MAIL_SRC = {easypark: 'EasyPark', epark: 'ePark', qopla: 'qopla', upngo: "Up 'n go", aimo: 'Aimo Park', ikea: 'IKEA', webhallen: 'Webhallen', tickster: 'Tickster', billetto: 'Billetto', ticketmaster: 'Ticketmaster', filmstaden: 'Filmstaden', ebay: 'eBay'};
+const MAIL_SRC = {easypark: 'EasyPark', epark: 'ePark', qopla: 'qopla', upngo: "Up 'n go", aimo: 'Aimo Park', ikea: 'IKEA', webhallen: 'Webhallen', tickster: 'Tickster', billetto: 'Billetto', ticketmaster: 'Ticketmaster', filmstaden: 'Filmstaden', ebay: 'eBay',
+  paypal: 'PayPal', apple: 'Apple', gplay: 'Google Play', etsy: 'Etsy', bandcamp: 'Bandcamp', discogs: 'Discogs', steam: 'Steam', klarna: 'Klarna', sas: 'SAS', sl: 'SL', inet: 'Inet', elgiganten: 'Elgiganten', torvalla: 'Torvalla Bil'};
+// what to call a mail that tells more about a payment (default: "<shop> order")
+const ORDER_L = {paypal: 'PayPal receipt', apple: 'Apple receipt', gplay: 'Google Play receipt', steam: 'Steam receipt', klarna: 'Paid through Klarna', sas: 'SAS ticket', sl: 'SL receipt', torvalla: 'Torvalla Bil booking', elgiganten: 'Elgiganten receipt', inet: 'Inet receipt'};
+// shops whose items say what the purchase was (a flight or a bus card is better sorted by who you paid)
+const ITEM_SRC = new Set(['ebay', 'etsy', 'bandcamp', 'discogs', 'paypal', 'inet', 'elgiganten', 'klarna']);
+// about what a foreign currency cost in kronor that year (a card adds a little): to find the payment a receipt in euros or dollars is about
+const FX = {EUR: [10.6, 9.55, 9.03, 8.7, 8.65, 9.1, 9.35, 9.47, 9.63, 10.26, 10.59, 10.49, 10.15, 10.63, 11.48, 11.43, 11.1, 11], USD: [7.65, 7.2, 6.49, 6.77, 6.51, 6.86, 8.43, 8.56, 8.54, 8.69, 9.46, 9.21, 8.58, 10.11, 10.61, 10.57, 9.9, 9.4], GBP: [11.9, 11.1, 10.4, 10.7, 10.2, 11.3, 12.9, 11.6, 11, 11.6, 12.1, 11.8, 11.8, 12.5, 13.2, 13.5, 13, 12.7]};
+const fxSek = (n, cur, d) => FX[cur] ? n * FX[cur][Math.min(17, Math.max(0, +d.slice(0, 4) - 2009))] : null;
 const mailMoney = (n, cur) => n == null ? '' : cur === 'USD' ? '$' + n.toFixed(2) : cur === 'GBP' ? '£' + n.toFixed(2) : cur === 'EUR' ? '€' + n.toFixed(2) : cur && cur !== 'SEK' ? cur + ' ' + n.toFixed(2) : n.toLocaleString('sv', {maximumFractionDigits: 2}) + ' kr';
 const MAIL_NAME = {ikea: /ikea/i, webhallen: /webhallen/i};
 const ORDER_TX = /ebay|paypal/i;
-function orderFind(r, taken) {   // the payment(s) an online order mail is about: [] if none
-  const days = [0, 1, 2, 3, 4, 5, -1].map(n => addDays(r.date, n));
+function orderFind(r, taken) {   // the payment(s) an order or receipt mail is about: [] if none
+  const pay = r.pay ? new RegExp(r.pay, 'i') : null, named = i => pay?.test(i.title || '') || ORDER_TX.test(i.title || '');
+  const days = [...Array((r.window ?? 5) + 1).keys(), -1].map(n => addDays(r.date, n));
   const on = d => (S.byDay.get(d) || []).filter(i => i.kind === 'transaction' && !taken.has(i.id) && !S.dupOf.has(i.id) && i.src !== 'mail');
+  if (r.total && r.cur && r.cur !== 'SEK') {   // paid in euros, dollars or pounds: a payment to them for about that much in kronor
+    const sek = fxSek(r.total, r.cur, r.date); if (!sek || !pay) return [];
+    for (const d of days) { const c = on(d).filter(i => pay.test(i.title || '') && Math.abs(amountOf(i) / sek - 1) < 0.12).sort((x, y) => Math.abs(amountOf(x) - sek) - Math.abs(amountOf(y) - sek)); if (c.length) return [c[0]]; }
+    return [];
+  }
   if (r.total) {
-    for (const d of days) { const c = on(d).filter(i => Math.abs(amountOf(i) - r.total) < 1.5).sort((x, y) => ORDER_TX.test(y.title) - ORDER_TX.test(x.title)); if (c.length) return [c[0]]; }
+    // the same amount; when the mail names who was paid, a payment to someone else counts only if it is to the öre (not a round sum), that day or the next
+    for (const d of days) { const c = on(d).filter(i => Math.abs(amountOf(i) - r.total) < 1.5 && (!pay || named(i) || (Math.abs(amountOf(i) - r.total) < 0.01 && r.total % 1 > 0 && d >= r.date && d <= addDays(r.date, 1)))).sort((x, y) => named(y) - named(x)); if (c.length) return [c[0]]; }
     for (const d of days.slice(0, 4)) { const c = on(d).filter(i => ORDER_TX.test(i.title || ''));   // charged in two parts (two sellers)
       for (let a = 0; a < c.length; a++) for (let b = a + 1; b < c.length; b++) if (Math.abs(amountOf(c[a]) + amountOf(c[b]) - r.total) < 1.5) return [c[a], c[b]]; }
     return [];
   }
+  // no amount in the mail: the only payment to them that day (or the days around it)
+  if (pay) for (const n of [0, -1, 1, -2, 2]) { const c = on(addDays(r.date, n)).filter(i => pay.test(i.title || '')); if (c.length === 1) return c; if (c.length > 1) return []; }
   return [];
 }
 // orders without an amount in the mail (older eBay mails): the eBay payment whose note shares the most telling words with the order
@@ -4508,7 +4526,7 @@ async function applyMail() {
           meta: {Amount: a, Category: 'Bil / Parkering', From: `your ${MAIL_SRC[r.src]} receipt`}}); }
       continue;
     }
-    if (r.kind === 'order') { if (r.total) for (const it of orderFind(r, taken)) { taken.add(it.id); S.mailBy.set(it.id, r); } continue; }   // only adds detail: never a purchase of its own
+    if (r.kind === 'order') { if (r.total || r.pay) for (const it of orderFind(r, taken)) { taken.add(it.id); S.mailBy.set(it.id, r); } continue; }   // only adds detail: never a purchase of its own
     const it = mailFind(r, taken);
     if (it) {
       taken.add(it.id); S.mailBy.set(it.id, r);
@@ -4542,7 +4560,7 @@ function mailNote(it) {   // the line under a purchase or concert that a mail te
   if (r.kind === 'event') return ` · 🎫 ticket${r.total ? ' ' + mailMoney(r.total, r.cur) : ''} · ${MAIL_SRC[r.src]}${r.time ? ' · starts ' + r.time : ''}`;
   if (r.kind === 'food') return ` · ✉️ ${r.place && shopKey(r.place) !== shopKey(it.title) ? esc(r.place) + ' · ' : ''}ordered ${r.time}${r.pickup ? ' · ready ' + r.pickup : ''}`;
   if (r.kind === 'pickup') return ` · ✉️ picked up${r.place ? ' at ' + esc(r.place.split(',')[0]) : ''}`;
-  if (r.kind === 'order') return ` · 📦 ${esc(r.items[0][0].slice(0, 60))}${r.items.length > 1 ? ` +${r.items.length - 1}` : ''}`;
+  if (r.kind === 'order') return r.items.length ? ` · 📦 ${esc(r.items[0][0].slice(0, 60))}${r.items.length > 1 ? ` +${r.items.length - 1}` : ''}` : r.seller ? ` · 📦 ${esc(r.seller)}` : '';
   return ` · ✉️ receipt ${r.time || ''}`;
 }
 async function importMailReceipts(d) {
