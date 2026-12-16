@@ -134,7 +134,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 108, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 109, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1772,11 +1772,29 @@ function txCat(it) {
 }
 // who it was for, when your categories say so ("Kläder / T-shirt till Ivan", "Telefoni / Sigge"), or you set it
 const FOR_WHO = ['Ivan', 'Sigge'];
-function forWho(it) {
-  if (it.forWho !== undefined) return it.forWho || null;
+function forWhoAuto(it) {
   const c = (it.meta?.Category || '') + ' ' + (/^\p{Lu}\p{Ll}+( \p{Lu}\p{Ll}+)?$/u.test(it.title || '') ? it.title : ''); return FOR_WHO.find(n => new RegExp('\\b' + n + 's?\\b', 'i').test(c)) || null;
 }
-const isOwed = it => /^utlägg/i.test(it.meta?.Category || (it.tags || [])[0] || '');      // paid for someone else, to be paid back
+// Four questions sort a purchase, each answered for this one purchase, for every one from its payee, or by Lifelog:
+// who pays in the end (you, your employer, someone who pays you back), who it was for, what it was (its box), where it shows.
+// The purchase's own answer wins over the payee's; the payee's over Lifelog's guess.
+const WHO_L = {me: 'Me', Sigge: 'Sigge', Ivan: 'Ivan', 'gift:Sigge': 'Gift for Sigge', 'gift:Ivan': 'Gift for Ivan'};
+const PAYER_L = {me: 'Me', work: 'My employer', other: 'Someone else, pays me back'};
+function whoOf(it) {   // {v: 'me' | 'Sigge' | 'gift:Sigge' …, by: 'you' | 'payee' | 'auto'}
+  if (it.who) return {v: it.who, by: 'you'};
+  if (it.gift) return {v: 'gift:' + it.gift, by: 'you'};
+  if (it.forWho !== undefined) return {v: it.forWho || 'me', by: 'you'};
+  const p = S.whoFix?.[payKey(it)]; if (p) return {v: p, by: 'payee'};
+  return {v: forWhoAuto(it) || 'me', by: 'auto'};
+}
+const forWho = it => { const v = whoOf(it).v; return v === 'me' || v.startsWith('gift:') ? null : v; };
+const giftOf = it => { const v = whoOf(it).v; return v.startsWith('gift:') ? v.slice(5) : null; };
+function payerOf(it) {   // {v: 'me' | 'work' | 'other', by}
+  if (it.payer) return {v: it.payer, by: 'you'};
+  const p = S.payerFix?.[payKey(it)]; if (p) return {v: p, by: 'payee'};
+  return {v: isOwed(it) ? 'work' : 'me', by: 'auto'};   // your "Utlägg" are work trips: taxis, hotels, flights, paid back by your employer
+}
+const isOwed = it => /^utlägg/i.test(it.meta?.Category || (it.tags || [])[0] || '');      // your "Utlägg": laid out for work, paid back by your employer
 // eating out: the kind of place, from your sub-categories, the restaurant you set, or its name
 const EAT_TYPES = {grocery: 'Lunch from a food shop', pizza: 'Pizza', burgers: 'Burgers and fast food', thai: 'Thai', indian: 'Indian', japanese: 'Sushi and Japanese', asian: 'Other Asian', lunch: 'Lunch restaurant',
   cafe: 'Café and fika', icecream: 'Ice cream', bar: 'Bar and after work', dinner: 'Dinner out', restaurant: 'Restaurant'};
@@ -1812,13 +1830,9 @@ async function setTxTag(id, cat) {
   it.cat2 = cat; it.updated = Date.now(); await dbPut('items', it);
   txCatCache.clear(); tagHist = null; S.txP = null; indexItems(); toast(`“${it.title}” is now ${txCatL(cat)}`); route();
 }
-async function setForWho(id, who) {
-  const it = S.items.get(id); if (!it) return;
-  it.forWho = who || ''; it.updated = Date.now(); await dbPut('items', it); toast(who ? `“${it.title}” was for ${who}` : `“${it.title}” was for you`); route();
-}
 document.addEventListener('click', e => { const b = e.target.closest?.('[data-tagacc]'); if (b) { e.preventDefault(); setTxTag(b.dataset.tagacc, b.dataset.sugtag); } });
 document.addEventListener('change', e => { const s = e.target.closest?.('select[data-tagset]'); if (s && s.value) setTxTag(s.dataset.tagset, s.value);
-  const w = e.target.closest?.('select[data-forwho]'); if (w) setForWho(w.dataset.forwho, w.value);
+  const w = e.target.closest?.('select[data-mwhat]'); if (w && w.value) { const it = S.items.get(w.dataset.mwhat); setSort(it, 'what', w.value, false).then(() => { toast(`“${nm(it)}”: ${boxLabel(spendBox(it))}`); route(); }); }
  });
 // ---- Where the money goes: every purchase in exactly one box, so the boxes add up to what the month cost.
 // Your choice for the purchase wins (it.box, it.gift), then your choice for the payee (S.spendFix), then what the
@@ -1900,7 +1914,7 @@ function eatBox(it) {
 function autoBox(it) {
   if (forWho(it)) return ['family', forWho(it)];
   if (S.money?.get(it.id) === 'car') return ['car', carSub(it)];
-  if (isOwed(it)) return ['rest', 'Paid for others'];
+  if (payerOf(it).v === 'other') return ['rest', 'Paid for others'];
   if (ONLINE_SHOP.test(it.title || '') || S.mailBy?.get(it.id)?.kind === 'order') { const b = itemBox(it); if (b) return b; }
   const cat = txCat(it).cat, t = (it.title || '') + ' ' + catText(it);
   if (['subscriptions', 'housing', 'insurance', 'fees', 'other'].includes(cat) || S.money?.get(it.id) === 'bill') {
@@ -1946,15 +1960,56 @@ function spendBox(it) {
   if (it.kind !== 'transaction' || S.dupOf?.has(it.id)) return null;
   const k = S.money?.get(it.id); if (k === 'back' || k === 'transfer') return null;
   if (isWorkTx(it)) return null;
-  if (it.gift) return {b: 'family', s: 'Gifts for ' + it.gift, by: 'you'};
+  const gw = whoOf(it); if (gw.v.startsWith('gift:')) return {b: 'family', s: 'Gifts for ' + gw.v.slice(5), by: gw.by};
   let r = it.box && chosenBox(it.box, it); if (r) return {b: r[0], s: r[1], by: 'you'};
   const pf = payFix(it); r = pf && chosenBox(pf, it); if (r) return {b: r[0], s: r[1], by: 'payee'};
   r = autoBox(it); return {b: r[0], s: r[1], by: 'auto'};
 }
 const boxLabel = r => r ? `${BOXES[r.b].l} · ${r.s}` : 'Not counted';
-// paid for work and paid back by your employer: yours to mark, for one purchase or a payee
 const payFix = it => S.spendFix?.[payKey(it)] ?? S.spendFix?.[shopKey(it.title)];
-const isWorkTx = it => it.box === 'work' || (!it.box && !it.gift && payFix(it) === 'work');
+// paid for work and paid back by your employer: kept, but not your spending
+const isWorkTx = it => payerOf(it).v === 'work';
+// one answer to one of the four questions: for this purchase, or every one from its payee (val null: back to the next level)
+// the day's purchases that could have been for work: not copies, card bills or money back
+const workDayTx = date => (S.byDay.get(date) || []).filter(i => i.kind === 'transaction' && !S.dupOf?.has(i.id) && !['back', 'transfer'].includes(S.money?.get(i.id)));
+function markWorkDay(date) {
+  const tx = workDayTx(date).sort((a, b) => a.t < b.t ? -1 : 1), away = ['far', 'long', 'region'].includes(S.pat?.[date]?.t);
+  // ticked: what is already for work; on a day away from home, also travel and hotels you haven't answered yourself
+  const on = i => isWorkTx(i) || (away && payerOf(i).by === 'auto' && txCat(i).cat === 'travel');
+  modal(`<h2>💼 Paid for by work · ${esc(fmtDay(date))}</h2>
+    <p class="mute"><small>Tick what your employer paid back. Ticked purchases stay on the day but are left out of your spending, and are listed under “Not counted · for work” on the month page.${away ? ' Travel and hotels are ticked for you on a day away from home; food stays yours unless you tick it.' : ''}</small></p>
+    <table class="mtable small workpick">${tx.map(i => `<tr><td><label class="chk"><input type="checkbox" data-w="${esc(i.id)}"${on(i) ? ' checked' : ''}> ${esc(nm(i))}</label> <span class="mute"><small>${i.allDay ? '' : hm(i.t) + ' · '}${esc(boxLabel(spendBox(i)) === 'Not counted' ? 'for work' : boxLabel(spendBox(i)))}${payerOf(i).by === 'payee' ? ' · set for the payee' : ''}</small></span></td><td>${fmtMoney(amountOf(i))}</td></tr>`).join('')}</table>
+    <div class="btns"><button class="primary" id="wSave"></button><button id="wCancel">Cancel</button></div>`, b => {
+    const upd = () => { const c = $$('[data-w]:checked', b).map(x => S.items.get(x.dataset.w)); $('#wSave', b).textContent = c.length ? `Mark ${c.length} as work · ${fmtMoney(c.reduce((t, i) => t + amountOf(i), 0))}` : 'None for work'; };
+    $$('[data-w]', b).forEach(x => x.onchange = upd); upd();
+    $('#wCancel', b).onclick = closeModal;
+    $('#wSave', b).onclick = async () => {
+      let n = 0;
+      for (const x of $$('[data-w]', b)) { const it = S.items.get(x.dataset.w); if (x.checked === isWorkTx(it)) continue;
+        // ticked: work for this purchase; unticked: back to the payee's answer, or "me" if the payee's answer is work
+        if (x.checked) await setSort(it, 'payer', 'work', false);
+        else await setSort(it, 'payer', S.payerFix?.[payKey(it)] === 'work' || isOwed(it) ? 'me' : null, false);
+        n++; }
+      closeModal(); indexItems(); route(); toast(n ? `${n} purchase${n > 1 ? 's' : ''} changed · ${workDayTx(date).filter(isWorkTx).length} for work this day` : 'Nothing changed');
+    };
+  });
+}
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-workday]'); if (b) { e.preventDefault(); e.stopPropagation(); markWorkDay(b.dataset.workday); } });
+async function setSort(it, q, val, payee) {
+  const k = payKey(it), F = {payer: 'payerFix', who: 'whoFix', what: 'spendFix'}[q];
+  const clearOne = o => { if (q === 'payer') delete o.payer; else if (q === 'who') { delete o.who; delete o.gift; delete o.forWho; } else delete o.box; };
+  if (payee) { S[F] ||= {}; if (val == null) delete S[F][k]; else S[F][k] = val; await dbPut('meta', S[F], F); if (val != null) clearOne(it); }
+  else if (val == null) clearOne(it);
+  else { clearOne(it); it[{payer: 'payer', who: 'who', what: 'box'}[q]] = val; }
+  it.updated = Date.now(); await dbPut('items', it); txCatCache.delete(it.id);
+}
+// why Lifelog put a purchase where it did
+function whyBox(it) {
+  if (forWho(it)) return `bought for ${forWho(it)}`;
+  if (S.money?.get(it.id) === 'car') return 'a car cost';
+  if ((ONLINE_SHOP.test(it.title || '') || S.mailBy?.get(it.id)?.kind === 'order') && itemBox(it)) return 'from what you bought';
+  const r = txCat(it); return r.src === 'you' ? 'from the category you set' : r.src === 'category' ? `from your category “${r.from}”` : r.src === 'name' ? 'from the shop’s name' : r.src === 'place' ? 'from the kind of place' : 'nothing says what it was';
+}
 // how long you stayed where you paid for food: a quick stop is take-away, a sit-down is eating out
 async function ensureEatStays(list) {
   S.eatStay ||= new Map();
@@ -2005,19 +2060,20 @@ function moneySection(ym, {transfers, back = [], tx, dups = []}) {
       `A minus in your spreadsheet: subtracted from what you spent. If a minus was a slip, open the purchase and mark it a cost.`) : ''}
     ${transfers.length || dups.length || work.length ? card('c-tr', 'Not counted', `card bill, cash, copies${work.length ? ` · ${fmtMoney(sum(work))} for work` : ''}`, `<table class="mtable small">${work.map(i => `<tr><td>${esc(nm(i))} <span class="mute"><small>· for work</small></span></td><td><a href="#" data-open="${esc(i.id)}">${+i.day.slice(8)}</a></td><td>${fmtMoney(amountOf(i))}</td></tr>`).join('')}${transfers.map(i => `<tr><td>${esc(nm(i))}</td><td><a href="#/day/${i.day}">${+i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`).join('')}${dups.map(i => { const p = S.items.get(S.dupOf.get(i.id));
         return `<tr><td>${esc(nm(i))} <span class="mute"><small>· a copy of “${esc(p ? nm(p) : '')}”</small></span></td><td><a href="#" data-open="${esc(i.id)}">${+i.day.slice(8)}</a></td><td>${esc(i.meta?.Amount || '')}</td></tr>`; }).join('')}</table>`,
-      `Cash is counted when you take it out, not as spending, and the card bill pays for purchases already counted one by one. A payment that is in two of your files is counted once; open it if two were really different purchases. Work purchases your employer paid back are marked on the Purchases page.`) : ''}
-    ${untagged.length ? card('c-tag', 'Needs a category', `${untagged.length} purchase${untagged.length > 1 ? 's' : ''}`, `<table class="mtable small tagfix">${untagged.sort((a, b) => a.day < b.day ? -1 : 1).map(i => { const g = suggestTag(i);
-      return `<tr><td>${esc(nm(i))} <span class="mute"><small>· <a href="#/day/${i.day}">${+i.day.slice(8)}</a> · ${esc(i.meta?.Amount || '')}</small></span></td><td>${g ? `<button class="chip sug" data-tagacc="${esc(i.id)}" data-sugtag="${esc(g.tag)}" title="${esc(g.why)}">${esc(TXCATS[g.tag]?.[1] || g.tag)}?</button>` : ''}<select data-tagset="${esc(i.id)}"><option value="">Pick…</option>${tagOpts.map(t => `<option value="${esc(t)}">${esc(txCatL(t))}</option>`).join('')}</select></td></tr>`; }).join('')}</table>`,
+      `Cash is counted when you take it out, not as spending, and the card bill pays for purchases already counted one by one. A payment that is in two of your files is counted once; open it if two were really different purchases. Purchases your employer paid back: open one and answer “Who pays in the end”, or use “Mark as work…” on the day.`) : ''}
+    ${untagged.length ? card('c-tag', 'Not sorted yet', `${untagged.length} purchase${untagged.length > 1 ? 's' : ''}`, `<table class="mtable small tagfix">${untagged.sort((a, b) => a.day < b.day ? -1 : 1).map(i => `<tr><td><a href="#" data-open="${esc(i.id)}">${esc(nm(i))}</a> <span class="mute"><small>· <a href="#/day/${i.day}">${+i.day.slice(8)}</a> · ${esc(i.meta?.Amount || '')}</small></span></td><td><select data-mwhat="${esc(i.id)}">${boxOptions('', 'What was it?')}</select></td></tr>`).join('')}</table>`,
       `Nothing about these says what they were, so they sit under Everyday and the rest. <a href="#/spend/${ym}">Sort them on the Purchases page ›</a>`) : ''}
     </div></div>`;
 }
 
 // what a purchase would be without its own choice: the payee's, else worked out
-function baseLabel(i) { const pf = payFix(i); if (pf === 'work' && !i.gift) return 'As the payee: for work, not counted'; const c = pf && chosenBox(pf, i), a = c || autoBox(i); return (c ? 'As the payee: ' : 'Worked out: ') + BOXES[a[0]].l + ' · ' + a[1]; }
+function baseLabel(i) { const pf = payFix(i), c = pf && chosenBox(pf, i), a = c || autoBox(i); return (c ? 'As the payee: ' : 'Lifelog’s guess: ') + BOXES[a[0]].l + ' · ' + a[1]; }
 // ---- Purchases: search everything you have paid for, and put a purchase, or everything from one payee, in its box
+const whoOptions = (cur, auto) => `<option value="">${esc(auto)}</option>` + Object.entries(WHO_L).map(([v, l]) => `<option value="${esc(v)}"${cur === v ? ' selected' : ''}>${l}</option>`).join('');
+const payerOptions = (cur, auto) => `<option value="">${esc(auto)}</option>` + Object.entries(PAYER_L).map(([v, l]) => `<option value="${v}"${cur === v ? ' selected' : ''}>${v === 'work' ? 'My employer (for work, not counted)' : l}</option>`).join('');
 const boxOptions = (cur, withAuto) => (withAuto ? `<option value="">${esc(withAuto)}</option>` : '') + BOX_ORDER.map(b => `<optgroup label="${esc(BOXES[b].l)}">${
   b === 'lunch' ? `<option value="lunch"${cur === 'lunch' ? ' selected' : ''}>Workday lunch (by place)</option>` : (b === 'takeaway' || b === 'car' ? [`${b}`] : []).map(v => `<option value="${v}"${cur === v ? ' selected' : ''}>${esc(BOXES[b].l)} (worked out)</option>`).join('') + BOXES[b].subs.map(s => `<option value="${b}/${esc(s)}"${cur === `${b}/${s}` ? ' selected' : ''}>${esc(s)}</option>`).join('')}</optgroup>`).join('')
-  + `<optgroup label="Not counted"><option value="work"${cur === 'work' ? ' selected' : ''}>For work, paid back by your employer</option></optgroup>`;
+;
 async function renderSpend(arg) {
   const el = $('#v-spend');
   if (arg && /^\d{4}(-\d\d)?$/.test(arg)) { S.spPeriod = arg; S.spBox = ''; }
@@ -2027,11 +2083,11 @@ async function renderSpend(arg) {
   if (!S.eatStayAll) { el.innerHTML = '<h1>Purchases</h1><p class="mute">Working it out…</p>'; await ensureEatStays(all); S.eatStayAll = 1; }
   const years = [...new Set(all.map(i => i.day.slice(0, 4)))].sort().reverse();
   const months = S.spPeriod.length === 7 ? [S.spPeriod] : [];
-  el.innerHTML = `<div class="sphead"><h1>Purchases</h1><p class="mute">Search everything you have paid for and put it in the right box on the month page. A choice for one purchase wins over one for its payee; a payee choice covers every payment from it, past and future.</p></div>
+  el.innerHTML = `<div class="sphead"><h1>Purchases</h1><p class="mute">Search everything you have paid for and sort it: what it was (its box on the month page), who it was for, and who pays in the end. A choice for one purchase wins over one for its payee; a payee choice covers every payment from it, past and future.</p></div>
     <div class="spctl">
       <input id="spQ" type="search" placeholder="Search: name, category, place, amount" value="${esc(S.spQ || '')}">
       <select id="spPer"><option value="">All years</option>${months.map(m => `<option value="${m}" selected>${esc(new Date(m + '-15T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'}))}</option>`).join('')}${years.map(y => `<option value="${y}"${S.spPeriod === y ? ' selected' : ''}>${y}</option>`).join('')}</select>
-      <select id="spBox"><option value="">Every box</option>${BOX_ORDER.map(b => `<option value="${b}"${S.spBox === b ? ' selected' : ''}>${esc(BOXES[b].l)}</option>`).join('')}<option value="other"${S.spBox === 'other' ? ' selected' : ''}>Not sorted (Everyday · Other)</option><option value="mine"${S.spBox === 'mine' ? ' selected' : ''}>Your own choices</option><option value="gift"${S.spBox === 'gift' ? ' selected' : ''}>Gifts</option><option value="work"${S.spBox === 'work' ? ' selected' : ''}>For work, not counted</option></select>
+      <select id="spBox"><option value="">Every box</option>${BOX_ORDER.map(b => `<option value="${b}"${S.spBox === b ? ' selected' : ''}>${esc(BOXES[b].l)}</option>`).join('')}<option value="other"${S.spBox === 'other' ? ' selected' : ''}>Not sorted (Everyday · Other)</option><option value="mine"${S.spBox === 'mine' ? ' selected' : ''}>Your own choices</option><option value="gift"${S.spBox === 'gift' ? ' selected' : ''}>Gifts</option><option value="work"${S.spBox === 'work' ? ' selected' : ''}>For work, not counted</option><option value="owed"${S.spBox === 'owed' ? ' selected' : ''}>Paid for others, paid back</option></select>
     </div>
     <div id="spSum" class="mute"></div><div id="spList"></div>`;
   const draw = () => {
@@ -2039,8 +2095,9 @@ async function renderSpend(arg) {
     let res = all.filter(i => !S.spPeriod || i.day.startsWith(S.spPeriod));
     if (q) res = res.filter(i => [i.title, nm(i), catText(i), i.meta?.Amount, i.pid ? placeName(rootOf(i.pid)) : '', boxLabel(spendBox(i)), ...(ONLINE_SHOP.test(i.title || '') || S.mailBy?.has(i.id) ? itemsOf(i).map(x => x[0]) : [])].join(' ').toLowerCase().includes(q));
     if (S.spBox === 'other') res = res.filter(i => { const r = spendBox(i); return r?.b === 'rest' && r.s === 'Other'; });
-    else if (S.spBox === 'mine') res = res.filter(i => { const r = spendBox(i); return r && r.by !== 'auto'; });
-    else if (S.spBox === 'gift') res = res.filter(i => i.gift);
+    else if (S.spBox === 'mine') res = res.filter(i => { const r = spendBox(i); return (r && r.by !== 'auto') || whoOf(i).by !== 'auto' || payerOf(i).by !== 'auto'; });
+    else if (S.spBox === 'gift') res = res.filter(giftOf);
+    else if (S.spBox === 'owed') res = res.filter(i => payerOf(i).v === 'other');
     else if (S.spBox === 'work') res = res.filter(isWorkTx);
     else if (S.spBox) res = res.filter(i => spendBox(i)?.b === S.spBox);
     const groups = new Map();
@@ -2050,7 +2107,7 @@ async function renderSpend(arg) {
     $('#spSum').innerHTML = `${res.length.toLocaleString(LANG)} payments from ${G.length.toLocaleString(LANG)} payees · ${fmtMoney(tot)}${G.length > S.spMax ? ` · the ${S.spMax} biggest shown` : ''}`;
     $('#spList').innerHTML = G.slice(0, S.spMax).map(g => {
       const rs = g.l.map(spendBox), lbls = new Map(); rs.forEach(r => { const l = boxLabel(r); lbls.set(l, (lbls.get(l) || 0) + 1); });
-      const top = [...lbls].sort((a, b) => b[1] - a[1]).map(([l, n]) => [l === 'Not counted' ? 'Not counted (work, card bill, cash or money back)' : l, n]), pf = S.spendFix?.[g.k] || '', yrs = [...new Set(g.l.map(i => i.day.slice(0, 4)))].sort();
+      const top = [...lbls].sort((a, b) => b[1] - a[1]).map(([l, n]) => [l === 'Not counted' ? 'Not counted (work, card bill, cash or money back)' : l, n]), pf = S.spendFix?.[g.k] || S.whoFix?.[g.k] || S.payerFix?.[g.k] || '', yrs = [...new Set(g.l.map(i => i.day.slice(0, 4)))].sort();
       const b0 = rs.find(Boolean)?.b, nWork = g.l.filter(isWorkTx).length;
       return `<details class="spg" data-k="${esc(g.k)}"${S.spOpen.has(g.k) ? ' open' : ''}><summary><i class="bxdot" style="background:${b0 ? BOX_COL[b0] : 'var(--line2)'}"></i><span class="spn">${esc(nm(g.l[0]).replace(/\s+\d[\d ,.-]*$/, ''))}</span>
         <span class="spm">${g.l.length} × · ${yrs[0]}${yrs.length > 1 ? '–' + yrs.at(-1) : ''}</span><span class="spv">${fmtMoney(g.v)}</span>
@@ -2065,11 +2122,14 @@ async function renderSpend(arg) {
     const other = [...raws.values()].filter(r => r.t !== nm(g.l[0]));
     return `<div class="sppay spname"><label>Name</label><input data-spname="${esc(g.k)}" value="${esc(nm(g.l[0]))}"><button data-spnamesave="${esc(g.k)}">Rename</button>${own ? `<button data-spnameauto="${esc(g.k)}">Back to ${auto ? 'automatic' : 'as imported'}</button>` : ''}
       ${other.length ? `<small class="mute">${own ? 'Your name' : 'Named automatically'} for ${other.map(r => `“${esc(r.t)}” (${r.n})`).join(', ')}</small>` : ''}</div>
-      <div class="sppay"><label>Everything from this payee</label><select data-sppay="${esc(g.k)}">${boxOptions(pf, 'Worked out, one by one')}</select></div>
+      <div class="sppay"><label>Everything from this payee</label><select data-sppay="${esc(g.k)}" title="What it was">${boxOptions(pf, 'What it was: Lifelog guesses one by one')}</select>
+        <select data-sppayw="${esc(g.k)}" title="Who it was for">${whoOptions(S.whoFix?.[g.k] || '', 'For: Lifelog guesses')}</select>
+        <select data-sppayp="${esc(g.k)}" title="Who pays in the end">${payerOptions(S.payerFix?.[g.k] || '', 'Paid by: me, unless Lifelog sees otherwise')}</select></div>
       <table class="mtable small sptab">${[...g.l].sort((a, b) => a.day < b.day ? 1 : -1).map(i => { const r = spendBox(i);
         return `<tr><td><a href="#" data-open="${esc(i.id)}">${esc(fmtDay(i.day, {day: 'numeric', month: 'short', year: 'numeric'}))}</a> <span class="mute"><small>${nm(i) !== i.title ? esc(i.title) + ' · ' : ''}${esc(catText(i))}</small></span>${(x => x.length ? `<br><small class="spitems">${S.mailBy?.get(i.id)?.kind === 'order' ? '📦 ' : ''}${esc(x.slice(0, 3).map(y => y[0]).join(' · ').slice(0, 160))}${x.length > 3 ? ` +${x.length - 3}` : ''}</small>` : '')(ONLINE_SHOP.test(i.title || '') || S.mailBy?.has(i.id) ? itemsOf(i) : [])}</td><td>${isNeg(i) ? '−' : ''}${fmtMoney(amountOf(i))}</td>
-          <td>${r || isWorkTx(i) ? `<select data-spit="${esc(i.id)}">${boxOptions(i.box || '', baseLabel(i))}</select>` : '<span class="mute"><small>not counted</small></span>'}</td>
-          <td>${r ? `<select data-spgift="${esc(i.id)}"><option value="">Not a gift</option>${FOR_WHO.map(w => `<option value="${w}"${i.gift === w ? ' selected' : ''}>Gift for ${w}</option>`).join('')}</select>` : ''}</td></tr>`; }).join('')}</table>`; };
+          <td>${r || isWorkTx(i) ? `<select data-spit="${esc(i.id)}" title="What it was"${isWorkTx(i) ? ' disabled' : ''}>${boxOptions(i.box || '', isWorkTx(i) ? 'For work: not counted' : baseLabel(i))}</select>` : '<span class="mute"><small>not counted</small></span>'}</td>
+          <td>${r || isWorkTx(i) ? `<select data-spwho="${esc(i.id)}" title="Who it was for">${(w => whoOptions(w.by === 'you' ? w.v : '', (w.by === 'payee' ? 'As the payee: ' : 'For: ') + WHO_L[w.v]))(whoOf(i))}</select>
+            <select data-sppayer="${esc(i.id)}" title="Who pays in the end">${(p => payerOptions(p.by === 'you' ? p.v : '', (p.by === 'payee' ? 'As the payee: ' : 'Paid by: ') + PAYER_L[p.v]))(payerOf(i))}</select>` : ''}</td></tr>`; }).join('')}</table>`; };
   S.spMax = 150;
   let tm; $('#spQ').oninput = e => { clearTimeout(tm); tm = setTimeout(() => { S.spQ = e.target.value; S.spMax = 150; draw(); }, 200); };
   $('#spPer').onchange = e => { S.spPeriod = e.target.value; draw(); };
@@ -2083,15 +2143,20 @@ async function renderSpend(arg) {
     await dbPut('meta', S.nameFix, 'nameFix'); buildNames();
     // what you chose for the payee follows it to its new name
     const nk = g.length ? payKey(g[0]) : k;
-    if (nk !== k && S.spendFix?.[k] != null) { S.spendFix[nk] ??= S.spendFix[k]; delete S.spendFix[k]; await dbPut('meta', S.spendFix, 'spendFix'); }
+    if (nk !== k) for (const F of ['spendFix', 'whoFix', 'payerFix']) if (S[F]?.[k] != null) { S[F][nk] ??= S[F][k]; delete S[F][k]; await dbPut('meta', S[F], F); }
     if (S.spOpen.delete(k)) S.spOpen.add(nk);
     toast(name ? `Shown as “${name}”` : 'Name back to automatic'); const y = scrollY; draw(); scrollTo(0, y);
   };
   el.onchange = async e => {
     const s = e.target; const y = scrollY;
-    if (s.dataset.spit) { const it = S.items.get(s.dataset.spit); if (s.value) it.box = s.value; else delete it.box; it.updated = Date.now(); await dbPut('items', it); }
-    else if (s.dataset.spgift) { const it = S.items.get(s.dataset.spgift); if (s.value) it.gift = s.value; else delete it.gift; it.updated = Date.now(); await dbPut('items', it); }
-    else if (s.dataset.sppay) { S.spendFix ||= {}; if (s.value) S.spendFix[s.dataset.sppay] = s.value; else delete S.spendFix[s.dataset.sppay]; await dbPut('meta', S.spendFix, 'spendFix'); }
+    const one = (id, q) => setSort(S.items.get(id), q, s.value || null, false);
+    const pay = async (k, F) => { S[F] ||= {}; if (s.value) S[F][k] = s.value; else delete S[F][k]; await dbPut('meta', S[F], F); };
+    if (s.dataset.spit) await one(s.dataset.spit, 'what');
+    else if (s.dataset.spwho) await one(s.dataset.spwho, 'who');
+    else if (s.dataset.sppayer) await one(s.dataset.sppayer, 'payer');
+    else if (s.dataset.sppay) await pay(s.dataset.sppay, 'spendFix');
+    else if (s.dataset.sppayw) await pay(s.dataset.sppayw, 'whoFix');
+    else if (s.dataset.sppayp) await pay(s.dataset.sppayp, 'payerFix');
     else return;
     toast('Saved'); draw(); scrollTo(0, y);
   };
@@ -2765,6 +2830,8 @@ async function renderDay(date) {
     if (np.length) { const cnt = np.filter(i => S.money.get(i.id) === 'noplace'), tot = cnt.reduce((t, i) => t + amountOf(i), 0);
       feed.insertAdjacentHTML('beforeend', `<li class="npline"><details><summary>🌐 ${cnt.length ? `${cnt.length} off the timeline · ${fmtMoney(tot)}` : ''}${np.length > cnt.length ? `${cnt.length ? ' · ' : ''}card bill, not counted` : ''}</summary>
         <div class="attached">${np.map(it => `<span class="att${S.money.get(it.id) === 'transfer' ? ' off' : ''}" data-id="${it.id}">💳 ${esc(nm(it))} <b>${esc(it.meta?.Amount || '')}</b></span>`).join('')}</div></details></li>`); } }
+  { const tx = workDayTx(date), w = tx.filter(isWorkTx);
+    if (tx.length) feed.insertAdjacentHTML('beforeend', `<li class="npline workline"><span>💼 ${w.length ? `${w.length} for work, not counted · ${fmtMoney(w.reduce((t, i) => t + amountOf(i), 0))}` : '<span class="mute">Paid for by work?</span>'}</span> <button data-workday="${date}">${w.length ? 'Change…' : 'Mark as work…'}</button></li>`); }
   { const gs = [...new Set(vis.map(vgOf))];
     if (gs.length > 1) feed.insertAdjacentHTML('beforeend', `<li class="vkey">${Object.keys(VG_STYLE).filter(g => gs.includes(g)).map(g => `<span class="vg-${g}"><i></i>${VG_STYLE[g][2]}</span>`).join('')}<span><i class="dash"></i>worked out, not in Google</span></li>`); }
   for (const img of $$('img[data-thumb]', feed)) blobURL(img.dataset.thumb).then(u => { if (u) img.src = u; });
@@ -3070,13 +3137,29 @@ async function openItem(id) {
   const backHtml = it.kind === 'transaction' && isNeg(it) ? `<div class="linkbox">↩︎ <b>${isBack(it) ? 'Money back' : 'Counted as a cost'}</b> <span class="mute"><small>· ${isBack(it) ? 'a minus in your spreadsheet: a refund or money paid back to you, subtracted on the month page' : 'you marked it a cost: the minus was a slip'}</small></span>
     <div class="btns"><button data-costfix="${esc(it.id)}">${isBack(it) ? 'It was a cost: the minus is a slip' : 'It was money back'}</button></div></div>` : '';
   const billHtml = !bk || mk === 'back' ? backHtml : mk === 'transfer' ? `<div class="linkbox">💳 <b>Not counted</b> <span class="mute"><small>· paying the card bill: what you bought with the card is already counted purchase by purchase</small></span></div>`
-    : mk === 'car' ? `<div class="linkbox">🚗 <b>Car cost</b> <span class="mute"><small>· ${esc(carSub(it).toLowerCase())} · counted under Car on the month page${S.offDay.has(it.id) ? ', one line on the day' : ''}${isBill ? ' · comes back every month, but parking and car costs are never bills' : ''}</small></span></div>`
+    : mk === 'car' ? `<div class="sortq"><div class="sortl">Where it shows</div>🚗 <b>Car cost</b> <span class="mute"><small>· ${esc(carSub(it).toLowerCase())} · counted under Car on the month page${S.offDay.has(it.id) ? ', one line on the day' : ''}${isBill ? ' · comes back every month, but parking and car costs are never bills' : ''}</small></span></div>`
     : (() => { const cur = mk === 'noplace' ? 'off' : mk === 'bill' || isBill ? 'bill' : 'day', who = it.bill != null ? 'one' : bfx != null ? 'payee' : '';
       const say = {day: 'Shown in the day’s timeline, at its place and time.', off: 'Kept out of the timeline: online purchases, gifts, Swish, money paid back. Counted on the month page; on the day only in the folded line at the end.', bill: 'A fixed cost that comes back every month: shown on the month page, not on the day.'}[cur];
-      return `<div class="linkbox wherebox"><b>Where it belongs</b>
+      return `<div class="sortq wherebox"><div class="sortl">Where it shows</div>
         <div class="seg wseg">${[['day', 'In the timeline'], ['off', 'Off the timeline'], ['bill', 'Bill']].map(([v, l]) => `<button data-where="${v}" class="${v === cur ? 'on' : ''}">${l}</button>`).join('')}</div>
-        <div class="seg wseg wscope"><button data-scope="one" class="${who !== 'payee' ? 'on' : ''}">Only this one</button><button data-scope="payee" class="${who === 'payee' ? 'on' : ''}">Every one from “${esc(nm(it))}”</button></div>
         <small class="mute">${say} ${who === 'one' ? 'You set this purchase.' : who === 'payee' ? `You set every purchase from “${esc(nm(it))}”.` : 'Lifelog’s own choice.'}${who ? ` <a href="#" id="bAuto">Let Lifelog decide again</a> <span class="mute">(it would say: ${{bill: 'bill', off: 'off the timeline', day: 'in the timeline', other: 'a car cost or not counted'}[autoWhere([...S.items.values()].filter(o => o.kind === 'transaction' && shopKey(o.title) === bk))]})</span>` : ''}</small></div>`; })();
+  // the four questions, in one place: who pays in the end, who it was for, what it was, where it shows
+  const sortable = !!bk && mk !== 'back' && mk !== 'transfer';
+  const sortHtml = !sortable ? '' : (() => {
+    const P = payerOf(it), W = whoOf(it), B = spendBox(it) || {}, work = P.v === 'work', nPay = [...S.items.values()].filter(o => o.kind === 'transaction' && !S.dupOf?.has(o.id) && payKey(o) === payKey(it)).length;
+    const by = (x, auto) => x.by === 'you' ? `You set this purchase. <a href="#" data-sreset="${x.q}">Back to ${x.next}</a>` : x.by === 'payee' ? `You set every one from “${esc(nm(it))}”. <a href="#" data-sreset="${x.q}">Back to Lifelog’s guess</a>` : 'Lifelog’s guess' + (auto ? ', ' + auto : '') + '.';
+    const nextOf = q => (q === 'payer' ? S.payerFix : q === 'who' ? S.whoFix : S.spendFix)?.[payKey(it)] ? 'the payee’s choice' : 'Lifelog’s guess';
+    const seg = (q, cur, L) => `<div class="seg wseg">${Object.entries(L).map(([v, l]) => `<button data-sq="${q}" data-sv="${esc(v)}" class="${v === cur ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+    const whatBy = it.box ? 'you' : payFix(it) && chosenBox(payFix(it), it) ? 'payee' : 'auto';
+    return `<div class="linkbox sortbox"><div class="sortl">Sorting</div>
+      <div class="sortq"><div class="sortl">Applies to</div><div class="seg wseg wscope"><button data-sc="one" class="on">Only this one</button><button data-sc="payee">Every one from “${esc(nm(it))}”${nPay > 1 ? ` (${nPay})` : ''}</button></div></div>
+      <div class="sortq"><div class="sortl">Who pays in the end</div>${seg('payer', P.v, PAYER_L)}
+        <small class="mute">${work ? 'For work: kept on the day, left out of your spending, listed under “Not counted · for work” on the month page. ' : P.v === 'other' ? 'Counted under “Paid for others”; when they pay you back, that comes in as money back and evens it out. ' : ''}${by({...P, q: 'payer', next: nextOf('payer')}, P.by === 'auto' && isOwed(it) ? 'from your category “Utlägg”' : '')}</small></div>
+      <div class="sortq${work ? ' sortoff' : ''}"><div class="sortl">Who it was for</div>${seg('who', W.v, WHO_L)}
+        <small class="mute">${work ? 'Not asked while your employer pays.' : by({...W, q: 'who', next: nextOf('who')}, W.by === 'auto' && W.v !== 'me' ? 'from your category' : '')}</small></div>
+      <div class="sortq${work ? ' sortoff' : ''}"><div class="sortl">What it was</div><select data-swhat${work ? ' disabled' : ''}>${boxOptions(it.box || '', work ? 'For work: not counted' : whatBy === 'you' ? baseLabel(it) : (whatBy === 'payee' ? 'As the payee: ' : 'Lifelog’s guess: ') + (B.b ? BOXES[B.b].l + ' · ' + B.s : ''))}</select>
+        <small class="mute">${work ? 'Not counted, so in no box.' : by({by: whatBy, q: 'what', next: nextOf('what')}, whatBy === 'auto' ? whyBox(it) : '')}${it.tags?.length ? ` · Your Swedish category: ${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}${it.meta?.Category && it.meta.Category !== it.tags[0] ? ' · ' + esc(it.meta.Category) : ''}` : ''}</small></div>
+      ${billHtml}</div>`; })();
   modal(`
     ${view ? `<img class="big" src="${view}" alt="">` : ''}
     <div class="mute"><small>${K.i} ${esc(K.l)} · ${fmtDay(it.day)} ${it.allDay ? '' : hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}</small></div>
@@ -3090,13 +3173,7 @@ async function openItem(id) {
       return `<div class="linkbox">${head}${r.items?.length ? `<p style="white-space:pre-wrap;margin:.4em 0 0"><small>${esc(mailItems(r))}</small></p>` : ''}</div>`; })()}
     ${it.url ? `<p><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a></p>` : ''}
     ${it.text ? (it.kind === 'email' ? `<pre class="mail">${esc(it.text)}</pre>` : `<p style="white-space:pre-wrap">${esc(it.text)}</p>`) : ''}
-    ${it.kind === 'transaction' ? (() => { const r = txCat(it), g = r.src === 'none' && suggestTag(it), who = forWho(it), et = r.cat === 'eating' ? eatType(it) : null;
-      const why = r.src === 'you' ? 'set by you' : r.src === 'category' ? `from your category “${esc(r.from)}”` : r.src === 'name' ? 'from the shop name' : r.src === 'place' ? 'from the kind of place' : 'nothing says what it was';
-      return `<div class="linkbox catbox"><b>${txCatI(r.cat)} ${esc(txCatL(r.cat))}</b>${et ? ` · ${esc(EAT_TYPES[et])}` : ''}${isOwed(it) ? ' · <span class="mute">paid for someone, to be paid back</span>' : ''} <span class="mute"><small>(${why})</small></span>
-        ${g ? ` <button class="chip sug" data-tagacc="${esc(it.id)}" data-sugtag="${esc(g.tag)}" title="${esc(g.why)}">${esc(txCatL(g.tag))}?</button>` : ''}
-        <div class="btns"><select data-tagset="${esc(it.id)}" class="tagpick"><option value="">Change category…</option>${allTags().map(k => `<option value="${k}"${k === r.cat && r.src === 'you' ? ' selected' : ''}>${txCatI(k)} ${esc(txCatL(k))}</option>`).join('')}</select>
-        <select data-forwho="${esc(it.id)}" class="tagpick"><option value="">For: you</option>${FOR_WHO.map(n => `<option${who === n ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
-        ${it.tags?.length ? `<small class="mute">Your Swedish category: ${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}${it.meta?.Category && it.meta.Category !== it.tags[0] ? ' · ' + esc(it.meta.Category) : ''}</small>` : ''}</div>`; })()
+    ${it.kind === 'transaction' ? sortHtml
       : it.tags?.length ? `<p>${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}</p>` : ''}
     ${S.rcptByTx.has(it.id) ? receiptHtml(S.rcptByTx.get(it.id)) : ''}
     <dl class="meta">${metaRows}${it.fname ? `<dt>File</dt><dd>${esc(it.fname)}${it.size ? ' · ' + (it.size / 1e6).toFixed(1) + ' MB' : ''}${!it.blob && it.kind !== 'photo' ? ' (not stored)' : ''}</dd>` : ''}
@@ -3105,7 +3182,7 @@ async function openItem(id) {
     ${ta ? '' : linkHtml}
     ${geoHtml}
     ${tripHtml}
-    ${billHtml}
+    ${sortable ? '' : billHtml}
     <div class="btns">
       <button class="primary" id="iEdit">Edit</button>
       ${file ? `<a href="${file}" target="_blank" rel="noopener"><button>Open file</button></a><a href="${file}" download="${esc(it.fname || 'file')}"><button>Download</button></a>` : ''}
@@ -3126,13 +3203,21 @@ async function openItem(id) {
     if ($('#tUnlink', b)) $('#tUnlink', b).onclick = async () => { it.trip = 'none'; await saveItem(it); closeModal(); route(); toast('Not part of the trip'); };
     if ($('#tTaxi', b)) $('#tTaxi', b).onclick = async () => { it.trip = actKey(ta.a); await saveItem(it); await setModes([{rec, a: ta.a, m: 'IN_TAXI'}]); closeModal(); route(); toast('The trip is now a taxi ride'); };
     const setBill = async (payee, val, msg) => {
-      if (payee) { if (val == null) delete S.billFix[bk]; else S.billFix[bk] = val; await dbPut('meta', S.billFix, 'billFix'); if (val != null) for (const o of S.items.values()) if (o.kind === 'transaction' && shopKey(o.title) === bk && o.bill != null) { delete o.bill; await dbPut('items', o); } }
+      if (payee) { if (val == null) delete S.billFix[bk]; else S.billFix[bk] = val; await dbPut('meta', S.billFix, 'billFix'); if (val != null && it.bill != null) { delete it.bill; await dbPut('items', it); } }
       if (!payee || val == null) { if (val == null) delete it.bill; else it.bill = val; await dbPut('items', it); }
       indexItems(); closeModal(); route(); toast(msg);
     };
-    $$('[data-scope]', b).forEach(x => x.onclick = () => $$('[data-scope]', b).forEach(y => y.classList.toggle('on', y === x)));
+    const toPayee = () => !!$('[data-sc="payee"].on', b);
+    $$('[data-sc]', b).forEach(x => x.onclick = () => $$('[data-sc]', b).forEach(y => y.classList.toggle('on', y === x)));
+    let toPayeeWas = false;
+    const sortDone = async msg => { indexItems(); route(); await openItem(it.id); if (toPayeeWas) $$('[data-sc]').forEach(y => y.classList.toggle('on', y.dataset.sc === 'payee')); toast(msg); };
+    $$('[data-sq]', b).forEach(x => x.onclick = async () => { toPayeeWas = toPayee(); const q = x.dataset.sq, v = x.dataset.sv, L = q === 'payer' ? PAYER_L : WHO_L;
+      await setSort(it, q, v, toPayeeWas); await sortDone(`${toPayeeWas ? `Every one from “${nm(it)}”` : 'This purchase'}: ${q === 'payer' ? 'paid by ' + L[v].toLowerCase() : v === 'me' ? 'for you' : v.startsWith('gift:') ? L[v].toLowerCase() : 'for ' + L[v]}`); });
+    if ($('[data-swhat]', b)) $('[data-swhat]', b).onchange = async e => { toPayeeWas = toPayee(); await setSort(it, 'what', e.target.value || null, toPayeeWas); await sortDone(e.target.value ? `${toPayeeWas ? `Every one from “${nm(it)}”` : 'This purchase'}: ${boxLabel(spendBox(it))}` : 'Back to Lifelog’s guess'); };
+    $$('[data-sreset]', b).forEach(x => x.onclick = async e => { e.preventDefault(); const q = x.dataset.sreset, own = q === 'payer' ? !!it.payer : q === 'who' ? whoOf(it).by === 'you' : !!it.box;
+      await setSort(it, q, null, !own); await sortDone(own ? 'Your choice for this purchase is gone' : `Your choice for every one from “${nm(it)}” is gone`); });
     $$('[data-where]', b).forEach(x => x.onclick = () => {
-      const payee = $('[data-scope="payee"]', b).classList.contains('on'), v = {day: false, off: 'off', bill: true}[x.dataset.where];
+      const payee = toPayee(), v = {day: false, off: 'off', bill: true}[x.dataset.where];
       const what = {day: 'in the timeline', off: 'off the timeline, on the month page', bill: 'a bill, on the month page'}[x.dataset.where];
       // a choice for the payee replaces what you set on its single purchases (setBill clears and saves them); one for a purchase leaves the payee's
       setBill(payee, v, payee ? `Every purchase from “${it.title}” is now ${what}` : `This purchase is now ${what}`);
@@ -5636,7 +5721,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   const parts = [`{"format":"lifelog-backup","v":${BACKUP_V},"app":${APP_V},"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
   const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
-  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
   if (opt.pp && Object.keys(S.pp || {}).length) parts.push(`,"photoPts":${JSON.stringify(S.pp)}`);
   if (opt.wx && Object.keys(S.wxDays || {}).length) {
     onProg('Packing weather…');
@@ -5693,6 +5778,7 @@ async function importBackup(file, onProg) {
   }
   if (d.shopFix) await dbPut('meta', {...S.shopFix, ...d.shopFix}, 'shopFix');
   if (d.billFix) await dbPut('meta', {...S.billFix, ...d.billFix}, 'billFix');
+  for (const F of ['spendFix', 'whoFix', 'payerFix', 'nameFix']) if (d[F]) await dbPut('meta', {...(S[F] || {}), ...d[F]}, F);
   if (d.shopGeo) await dbPut('meta', {...S.shopGeo, ...d.shopGeo}, 'shopGeo');
   if (d.settings) await dbPut('meta', d.settings, 'settings');
   if (d.modeFix) await dbPut('meta', {...S.modeFix, ...d.modeFix}, 'modeFix');
@@ -5725,6 +5811,7 @@ async function loadState() {
   S.settings = {geoAuto: false, ...((await dbGet('meta', 'settings')) || {})}; applyTheme();
   S.places = new Map((await dbAll('places')).map(p => [p.id, p]));
   S.items = new Map((await dbAll('items')).map(i => [i.id, i]));
+  for (const it of S.items.values()) if (it.box === 'work') { delete it.box; it.payer = 'work'; it.updated = Date.now(); await dbPut('items', it); }   // "for work" was a box
   S.trips = await dbAll('trips');
   S.modeFix = (await dbGet('meta', 'modeFix')) || {};
   S.visitFix = (await dbGet('meta', 'visitFix')) || {};
@@ -5736,6 +5823,9 @@ async function loadState() {
   S.mail = (await dbGet('meta', 'mail')) || {};
   S.billFix = (await dbGet('meta', 'billFix')) || {};
   S.spendFix = (await dbGet('meta', 'spendFix')) || {};
+  S.whoFix = (await dbGet('meta', 'whoFix')) || {}; S.payerFix = (await dbGet('meta', 'payerFix')) || {};
+  // "for work" was a box; it is now who pays in the end
+  if (Object.values(S.spendFix).includes('work')) { for (const [k, v] of Object.entries(S.spendFix)) if (v === 'work') { S.payerFix[k] = 'work'; delete S.spendFix[k]; } await dbPut('meta', S.spendFix, 'spendFix'); await dbPut('meta', S.payerFix, 'payerFix'); }
   S.nameFix = (await dbGet('meta', 'nameFix')) || {};
   S.shopGeo = (await dbGet('meta', 'shopGeo')) || {}; geoKeyCache.clear();
   { const d = await dbGet('meta', 'receipts'); S.rcpt = new Map(rcptList(d).map(r => [r.id, r])); if (Array.isArray(d)) await saveReceipts(); }

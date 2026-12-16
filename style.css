@@ -901,3 +901,14 @@ details.spg[open]>summary{border-bottom:1px solid var(--line)}
 }
 .spname input{flex:1 1 14em;min-width:0}
 .spname small{flex-basis:100%}
+/* sorting a purchase: four questions in one box */
+.sortbox>.sortl{margin-bottom:.2em}
+.sortl{font-size:.72em;text-transform:uppercase;letter-spacing:.1em;color:var(--mute)}
+.sortq{border-top:1px solid var(--line);padding:.55em 0 .45em}
+.sortq .wseg{margin:.3em 0 .25em}
+.sortq select{max-width:100%;font-size:.85em;margin:.3em 0 .2em}
+.sortq small a{white-space:nowrap}
+.sortoff .wseg,.sortoff select{opacity:.4;pointer-events:none}
+.workline{display:flex;align-items:center;gap:.6em;flex-wrap:wrap}
+.workline button{font-size:.8em;padding:.2em .6em}
+.workpick label.chk{display:inline}
