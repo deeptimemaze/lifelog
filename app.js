@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 120, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 121, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -5888,7 +5888,7 @@ async function renderData() {
     <div class="card"><h3>Photos from Flickr</h3>
       <p>Your public Flickr albums, shown on the day each photo was taken: in the visit where you took it, or as a stop of its own on days with no timeline. Geotagged photos get a pin on the day's map.</p>
       <p class="mute"><small>Uses your own Flickr API key, kept on this device only (not synced, not in backups). Lifelog asks api.flickr.com only for the album's photos and keeps their details and picture links, not the pictures; with sync on, the photos reach your other devices. Nothing from your timeline is sent.</small></p>
-      <div class="form"><label>API key</label><input id="fkKey" type="password" autocomplete="off" value="${esc(S.flickr?.key || '')}" placeholder="from flickr.com/services/apps">
+      <div class="form"><label>API key</label>${S.flickr?.key ? `<p style="margin:.2em 0"><small>✓ Saved on this device (…${esc(S.flickr.key.slice(-4))}) <a href="#" id="fkChange">change</a></small></p>` : ''}<input id="fkKey" class="nopw" type="text" name="flickr-api-key" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" value="" placeholder="from flickr.com/services/apps"${S.flickr?.key ? ' hidden' : ''}>
         <label>Album link</label><input id="fkAlbum" value="" placeholder="https://flic.kr/s/… or …/albums/7217…"></div>
       ${Object.entries(S.flickr?.albums || {}).map(([id, a]) => `<p><small>📷 <b>${esc(a.title)}</b> · ${a.n} photos · read ${esc(fmtDay(new Date(a.at).toISOString().slice(0, 10)))} <button data-fkagain="${esc(id)}">Check again</button></small></p>`).join('')}
       <div class="btns"><button class="primary" id="fkGo">Add album</button></div>
@@ -5941,11 +5941,12 @@ async function renderData() {
   if ($('#geoAll')) $('#geoAll').onclick = () => { geo.done = 0; queueGeo([...S.places.values()].sort((a, b) => b.n - a.n).map(p => p.id)); $('#geoStop').hidden = false; };
   $('#geoStop').onclick = () => { geo.stop = true; geo.q = []; };
   const fkRun = async link => {
-    const key = $('#fkKey').value.trim(); if (!key) return toast('Add your Flickr API key first');
+    const key = $('#fkKey').value.trim() || S.flickr?.key; if (!key) return toast('Add your Flickr API key first');
     S.flickr = {...(S.flickr || {}), key}; await dbPut('meta', S.flickr, 'flickr');
     try { const m = await importFlickrAlbum(link, t => $('#fkProg').textContent = t); toast(m, 6000); renderData(); }
     catch (e) { $('#fkProg').textContent = String(e.message || e); }
   };
+  if ($('#fkChange')) $('#fkChange').onclick = e => { e.preventDefault(); e.target.closest('p').hidden = true; $('#fkKey').hidden = false; $('#fkKey').focus(); };
   $('#fkGo').onclick = () => { const l = $('#fkAlbum').value.trim(); if (!l) return toast('Paste the album link'); fkRun(l); };
   $$('[data-fkagain]').forEach(b => b.onclick = () => fkRun(S.flickr.albums[b.dataset.fkagain].link));
   $('#ppIn').onchange = async e => { const f = e.target.files[0]; if (!f) return;

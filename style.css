@@ -922,3 +922,5 @@ html.dark:root{--bx-health:#ff5a4f;--bx-travel:#7d8cff;--bx-culture:#e09a5c}
 .spmis button{font-size:.8em;padding:.15em .55em}
 .catchips .cgh{flex-basis:100%;font-size:.72em;color:var(--mute);letter-spacing:.06em;text-transform:uppercase;margin:.55em 0 0}
 .catchips .cgh:first-child{margin-top:0}
+/* a key, not a password: hidden like one, without the browser offering to save it */
+input.nopw{-webkit-text-security:disc;text-security:disc}
