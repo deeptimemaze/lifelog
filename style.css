@@ -920,3 +920,5 @@ html.dark:root{--bx-health:#ff5a4f;--bx-travel:#7d8cff;--bx-culture:#e09a5c}
 .spmis summary{cursor:pointer}
 .spmis td:last-child{text-align:right}
 .spmis button{font-size:.8em;padding:.15em .55em}
+.catchips .cgh{flex-basis:100%;font-size:.72em;color:var(--mute);letter-spacing:.06em;text-transform:uppercase;margin:.55em 0 0}
+.catchips .cgh:first-child{margin-top:0}

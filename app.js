@@ -36,12 +36,13 @@ const CATS = {
   bank:{i:'🏧',l:'Bank / ATM'}, diy:{i:'🔨',l:'Hardware / DIY'}, electronics:{i:'🖥',l:'Electronics'}, clothes:{i:'👕',l:'Clothing / shoes'},
   furniture:{i:'🛋',l:'Home / furniture'}, games:{i:'🎲',l:'Games / toys'}, fastfood:{i:'🍔',l:'Fast food'}, sights:{i:'📸',l:'Sights / landmark'},
   friends:{i:'👥',l:'Friends'}, family:{i:'👪',l:'Family'},
-  photo:{i:'📷',l:'Camera shop'}, art:{i:'🎨',l:'Art supplies'}, watches:{i:'⌚',l:'Watches / jeweller'}, optician:{i:'👓',l:'Optician'},
+  photo:{i:'📷',l:'Camera shop'}, art:{i:'🎨',l:'Art supplies'}, watches:{i:'⌚',l:'Watches / watchmaker'}, optician:{i:'👓',l:'Optician'},
   health:{i:'🏥',l:'Health'}, school:{i:'🎓',l:'School'}, worship:{i:'⛪',l:'Church / worship'}, work:{i:'💼',l:'Work'},
   home:{i:'🏠',l:'Home'}, other:{i:'📍',l:'Other'},
 };
 const cat = c => c ? (CATS[c] || {i:'🏷', l:c}) : null;
 // visit groups for the day timeline: each has its own hue, and a badge shape
+const VG_STYLE_L = {food: 'Food & drink', grocery: 'Grocery', shop: 'Shopping', culture: 'Culture', nature: 'Nature & sport', travel: 'Travel', service: 'Services & health', people: 'Friends & family'};
 const VGROUPS = {
   home: ['home'], work: ['work'], food: ['restaurant', 'cafe', 'bar', 'fastfood'], grocery: ['grocery', 'alcohol'],
   shop: ['shop', 'records', 'books', 'secondhand', 'electronics', 'clothes', 'furniture', 'games', 'diy', 'photo', 'art', 'watches'],
@@ -49,6 +50,14 @@ const VGROUPS = {
   travel: ['hotel', 'airport', 'station', 'fuel', 'car', 'parking'], people: ['friends', 'family'],
   service: ['beauty', 'pharmacy', 'dentist', 'optician', 'health', 'bank', 'school', 'worship'],
 };
+// the place window's kind picker: grouped like the day page's colours, the rest under Other
+const CAT_PICK = (() => {
+  const order = ['food', 'grocery', 'shop', 'culture', 'nature', 'travel', 'service', 'people'];
+  const out = order.map(g => [VG_STYLE_L[g], VGROUPS[g].filter(k => CATS[k])]);
+  const used = new Set(out.flatMap(x => x[1]));
+  out.push(['Home, work, other', ['home', 'work', ...Object.keys(CATS).filter(k => !used.has(k) && k !== 'home' && k !== 'work')].filter(k => CATS[k])]);
+  return out;
+})();
 const VGROUP_OF = Object.fromEntries(Object.entries(VGROUPS).flatMap(([g, cs]) => cs.map(c => [c, g])));
 const VG_STYLE = {home: [220, 18, 'Home'], work: [205, 75, 'Work'], food: [32, 90, 'Food & drink'], grocery: [78, 70, 'Grocery'], shop: [318, 75, 'Shopping'],
   culture: [265, 75, 'Culture'], nature: [145, 65, 'Nature & sport'], travel: [175, 70, 'Travel'], people: [8, 80, 'Friends & family'], service: [48, 35, 'Services & health'], other: [210, 6, 'Other / unknown']};
@@ -135,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 115, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 116, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -4079,7 +4088,7 @@ async function openPlace(pid, ctx) {
       <label>Category</label><input id="plCat" list="catList" value="${esc(p.cat ? (CATS[p.cat]?.l || p.cat) : '')}" placeholder="${auto ? esc(cat(auto).l) + ' (' + autoSrc + ')' : 'Pick below or type your own'}">
       <datalist id="catList">${Object.values(CATS).map(c => `<option value="${esc(c.l)}">`).join('')}</datalist></div>
     ${FOOD.has(p.cat || auto) ? `<label>Kind of restaurant</label><select id="plEat"><option value="">${esc(EAT_TYPES[eatType(null, pid)])} (worked out)</option>${Object.entries(EAT_TYPES).map(([k, l]) => `<option value="${k}"${p.eatType === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>` : ''}
-    <div class="chips catchips">${Object.entries(CATS).map(([k, c]) => `<button type="button" data-c="${k}" class="${(p.cat || auto) === k ? 'on' : ''}">${c.i} ${esc(c.l)}</button>`).join('')}</div>
+    <div class="chips catchips">${CAT_PICK.map(([g, ks]) => `<div class="cgh">${esc(g)}</div>` + ks.map(k => `<button type="button" data-c="${k}" class="${(p.cat || auto) === k ? 'on' : ''}">${CATS[k].i} ${esc(CATS[k].l)}</button>`).join('')).join('')}</div>
     <div class="btns"><button class="primary" id="plSave">Save</button>${!p.g ? '<button id="plGeo">Look up address</button>' : ''}
       <a href="https://www.google.com/maps/search/?api=1&query=${p.ll[0]},${p.ll[1]}${pid.startsWith('Ch') ? '&query_place_id=' + encodeURIComponent(pid) : ''}" target="_blank" rel="noopener"><button>Open in Google Maps</button></a></div>
     ${p.llGoogle ? `<div class="warnbox"><small>📍 Moved by you from Google's location${p.gGoogle?.name ? ` (${esc(p.gGoogle.name)})` : ''}, ${fmtKm(hav(p.llGoogle, p.ll))} away, to where your phone was.</small> <button id="plUnmove">Undo move</button></div>`
