@@ -135,7 +135,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 114, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 115, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -3207,6 +3207,13 @@ async function openItem(id) {
   const rec = it.kind !== 'diary' ? await dbGet('days', it.day) : null;
   const visits = rec ? dayVisitsOf(rec) : [];
   const sk = it.title ? itemShopKey(it) : '', rule = S.shopFix[sk];
+  const week = [];   // [day, its visits], this day first, then back a week
+  if (it.kind === 'transaction' && !it.pid) for (let k = 0; k <= 7; k++) {
+    const d = addDays(it.day, -k), r = k ? await dbGet('days', d) : rec; if (!r?.v) continue;
+    const vs = [], seen = new Set();   // each place once, at its first visit, in time order
+    for (const v of [...dayVisitsOf(r)].sort((x, y) => x.s < y.s ? -1 : 1)) if (!seen.has(v.pid) && (k === 0 || placeCat(S.places.get(v.pid)) !== 'home')) { seen.add(v.pid); vs.push(v); }
+    if (vs.length) week.push([d, vs, r]);
+  }
   const at = visitFor(it, visits);
   const acts = rec ? rec.a : [], ta = it.kind === 'transaction' ? tripFor(it, acts) : null;
   const tripHtml = it.kind !== 'transaction' || !acts.length ? '' : ta
@@ -3218,6 +3225,10 @@ async function openItem(id) {
   const linkHtml = at ? `<div class="linkbox">📍 Part of your visit at <a href="#" id="iPlace">${esc(placeName(at.pid))}</a> <span class="mute">${hm(at.s < it.day ? it.day + 'T00:00' : at.s)}–${dayOf(at.e) > it.day ? '→' : hm(at.e)}</span>
       <span class="mute">${it.link === 'rule' ? '(linked by your rule for this shop)' : it.link === 'script' ? '(matched by the transaction script)' : it.link === 'auto' || it.link === 'geo' || it.link === 'receipt' ? '(' + esc(it.linkWhy || 'linked automatically') + ')' : !it.pid ? '(taken during the visit)' : ''}</span>
       <div class="btns"><button id="iUnlink">Not part of this visit</button>${rule ? '<button id="iForget">Stop linking this shop automatically</button>' : ''}</div></div>`
+    : week.length > 1 || (week.length && week[0][0] !== it.day) ? `<div class="linkbox"><label for="iVisit">Part of a visit? <span class="mute"><small>· this day or the week before</small></span></label>
+      <select id="iVisit"><option value="">— choose a visit —</option>${week.map(([d, vs]) => `<optgroup label="${esc(shortDay(d))}${d === it.day ? ' · this day' : ''}">${vs.map(v => `<option value="${esc(d + '|' + v.pid)}">${hm(v.s < d ? d + 'T00:00' : v.s)} ${esc(placeName(v.pid))}</option>`).join('')}</optgroup>`).join('')}</select>`
+      + `${it.kind === 'transaction' && sk ? `<label class="chk"><input type="checkbox" id="iRule" checked> Also link other purchases from “${esc(nm(it))}”${it.meta?.Address ? ' (' + esc(it.meta.Address) + ')' : ''} on days I was there</label>` : ''}
+      <div class="btns"><button class="primary" id="iLink">Link</button></div></div>`
     : visits.length ? `<div class="linkbox"><label for="iVisit">Part of a visit this day?</label>
       <select id="iVisit"><option value="">— choose a visit —</option>${[...new Map(visits.map(v => [v.pid, v])).values()].map(v => `<option value="${esc(v.pid)}">${hm(v.s < it.day ? it.day + 'T00:00' : v.s)} ${esc(placeName(v.pid))}</option>`).join('')}</select>
       ${it.kind === 'transaction' && sk ? `<label class="chk"><input type="checkbox" id="iRule" checked> Also link other purchases from “${esc(nm(it))}”${it.meta?.Address ? ' (' + esc(it.meta.Address) + ')' : ''} on days I was there</label>` : ''}
@@ -3344,8 +3355,14 @@ async function openItem(id) {
     if ($('#iUnlink', b)) $('#iUnlink', b).onclick = async () => { unlinkItem(it); await saveItem(it); closeModal(); route(); toast('Unlinked'); };
     if ($('#iForget', b)) $('#iForget', b).onclick = async () => { delete S.shopFix[sk]; await dbPut('meta', S.shopFix, 'shopFix'); toast(`New purchases from “${it.title}” won't be linked automatically`); openItem(it.id); };
     if ($('#iLink', b)) $('#iLink', b).onclick = async () => {
-      const pid = $('#iVisit', b).value; if (!pid) return toast('Choose a visit');
-      linkItem(it, pid, 'manual', visits); delete it.trip; await saveItem(it);
+      const val = $('#iVisit', b).value; if (!val) return toast('Choose a visit');
+      let [d, pid] = val.includes('|') ? val.split('|') : [it.day, val], vs = visits;
+      if (d !== it.day) {   // a visit some days before: the purchase moves there, booked on its own day
+        const w = week.find(x => x[0] === d), v = w[1].find(x => x.pid === pid); vs = dayVisitsOf(w[2]);
+        if (!it.bookDay) it.bookDay = it.day;
+        it.day = d; it.t = v.s.slice(0, 10) === d ? v.s : d + 'T00:00'; it.allDay = false; delete it.away;
+      }
+      linkItem(it, pid, 'manual', vs); delete it.trip; await saveItem(it);
       let n = 0;
       if ($('#iRule', b)?.checked) { S.shopFix[sk] = pid; await dbPut('meta', S.shopFix, 'shopFix'); n = await applyShopRules(sk); }
       closeModal(); route();
@@ -3408,7 +3425,7 @@ async function moveToVisit(it, a) {
 }
 async function moveToBooked(it) {
   const d = it.bookDay; if (!d) return;
-  if (it.link === 'geo' || it.link === 'receipt') { if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; } it.pid = null; delete it.link; delete it.linkWhy; }
+  if (it.link === 'geo' || it.link === 'receipt' || it.link === 'manual') { if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; } it.pid = null; delete it.link; delete it.linkWhy; }
   delete it.bookDay; it.away = 'keep'; it.t = d + 'T00:00'; it.allDay = true;
   await saveItem(it);
 }
