@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 139, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 140, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1779,6 +1779,7 @@ async function renderOverview() {
         ${metric === 'drift' ? driftCard() : ''}
         ${metric === 'quality' && S.qual ? qualCard() : ''}
         ${totDays ? `<div class="card"><h3>Transport check</h3><p class="mute" style="margin:.2em 0 .6em"><small>Find trips where Google probably got the transport mode wrong, like a flight inside a city or walking at car speed.</small></p><a href="#/review"><button>Review transport modes →</button></a></div>` : ''}
+        ${totDays ? `<div class="card"><h3>Work and lunch <a class="more" href="#/work">Open →</a></h3><p class="mute" style="margin:.2em 0 0"><small>Hours at work, when you arrive and leave, lunches and what changed, by year and month.</small></p></div>` : ''}
         ${otd ? `<div class="card"><h3>On this day <a class="more" href="#/otd">More →</a></h3><ol>${otd}</ol></div>` : ''}
         ${recent ? `<div class="card"><h3>Recently added</h3><ol>${recent}</ol></div>` : ''}
         ${trips ? `<div class="card"><h3>Trips <a class="more" href="#/trips">All ${S.trips.length} →</a></h3><ol>${trips}</ol></div>` : ''}
