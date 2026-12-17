@@ -15,7 +15,7 @@
 
 const DBX_KEY = localStorage.getItem('lifelog-dbx-key') || 'xaelmc552g4krig';
 const DBX_FOLDER = 'Deeptimemaze-Lifelog';   // Dropbox names the app's folder after the app: Dropbox → Apps → <this>
-const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'spendFix', 'nameFix', 'whoFix', 'payerFix', 'noLunch', 'shopGeo', 'photoPts', 'receipts', 'prodGroup', 'parkFix', 'mail'];
+const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'spendFix', 'nameFix', 'whoFix', 'payerFix', 'noLunch', 'shopGeo', 'photoPts', 'receipts', 'prodGroup', 'parkFix', 'mail', 'archive'];
 const metaLocal = k => k === 'photoPts' ? ppOwn() : k === 'receipts' ? Object.fromEntries(S.rcpt || []) : S[k] || {};
 const PLACE_LOCAL = ['en', 'edays', 'n', 'days'];     // worked out on each device from its own timeline
 const TEXT_KINDS = new Set(['diary', 'note']);
@@ -239,6 +239,7 @@ async function syncBegin() {
   for (const k of SYNC_META) { const d = (await dbGet('meta', k)) || {}; SY.meta[k] = Object.fromEntries(Object.entries(d).map(([sk, v]) => [sk, fnv(JSON.stringify(v))])); }
   await sOpen();
   if (!SY.st.rcptShared) { for (const k of ['receipts', 'prodGroup']) { const l = metaLocal(k); addAll(k, Object.keys(l), l); } SY.st.rcptShared = 1; await sSave(); }
+  if (!SY.st.arcShared) { const l = metaLocal('archive'); if (l.recs) addAll('archive', Object.keys(l), l); SY.st.arcShared = 1; await sSave(); }   // v129: the finance archive file is shared too
   SY.ver = new Map(); await new Promise(res => { const r = sStore('ver').openCursor(); r.onsuccess = () => { const c = r.result; if (!c) return res(); SY.ver.set(c.key, c.value); c.continue(); }; });
   SY.on = true;
   if (!SY.wired) {

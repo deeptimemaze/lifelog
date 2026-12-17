@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 128, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 129, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -5708,6 +5708,8 @@ async function oldStart(file) {   // a file is chosen: work out what it adds, an
 // purchases and bills it lacks become purchases; salary, benefits, sales and money from family become income (not spending).
 const INC_L = {salary: 'Salary', benefit: 'Benefit', sale: 'Sale', family: 'From family', other: 'Money in'};
 async function applyArchive() {
+  // a device without the archive file (a restore, a device the rows reached by sync) leaves the rows alone: only a new file or Remove changes them
+  if (!S.archive?.recs) return 0;
   const want = new Map();
   for (const r of S.archive?.recs || []) {
     const id = 'arc-' + r.ref, base = {ll: null, llSrc: null, url: '', created: 0, text: '', id, src: 'archive', day: r.date, t: r.date + 'T00:00', allDay: true};
@@ -5728,7 +5730,11 @@ async function importArchive(d) {
   const tx = recs.filter(r => !r.inc), inc = recs.filter(r => r.inc), copies = tx.filter(r => S.dupOf?.has('arc-' + r.ref)).length;
   return `Finance archive: ${tx.length.toLocaleString(LANG)} purchases and bills, ${inc.length.toLocaleString(LANG)} payments in${copies ? ` · ${copies} turned out to be copies of purchases you had, counted once` : ''}${n0 ? ' (replaced the earlier archive file)' : ''}`;
 }
-async function archiveRemove() { const n = S.archive?.recs?.length || 0; S.archive = null; await dbDel('meta', 'archive'); await loadState(); return n; }
+async function archiveRemove() {   // the rows go here and, by sync, on your other devices; so does the file
+  const n = S.archive?.recs?.length || 0;
+  for (const it of [...S.items.values()]) if (it.src === 'archive') { await dbDel('items', it.id); S.items.delete(it.id); }
+  S.archive = null; await dbPut('meta', {}, 'archive'); await loadState(); return n;
+}
 function archiveCardHtml() {
   const A = S.archive; if (!A?.recs?.length) return '';
   const tx = A.recs.filter(r => !r.inc), inc = A.recs.filter(r => r.inc), bills = tx.filter(r => r.bill).length, sum = a => a.reduce((t, r) => t + Math.abs(r.amount), 0);
@@ -6369,6 +6375,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   const items = [...S.items.values()];
   const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
   parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"parkFix":${JSON.stringify(S.parkFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
+  if (S.archive?.recs) parts.push(`,"archive":${JSON.stringify(S.archive)}`);
   if (opt.pp && Object.keys(ppOwn()).length) parts.push(`,"photoPts":${JSON.stringify(ppOwn())}`);
   if (opt.wx && Object.keys(S.wxDays || {}).length) {
     onProg('Packing weather…');
@@ -6436,6 +6443,7 @@ async function importBackup(file, onProg) {
   if (d.mail) await dbPut('meta', {...S.mail, ...d.mail}, 'mail');
   if (rcptList(d.receipts).length) { const m = new Map(rcptList(await dbGet('meta', 'receipts')).map(r => [r.id, r])); for (const r of rcptList(d.receipts)) m.set(r.id, r); await dbPut('meta', Object.fromEntries(m), 'receipts'); }
   if (d.prodGroup) await dbPut('meta', {...((await dbGet('meta', 'prodGroup')) || {}), ...d.prodGroup}, 'prodGroup');
+  if (d.archive?.recs && !S.archive?.recs) await dbPut('meta', d.archive, 'archive');   // the finance archive file, unless this device has one
   if (d.photoPts) { onProg('Restoring photo locations…'); await dbPut('meta', {...ppOwn(), ...d.photoPts}, 'photoPts'); }
   if (d.weather) {
     onProg('Restoring weather…');
