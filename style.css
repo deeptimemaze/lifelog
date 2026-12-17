@@ -635,7 +635,7 @@ button.mini { font-size: .78em; padding: .1em .5em; margin-left: .2em; }
 .warnbox.park .scope{margin:.4em 0}.warnbox.park .scope label{display:block;font-size:.9em}
 
 /* ---- the phone: fixed scale, a bar that fits, a day on one screen, one year at a time */
-.navmore,#dSeg,#dPeek{display:none}
+.navmore,#dSeg,#dPeek,#mPeek{display:none}
 .seg{display:flex;gap:2px;background:var(--line);border-radius:9px;padding:2px}
 .seg{background:var(--seg-track,var(--line));border:none;border-radius:10px;padding:3px}
 html .seg button,html .seg select{flex:1;border:none;background:none;box-shadow:none;border-radius:7px;padding:.4em .5em;color:var(--mute);font-weight:550}
@@ -673,14 +673,13 @@ html.dark .metric button.on{--seg-on:var(--line2);background:var(--line2);color:
   #v-day.tab-tl #dKpi,#v-day.tab-tl #dMap,#v-day.tab-tl #dStrip,#v-day.tab-tl #dWx,#v-day.tab-tl #dStats{display:none}
   #v-day{will-change:transform;background:var(--bg)}
   /* the day coming in beside the one you drag */
-  #dPeek{position:fixed;left:0;right:0;top:var(--toph,48px);bottom:0;padding:.6em;z-index:5;background:var(--bg);pointer-events:none}
-  #dPeek.on{display:block}
-  #dPeek .dayhead{margin:0 0 .6em;border-radius:14px}
-  #dPeek .pt{font-weight:650;font-size:1.35em}
-  #dPeek .ps{font-size:.85em;opacity:.8}
-  #dPeek .pkrow{display:grid;grid-template-columns:repeat(3,1fr);gap:.45em;margin:2.6em 0 .6em}
-  #dPeek .pkrow i,#dPeek .pkmap{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);height:3.2em}
-  #dPeek .pkmap{height:calc(100% - 15em)}
+  /* the page coming in beside the one you drag: a copy of the page's top (made in app.js), then empty boxes */
+  #dPeek,#mPeek{position:fixed;left:0;right:0;top:var(--toph,48px);bottom:0;z-index:5;background:var(--bg);pointer-events:none;overflow:hidden}
+  #dPeek.on,#mPeek.on{display:block}
+  #mPeek{padding:.6em}
+  .pkmap{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);margin:0 .6rem .6em}
+  #mPeek .pkmap{height:9em;margin:0 0 .6em}
+  #v-month{will-change:transform;background:var(--bg)}
   /* the overview: two years, each as two strips (Jan–Jun, Jul–Dec), weeks across; one screen, no scrolling */
   #v-overview .hyear{margin:0 0 .45em}
   #v-overview .hyear .yh{margin-bottom:.1em}
@@ -830,8 +829,8 @@ html:root .metric button{border:2px solid var(--line2);background:transparent;fo
 html:root .metric button.on{background:var(--y)!important;color:#000!important;border-color:var(--y)!important;box-shadow:none!important}
 
 /* the day header: photo stays, words go technical */
-html:root .dayhead.hero #dThT{font:700 1.45em/1.15 var(--mono)!important;text-transform:uppercase;letter-spacing:.04em}
-html:root .dayhead.themed #dThT{font-family:var(--mono);text-transform:uppercase;letter-spacing:.04em}
+html:root .dayhead.hero #dThT{font:700 1.45em/1.15 var(--mono)!important;letter-spacing:.01em}
+html:root .dayhead.themed #dThT{font-family:var(--mono);letter-spacing:.01em}
 html:root .dayhead #dThD,html:root .dayhead .dthd{letter-spacing:.18em}
 html:root #v-day.hero-on .dseg{background:rgba(0,0,0,.55)!important;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
 html:root #v-day.hero-on .dseg button{border-color:rgba(255,255,255,.35)!important;color:#fff!important}

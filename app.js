@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 125, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 126, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1310,7 +1310,7 @@ function route() {
   if (view === 'day') { setDayTab(); S.dayDone = renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || todayStr())).then(daySegCount); }
   lockScroll();
   $('#navMore')?.classList.toggle('on', view === 'search' || view === 'data' || view === 'spend');
-  if (view === 'month') renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || todayStr()).slice(0, 7));
+  if (view === 'month') S.monthDone = renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || todayStr()).slice(0, 7));
   if (view === 'places') renderPlaces();
   if (view === 'search') renderSearch();
   if (view === 'data') renderData();
@@ -2277,7 +2277,8 @@ async function renderMonth(ym) {
   const dates = [...Array(nDays)].map((_, i) => `${ym}-${pad(i + 1)}`);
   const shift = k => { const d = new Date(Date.UTC(Y, M - 1 + k, 1)); return d.toISOString().slice(0, 7); };
   const title = new Date(first + 'T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'});
-  el.innerHTML = `<div class="dayhead"><a href="#/month/${shift(-1)}"><button class="icon" aria-label="Previous month">‹</button></a><div class="dtitle"><h1>${esc(title)}</h1></div><a href="#/month/${shift(1)}"><button class="icon" aria-label="Next month">›</button></a></div><p class="mute">Working it out…</p>`;
+  S.month = ym;
+  el.innerHTML = `<div class="dayhead"><div class="dtitle"><h1>${esc(title)}</h1></div></div><p class="mute">Working it out…</p>`;
   const recs = (await Promise.all(dates.map(d => dbGet('days', d)))).filter(Boolean);
   if (location.hash !== '#/month/' + ym && !(location.hash === '#/month' && ym)) { /* user moved on */ }
   const byDate = new Map(recs.map(r => [r.date, r]));
@@ -2369,7 +2370,7 @@ async function renderMonth(ym) {
   const barTd = (v, mx) => `<td class="bar"><i style="width:${mx ? (v / mx * 100).toFixed(1) : 0}%"></i></td>`;
   const lunchMax = Math.max(0, ...[...lunchBy.values()].map(o => o.n)), tagMax = Math.max(0, ...tagSum.values());
 
-  el.innerHTML = `<div class="dayhead"><a href="#/month/${shift(-1)}"><button class="icon" aria-label="Previous month">‹</button></a><div class="dtitle"><h1>${esc(title)}</h1></div><a href="#/month/${shift(1)}"><button class="icon" aria-label="Next month">›</button></a></div>
+  el.innerHTML = `<div class="dayhead"><div class="dtitle"><h1>${esc(title)}</h1></div></div>
     <div class="totals mstats">
       <div><b>${workDays.length}</b><span>working days</span></div>
       <div><b>${lunches.length}</b><span>lunches${lunchSum ? ' · ' + fmtMoney(lunchSum) : ''}</span></div>
@@ -2396,6 +2397,7 @@ async function renderMonth(ym) {
     ${card('Special restaurants', special.length ? `<ol class="mlist">${special.map(x => `<li>${placeIcon(x.pid)} <b>${esc(placeName(x.pid))}</b> <span class="mute">· ${dl(x.d)}${x.first ? ' · first visit' : ''} · ${S.places.get(x.pid).en} visit${S.places.get(x.pid).en > 1 ? 's' : ''} in all</span></li>`).join('')}</ol>` : '')}
     ${card('Purchases that stand out', outliers.length ? `<ol class="mlist">${outliers.map(x => `<li><b>${esc(x.i.title)}</b> ${fmtMoney(x.a)} <span class="mute">· ${dl(x.i.day)} · ${esc(txCatL(txCat(x.i).cat))}${x.st.med ? ` · you usually spend about ${fmtMoney(x.st.med)}` : ''}</span></li>`).join('')}</ol>` : '')}
     </div>`;
+  { const ms = $('.mstats', el); if (ms) monthTiles.set(ym, ms.innerHTML); }
 }
 // ---- Day themes: the day's weather, what kind of day it was, where, and what stood out, as a title and a sky
 const HOL = new Map();
@@ -2606,8 +2608,7 @@ async function heroStart(date, rec, items, t) {
   const bg = getComputedStyle(document.body).backgroundColor, bgc = (bg.match(/[\d.]+/g) || [21, 24, 28]).slice(0, 3).join(',');
   // the colour that tints the page
   // no photo: a sky for the weather and the light (deep enough for white words)
-  const SKY = {sun: ['#1f4e8c', '#d9915a'], cloud: ['#36465a', '#8a97a8'], rain: ['#243246', '#5d6f86'], storm: ['#1d1a2e', '#4b4a66'], snow: ['#4a6582', '#b9c8d8'], fog: ['#56606b', '#a4abb3'], none: ['#2b3a52', '#7d8fa8']};
-  const [sky1, sky2] = t.dusk && t.wx !== 'snow' ? ['#151c38', t.wx === 'sun' ? '#a8566a' : '#4c4a6e'] : SKY[t.wx] || SKY.none;
+  const [sky1, sky2] = heroSky(t);
   const rgb = c => { const x = document.createElement('canvas').getContext('2d'); x.fillStyle = c; const h = x.fillStyle; return h.startsWith('#') ? [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)) : (h.match(/\d+/g) || [128, 128, 128]).slice(0, 3).map(Number); };
   const acc = img ? heroPalette(img) : heroAccent([rgb(sky1), rgb(sky2)]);
   $('#v-day').style.setProperty('--dacc', `rgb(${acc})`);
@@ -3059,21 +3060,118 @@ async function renderDay(date) {
     queueGeo([...seen]);
   }
 }
-// the day at a glance: headline numbers, and a 24-hour strip of where you were and how you moved
-function renderDayVisuals(date, rec, vis, hidden, items) {
-  const s = S.summary[date], acts = rec.a.filter(a => !hidden.has(a));
-  const span = (a, b) => Math.max(0, minOfDay(b, date) - minOfDay(a, date));
+// ---- swiping between pages on a touch screen (days, months): the page follows your finger and the one before or
+// after comes in beside it, drawn like the page itself; let go past a third of the screen (or flick) and it opens
+function swipePages(view, pk, {fill, open, ready}) {
+  let sw = null;
+  const place = dx => { const W = innerWidth; view.style.transform = `translateX(${dx}px)`; pk.style.transform = `translateX(${dx + (dx < 0 ? W : -W)}px)`; };
+  view.addEventListener('touchstart', e => {
+    const t = e.touches[0];
+    sw = e.touches.length === 1 && !e.target.closest('.map, input, textarea, select, .leaflet-container') ? {x: t.clientX, y: t.clientY, at: Date.now(), lock: null, dir: 0} : null;
+  }, {passive: true});
+  view.addEventListener('touchmove', e => {
+    if (!sw) return; const dx = e.touches[0].clientX - sw.x, dy = e.touches[0].clientY - sw.y;
+    if (!sw.lock) { if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return; sw.lock = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v'; }
+    if (sw.lock !== 'h') return;
+    e.preventDefault();
+    const dir = dx < 0 ? 1 : -1;
+    if (dir !== sw.dir) { sw.dir = dir; Promise.resolve(fill(dir)).catch(console.error); pk.classList.add('on'); }
+    view.style.transition = pk.style.transition = 'none'; place(dx); sw.dx = dx;
+  }, {passive: false});
+  const settle = () => { view.style.transition = pk.style.transition = 'none'; view.style.transform = pk.style.transform = ''; pk.classList.remove('on'); };
+  view.addEventListener('touchend', async () => {
+    const s0 = sw; sw = null; if (!s0 || s0.lock !== 'h') return;
+    const dx = s0.dx || 0, W = innerWidth, v = Math.abs(dx) / Math.max(1, Date.now() - s0.at);
+    view.style.transition = pk.style.transition = 'transform .24s cubic-bezier(.2,.7,.3,1)';
+    if (Math.abs(dx) > W * 0.3 || (v > 0.5 && Math.abs(dx) > 40)) {
+      const dir = dx < 0 ? 1 : -1;
+      place(dir > 0 ? -W : W); pk.style.transform = 'translateX(0)';
+      await new Promise(r => setTimeout(r, 240));
+      view.style.transition = 'none'; view.style.visibility = 'hidden'; view.style.transform = '';
+      open(dir); await (ready() || Promise.resolve()).catch(() => {});
+      await new Promise(r => requestAnimationFrame(r));
+      view.style.visibility = ''; settle();
+    } else { place(0); pk.style.transform = `translateX(${dx < 0 ? W : -W}px)`; setTimeout(settle, 240); }
+  });
+  view.addEventListener('touchcancel', () => { sw = null; view.style.transition = pk.style.transition = 'transform .2s'; place(0); setTimeout(settle, 200); });
+}
+// the page's own look, copied: each element gets the styles it has on screen now, so the copy looks the same in any theme
+const PEEK_SKIP = new Set(['transform', 'transition', 'will-change', 'visibility', 'animation', 'animation-name', 'view-transition-name', 'content-visibility', 'pointer-events']);
+function cloneLook(el) {
+  const c = el.cloneNode(true), a = [el, ...el.querySelectorAll('*')], b = [c, ...c.querySelectorAll('*')];
+  a.forEach((x, i) => { const cs = getComputedStyle(x), y = b[i]; let css = '';
+    for (let k = 0; k < cs.length; k++) { const n = cs[k]; if (!PEEK_SKIP.has(n) && !n.startsWith('--')) css += `${n}:${cs.getPropertyValue(n)};`; }
+    y.style.cssText = css; y.removeAttribute('id'); y.removeAttribute('title'); if (y.tagName === 'CANVAS') y.remove(); });
+  return c;
+}
+const HERO_SKY = {sun: ['#1f4e8c', '#d9915a'], cloud: ['#36465a', '#8a97a8'], rain: ['#243246', '#5d6f86'], storm: ['#1d1a2e', '#4b4a66'], snow: ['#4a6582', '#b9c8d8'], fog: ['#56606b', '#a4abb3'], none: ['#2b3a52', '#7d8fa8']};
+const heroSky = t => t.dusk && t.wx !== 'snow' ? ['#151c38', t.wx === 'sun' ? '#a8566a' : '#4c4a6e'] : HERO_SKY[t.wx] || HERO_SKY.none;
+// the day's headline numbers (shown on the day, and on the day coming in when you swipe)
+function dayFigures(date, rec, vis, acts, items) {
+  const s = S.summary[date], span = (a, b) => Math.max(0, minOfDay(b, date) - minOfDay(a, date));
   const moving = acts.reduce((t, a) => t + span(a.s, a.e), 0);
   const out = vis.filter(v => placeCat(S.places.get(v.pid)) !== 'home').reduce((t, v) => t + span(v.s, v.e), 0);
   const tx = items.filter(i => i.kind === 'transaction'), spent = tx.filter(i => S.money?.get(i.id) !== 'transfer' && !S.dupOf?.has(i.id)).reduce((t, i) => t + sAmt(i), 0);
   const photos = items.filter(i => i.kind === 'photo').length + (S.ppSum?.[date]?.n || 0);
+  return {s, tx, photos, km: [s ? fmtKm(s.km) : '–', 'distance'], places: [new Set(vis.map(v => v.pid)).size, 'places'], moving: [moving ? fmtDur(moving) : '–', 'moving'],
+    away: [out ? fmtDur(out) : '–', 'away from home'], spent: [tx.length ? fmtMoney(Math.abs(spent)) : '–', `${spent < 0 ? 'back' : 'spent'} · ${tx.length} purchase${tx.length === 1 ? '' : 's'}`], ph: [photos, 'photos']};
+}
+// the day coming in: the top of the day as it looks now (header, Summary / Timeline, the first numbers), with that day's words and numbers
+let peekTpl = null;
+async function dayPeekFill(date) {
+  const pk = $('#dPeek'); pk.dataset.d = date;
+  if (!peekTpl || peekTpl.day !== S.day || peekTpl.w !== innerWidth) {
+    const box = document.createElement('div'), vd = $('#v-day'), cs = getComputedStyle(vd);
+    const ms = getComputedStyle($('main'));   // the page's own margins, so the copy lines up with it
+    box.className = 'pkbox'; box.style.cssText = `display:${cs.display};flex-direction:${cs.flexDirection};gap:${cs.gap};padding:${ms.paddingTop} ${ms.paddingRight} 0 ${ms.paddingLeft}`;
+    for (const el of [$('#v-day > .dayhead'), $('#dSeg'), $('#dKpi')]) if (el && getComputedStyle(el).display !== 'none') box.append(cloneLook(el));
+    const mp = $('#dMap'); if (mp) { const m = document.createElement('div'), r = mp.getBoundingClientRect(); m.className = 'pkmap'; m.style.cssText = `order:99;height:${Math.max(120, r.height)}px;margin:${getComputedStyle(mp).margin}`; box.append(m); }
+    peekTpl = {day: S.day, w: innerWidth, box};
+  }
+  const box = peekTpl.box.cloneNode(true); pk.replaceChildren(box);
+  const rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []}; if (pk.dataset.d !== date) return;
+  const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary'), t = dayTheme(date, rec, items);
+  const head = box.children[0], txt = head.querySelectorAll('h1, .dth > div');
+  if (txt[0]) txt[0].textContent = fmtDay(date);
+  if (txt[1]) txt[1].textContent = t.title;
+  if (txt[2]) txt[2].textContent = t.sub.join(' · ');
+  head.querySelectorAll('.mlink, input').forEach(x => x.textContent = '');
+  if (S.settings.dayThemes !== false) { const [a, b] = heroSky(t); head.style.background = `linear-gradient(180deg, ${a}, ${b})`; }
+  const fx = head.querySelector('.dtfx'); if (fx) fx.replaceChildren();
+  const segN = box.querySelector('.dseg span'); if (segN) segN.textContent = '';
+  const kpi = box.querySelector('.totals'); if (!kpi) return;
+  const f = dayFigures(date, rec, rec.v?.length ? dayVisitsOf(rec) : [], rec.a, items), keys = ['km', 'places', 'moving', 'away', 'spent', 'ph'];
+  const pr = keys.filter(k => (t.prime || ['km', 'spent']).map(x => x === 'photos' ? 'ph' : x).includes(k));
+  const tiles = [...kpi.children].filter(x => x.style.display !== 'none'), q = tiles.find(x => x.classList.contains('qtile')), rest = tiles.filter(x => x !== q);
+  rest.forEach((x, i) => { const v = f[pr[i]]; if (!v) { x.style.visibility = 'hidden'; return; } x.querySelector('b').textContent = v[0]; x.querySelector('span').textContent = v[1]; });
+  if (q) { if (!f.s) { q.style.visibility = 'hidden'; return; }
+    if (!Q_HIST) await ensureQuality(); if (pk.dataset.d !== date) return;
+    const r = dayQuality(rec, date); if (!r) { q.style.visibility = 'hidden'; return; }
+    q.querySelector('b').textContent = r.score; q.querySelector('span').textContent = 'data quality' + (r.iss.length ? ` · ${r.iss.length} to check` : ''); q.style.background = qCol(r.score); }
+}
+// the month coming in: its name and headline numbers as the month page shows them (exact for a month you have opened)
+const monthTiles = new Map();
+async function monthPeekFill(dir) {
+  const pk = $('#mPeek'), [Y, M] = S.month.split('-').map(Number), ym = new Date(Date.UTC(Y, M - 1 + dir, 1)).toISOString().slice(0, 7); pk.dataset.m = ym;
+  const title = new Date(ym + '-01T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'});
+  const quick = async () => { const [y, m] = ym.split('-').map(Number), n = new Date(Date.UTC(y, m, 0)).getUTCDate(), ds = [...Array(n)].map((_, i) => `${ym}-${pad(i + 1)}`);
+    let km = 0, tracked = 0; const pl = new Set(); let spent = 0, photos = 0;
+    for (const d of ds) { const s = S.summary[d]; if (s) { km += s.km; tracked++; } const r = s ? await dbGet('days', d) : null; if (r) dayVisitsOf(r).forEach(v => pl.add(v.pid));
+      for (const i of S.byDay.get(d) || []) { if (i.kind === 'transaction' && !S.dupOf?.has(i.id) && spendBox(i)) spent += amountOf(i); if (i.kind === 'photo') photos++; } photos += S.ppSum?.[d]?.n || 0; }
+    return `<div><b>${fmtKm(km)}</b><span>travelled · ${tracked} days tracked</span></div><div><b>${pl.size}</b><span>places</span></div><div><b>${fmtMoney(spent)}</b><span>spent</span></div>${photos ? `<div><b>${photos.toLocaleString(LANG)}</b><span>photos</span></div>` : ''}`; };
+  pk.innerHTML = `<div class="dayhead"><div class="dtitle"><h1>${esc(title)}</h1></div></div><div class="totals mstats">${monthTiles.get(ym) || ''}</div><div class="pkmap"></div><div class="pkmap"></div>`;
+  if (!monthTiles.has(ym)) { const h = await quick(); if (pk.dataset.m === ym) $('.mstats', pk).innerHTML = h; }
+}
+// the day at a glance: headline numbers, and a 24-hour strip of where you were and how you moved
+function renderDayVisuals(date, rec, vis, hidden, items) {
+  const acts = rec.a.filter(a => !hidden.has(a)), F = dayFigures(date, rec, vis, acts, items), {s, tx, photos} = F;
   const pr = S.dayTheme?.prime || ['km', 'spent'], tile = (v, l, src, k) => `<div title="${esc(src)}"${pr.includes(k) ? ' class="prime"' : ''}><b>${v}</b><span>${l}</span></div>`;
   $('#dKpi').innerHTML = (s || tx.length || photos) ? [
-    tile(s ? fmtKm(s.km) : '–', 'distance', 'Sum of the day’s trips in Google Timeline (your corrections included)', 'km'),
-    tile(new Set(vis.map(v => v.pid)).size, 'places', 'Distinct places in the day’s timeline below, including visits worked out from purchases', 'places'),
-    tile(moving ? fmtDur(moving) : '–', 'moving', 'Time in trips (walking, driving, transit…) between 00:00 and 24:00', 'moving'),
-    tile(out ? fmtDur(out) : '–', 'away from home', 'Time at places other than home between 00:00 and 24:00', 'away'),
-    tile(tx.length ? fmtMoney(Math.abs(spent)) : '–', `${spent < 0 ? 'back' : 'spent'} · ${tx.length} purchase${tx.length === 1 ? '' : 's'}`, 'Purchases from your spreadsheet, bank files and receipts on this day, less refunds and money paid back to you (a minus in your spreadsheet); card bills, cash withdrawals and double-imported purchases are not counted', 'spent'),
+    tile(...F.km, 'Sum of the day’s trips in Google Timeline (your corrections included)', 'km'),
+    tile(...F.places, 'Distinct places in the day’s timeline below, including visits worked out from purchases', 'places'),
+    tile(...F.moving, 'Time in trips (walking, driving, transit…) between 00:00 and 24:00', 'moving'),
+    tile(...F.away, 'Time at places other than home between 00:00 and 24:00', 'away'),
+    tile(...F.spent, 'Purchases from your spreadsheet, bank files and receipts on this day, less refunds and money paid back to you (a minus in your spreadsheet); card bills, cash withdrawals and double-imported purchases are not counted', 'spent'),
     ...(photos ? [tile(photos, 'photos', 'Photos added to Lifelog plus photo locations from your library', 'photos')] : []),
     ...(s ? [`<div id="dQual" class="qtile" title="How well the day's sources agree. Click for details"><b>…</b><span>data quality</span></div>`] : []),
   ].join('') : '';
@@ -3137,53 +3235,20 @@ function wireDay() {
   $('#dPick').onchange = e => e.target.value && go('#/day/' + e.target.value);
   $('#dMore').onclick = () => openDayMenu();
   // on a touch screen: drag the day sideways; the day before or after comes in beside it (the map pans as usual)
-  const vd = $('#v-day'), pk = $('#dPeek'), peekCache = new Map();
-  let sw = null;
-  async function peekFill(date) {
-    pk.dataset.d = date;
-    const head = $('.dayhead', pk); $('h1', head).textContent = fmtDay(date);
-    let t = peekCache.get(date);
-    if (!t) { const rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []}; t = dayTheme(date, rec, (S.byDay.get(date) || []).filter(i => i.kind !== 'diary')); peekCache.set(date, t); }
-    if (pk.dataset.d !== date) return;
-    head.className = 'dayhead' + (S.settings.dayThemes !== false ? ` themed th-${t.wx}${t.dusk ? ' th-dusk' : ''}` : '');
-    $('.pt', head).textContent = t.title; $('.ps', head).textContent = t.sub.join(' · ');
-  }
-  const place = dx => { const W = innerWidth; vd.style.transform = `translateX(${dx}px)`; pk.style.transform = `translateX(${dx + (dx < 0 ? W : -W)}px)`; };
-  vd.addEventListener('touchstart', e => {
-    const t = e.touches[0];
-    sw = e.touches.length === 1 && !e.target.closest('.map, input, textarea, select, .leaflet-container') ? {x: t.clientX, y: t.clientY, at: Date.now(), lock: null, dir: 0} : null;
-  }, {passive: true});
-  vd.addEventListener('touchmove', e => {
-    if (!sw) return; const dx = e.touches[0].clientX - sw.x, dy = e.touches[0].clientY - sw.y;
-    if (!sw.lock) { if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return; sw.lock = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v'; }
-    if (sw.lock !== 'h') return;
-    e.preventDefault();
-    const dir = dx < 0 ? 1 : -1;
-    if (dir !== sw.dir) { sw.dir = dir; peekFill(addDays(S.day, dir)); pk.classList.add('on'); }
-    vd.style.transition = pk.style.transition = 'none'; place(dx); sw.dx = dx;
-  }, {passive: false});
-  const settle = () => { vd.style.transition = pk.style.transition = 'none'; vd.style.transform = pk.style.transform = ''; pk.classList.remove('on'); };
-  vd.addEventListener('touchend', async e => {
-    const s0 = sw; sw = null; if (!s0 || s0.lock !== 'h') return;
-    const dx = s0.dx || 0, W = innerWidth, v = Math.abs(dx) / Math.max(1, Date.now() - s0.at);
-    const ease = 'transform .24s cubic-bezier(.2,.7,.3,1)';
-    vd.style.transition = pk.style.transition = ease;
-    if (Math.abs(dx) > W * 0.3 || (v > 0.5 && Math.abs(dx) > 40)) {
-      const dir = dx < 0 ? 1 : -1, to = addDays(S.day, dir);
-      place(dir > 0 ? -W : W); pk.style.transform = 'translateX(0)';
-      await new Promise(r => setTimeout(r, 240));
-      vd.style.transition = 'none'; vd.style.visibility = 'hidden'; vd.style.transform = '';
-      go('#/day/' + to); await (S.dayDone || Promise.resolve()).catch(() => {});
-      await new Promise(r => requestAnimationFrame(r));
-      vd.style.visibility = ''; settle();
-    } else { place(0); pk.style.transform = `translateX(${dx < 0 ? W : -W}px)`; setTimeout(settle, 240); }
-  });
-  vd.addEventListener('touchcancel', () => { sw = null; vd.style.transition = pk.style.transition = 'transform .2s'; place(0); setTimeout(settle, 200); });
+  swipePages($('#v-day'), $('#dPeek'), {fill: dir => dayPeekFill(addDays(S.day, dir)), open: dir => go('#/day/' + addDays(S.day, dir)), ready: () => S.dayDone});
   document.addEventListener('keydown', e => {
     if (!$('#v-day').classList.contains('on') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || !$('#modal').hidden) return;
     if (e.key === 'ArrowLeft') $('#dPrev').click();
     if (e.key === 'ArrowRight') $('#dNext').click();
   });
+  // months: ← and → on a computer, swipe on a phone (no buttons)
+  const monthStep = dir => { const [Y, M] = (S.month || todayStr().slice(0, 7)).split('-').map(Number); go('#/month/' + new Date(Date.UTC(Y, M - 1 + dir, 1)).toISOString().slice(0, 7)); };
+  document.addEventListener('keydown', e => {
+    if (!$('#v-month').classList.contains('on') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || !$('#modal').hidden || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'ArrowLeft') monthStep(-1);
+    if (e.key === 'ArrowRight') monthStep(1);
+  });
+  swipePages($('#v-month'), $('#mPeek'), {fill: monthPeekFill, open: monthStep, ready: () => S.monthDone});
   let tm;
   const ta = $('#dDiary');
   ta.addEventListener('input', () => {
