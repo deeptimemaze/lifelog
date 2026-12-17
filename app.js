@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 131, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 132, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1404,10 +1404,19 @@ function findStops(date, rec, pat) {
   for (const a of rec.a) {
     if (a.stopPart || dayOf(a.s) !== date || dayOf(a.e) !== date || minsBetween(a.s, a.e) < STOP_TRIP) continue;
     const m0 = minOfDay(a.s, date), m1 = minOfDay(a.e, date), pts = P.filter(p => p[2] >= m0 && p[2] <= m1).sort((x, y) => x[2] - y[2]);
-    let g = null; for (let i = 1; i < pts.length; i++) { const gap = pts[i][2] - pts[i - 1][2]; if (gap >= STOP_GAP && (!g || gap > g.gap)) g = {gap, i}; }
+    // the longest stay: points that keep within STOP_R of where it began, for STOP_GAP minutes or more. Two points hours
+    // apart (the phone quiet) count, and so do points every few minutes (the older export); a single stray point is skipped
+    let g = null;
+    for (let i = 0; i < pts.length - 1;) {
+      const at = [pts[i][0], pts[i][1]], near = k => k < pts.length && hav(at, [pts[k][0], pts[k][1]]) <= STOP_R;
+      let j = i, k = i + 1;
+      while (k < pts.length) { if (near(k)) { j = k; k++; } else if (near(k + 1)) k += 2, j = k - 1; else break; }
+      if (pts[j][2] - pts[i][2] >= STOP_GAP && (!g || pts[j][2] - pts[i][2] > g.m)) g = {i, j, m: pts[j][2] - pts[i][2]};
+      i = Math.max(i + 1, j);
+    }
     if (!g) continue;
-    const A = pts[g.i - 1], B = pts[g.i]; if (hav([A[0], A[1]], [B[0], B[1]]) > STOP_R) continue;
-    const ll = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], s = minT(date, A[2]), e = minT(date, B[2]), key = s, fix = S.stopFix?.[key];
+    const run = pts.slice(g.i, g.j + 1), ll = [run.reduce((t, p) => t + p[0], 0) / run.length, run.reduce((t, p) => t + p[1], 0) / run.length];
+    const s = minT(date, pts[g.i][2]), e = minT(date, pts[g.j][2]), key = s, fix = S.stopFix?.[key];
     if (fix === 'no') continue;
     const wd = new Date(date + 'T12:00Z').getUTCDay(), workday = wd >= 1 && wd <= 5 && !swHolidays(+date.slice(0, 4))[date.slice(5)];
     const W = workday ? usualWork(date, pat) : null, wq = W && S.places.get(W);
@@ -1416,7 +1425,7 @@ function findStops(date, rec, pat) {
     else if ((pid = homePlaces().find(h => hav(h.ll, ll) <= 500)?.id || null)) why = 'near your home';   // home before a church or shop next door
     else { let bd = 300; for (const q of S.places.values()) { if (q.alias || !q.ll || (q.n || 0) < 3) continue; const d = hav(q.ll, ll); if (d < bd) { bd = d; pid = q.id; } } pid = pid && rootOf(pid); why = 'a place you have been before'; }
     if (!pid) continue;
-    out.push({a, s, e, pid, key, ok: fix === 'yes', i0: g.i - 1, pts,
+    out.push({a, s, e, pid, key, ok: fix === 'yes', i0: g.i, i1: g.j, pts,
       note: `not in Google Timeline: inside a ${fmtDur(minsBetween(a.s, a.e))} trip the phone stood still nearby from ${hm(s)} to ${hm(e)}; ${why}`});
   }
   return out;
@@ -1425,9 +1434,9 @@ function withStops(date, rec, pat = S.pat) {
   const st = findStops(date, rec, pat); if (!st.length) return rec;
   const path = pts => pts.reduce((t, p, i) => i ? t + hav([pts[i - 1][0], pts[i - 1][1]], [p[0], p[1]]) : 0, 0);
   const a = rec.a.flatMap(a => { const x = st.find(y => y.a === a); if (!x) return [a];
-    const p1 = x.pts.slice(0, x.i0 + 1), p2 = x.pts.slice(x.i0 + 1), l1 = p1[p1.length - 1];
+    const p1 = x.pts.slice(0, x.i0 + 1), p2 = x.pts.slice(x.i1), l1 = p1[p1.length - 1];
     return [{...a, e: x.s, d: minsBetween(a.s, x.s), m: Math.round(path(p1)), b: [l1[0], l1[1]], stopPart: 1},
-      {...a, s: x.e, d: minsBetween(x.e, a.e), m: Math.round(path(p2)), a: [p2[0][0], p2[0][1]], stopPart: 1}]; });
+      {...a, s: x.e, d: minsBetween(x.e, a.e), m: Math.round(path(p2)), a: [p2[0][0], p2[0][1]], stopPart: 1}].filter(t => t.d >= 1); });   // a stay over the whole trip leaves no trip
   const v = [...rec.v, ...st.map(x => ({s: x.s, e: x.e, pid: x.pid, d: minsBetween(x.s, x.e), stop: {guess: !x.ok, note: x.note, key: x.key}}))].sort((p, q) => p.s < q.s ? -1 : 1);
   return {...rec, v, a};
 }
