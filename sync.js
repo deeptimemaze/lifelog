@@ -507,6 +507,7 @@ async function importInboxFile(file) {
   if (n.endsWith('.json')) {
     if (/"format":\s*"lifelog-photopoints"/.test(head)) return importPhotoPoints(JSON.parse(await file.text()), () => {});
     if (/"format":\s*"lifelog-mailreceipts"/.test(head)) return importMailReceipts(JSON.parse(await file.text()));
+    if (/"format":\s*"lifelog-archive"/.test(head)) return importArchive(JSON.parse(await file.text()));
     if (/"format":\s*"lifelog-backup"/.test(head)) return importBackup(file, () => {});
     if (hasTimeline() && isOldRecords(head)) throw new Error('an older location history: choose it on the Data page (Google Timeline) to see what it would fill in');
     if (hasTimeline() && /semanticSegments|timelineObjects|"startTime"|"visit"|"activity"/.test(head)) { const B = await buildTimeline(await file.text(), () => {}); return 'timeline: ' + await tlMergeApply(B, await tlMergePlan(B), () => {}); }

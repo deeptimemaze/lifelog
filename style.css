@@ -922,3 +922,9 @@ html.dark:root{--bx-health:#ff5a4f;--bx-travel:#7d8cff;--bx-culture:#e09a5c}
 .catchips .cgh:first-child{margin-top:0}
 /* a key, not a password: hidden like one, without the browser offering to save it */
 input.nopw{-webkit-text-security:disc;text-security:disc}
+
+/* income: money in, apart from spending */
+.att.inc{background:rgba(46,140,80,.12);border-color:rgba(46,140,80,.45);color:inherit}
+html.dark .att.inc{background:rgba(70,170,105,.14);border-color:rgba(110,200,140,.4)}
+.mstats .earned b{color:#2e8c50}html.dark .mstats .earned b{color:#8fd6a3}
+.c-inc b.pos{color:#2e8c50}.c-inc b.neg{color:#b3402e}html.dark .c-inc b.pos{color:#8fd6a3}html.dark .c-inc b.neg{color:#f09a8a}

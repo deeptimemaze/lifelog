@@ -19,7 +19,7 @@ const KINDS = {
   note:{i:'📝',l:'Note'}, photo:{i:'📷',l:'Photo'}, video:{i:'🎬',l:'Video'},
   receipt:{i:'🧾',l:'Receipt'}, ticket:{i:'🎫',l:'Ticket'}, email:{i:'✉️',l:'Email'},
   event:{i:'📅',l:'Event'}, document:{i:'📄',l:'Document'}, link:{i:'🔗',l:'Link'},
-  data:{i:'◆',l:'Data'}, parking:{i:'🅿️',l:'Parking'}, diary:{i:'📔',l:'Diary'}, transaction:{i:'💳',l:'Transaction'}, concert:{i:'🎤',l:'Concert'},
+  data:{i:'◆',l:'Data'}, parking:{i:'🅿️',l:'Parking'}, diary:{i:'📔',l:'Diary'}, transaction:{i:'💳',l:'Transaction'}, concert:{i:'🎤',l:'Concert'}, income:{i:'💰',l:'Income'},
 };
 const kind = k => KINDS[k] || {i:'◆', l:k||'Item'};
 const PTYPE = {HOME:'Home',INFERRED_HOME:'Home',WORK:'Work',INFERRED_WORK:'Work',
@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 127, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 128, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -2352,6 +2352,7 @@ async function renderMonth(ym) {
   const spend = other.reduce((t, i) => t + amountOf(i), 0), billSum = bills.reduce((t, i) => t + amountOf(i), 0), npSum = noplace.reduce((t, i) => t + amountOf(i), 0) + cars.reduce((t, i) => t + amountOf(i), 0);
   // money: four groups, each its own colour and its own breakdown
   await ensureEatStays(tx);
+  const incList = items.filter(i => i.kind === 'income'), incAll = incList.reduce((t, i) => t + amountOf(i), 0);
   const moneyHtml = moneySection(ym, {transfers, back, tx, dups}), spentAll = tx.reduce((t, i) => t + (spendBox(i) ? amountOf(i) : 0), 0);
   const lunchSum = lunches.reduce((t, l) => t + l.amount, 0);
   const lunchBy = new Map(); for (const l of lunches) { const k = l.pid || l.name; const o = lunchBy.get(k) || {name: l.name, pid: l.pid, n: 0, sum: 0}; o.n++; o.sum += l.amount; lunchBy.set(k, o); }
@@ -2377,6 +2378,7 @@ async function renderMonth(ym) {
       <div><b>${fmtKm(km)}</b><span>travelled · ${tracked} days tracked</span></div>
       <div><b>${placesSeen.size}</b><span>places</span></div>
       <div><b>${fmtMoney(spentAll)}</b><span>spent · <a href="#/spend/${ym}">purchases ›</a></span></div>
+      ${incAll ? `<div class="earned"><b>${fmtMoney(incAll)}</b><span>earned · ${incList.length} payment${incList.length > 1 ? 's' : ''} in</span></div>` : ''}
       ${openTx.length ? `<div><b>${openTx.length}</b><span>purchase${openTx.length > 1 ? 's' : ''} not on map · <a href="#" data-placetour="${ym}">place them ›</a></span></div>` : ''}
       ${concerts.length ? `<div><b>${concerts.length}</b><span>concert${concerts.length > 1 ? 's' : ''}</span></div>` : ''}
       ${photos ? `<div><b>${photos.toLocaleString(LANG)}</b><span>photos</span></div>` : ''}
@@ -2386,6 +2388,9 @@ async function renderMonth(ym) {
       ${chart('Distance per day', dayKm, v => (v < 10 ? v.toFixed(1) : Math.round(v)) + ' km', 'trips', 'From Google Timeline. Lighter bars are weekends; click a bar to open the day.')}
       ${chart('Spending per day', daySpend, fmtMoney, 'purchases', 'Purchases from your bank files. Monthly bills and double-imported purchases are left out.')}
     </div>
+    ${incList.length ? `<div class="card mcard c-inc"><div class="chead"><h3>Money in</h3><small>not counted as spending</small></div>
+      <table class="mtable">${Object.keys(INC_L).map(k => [k, incList.filter(i => i.inc === k)]).filter(([, a]) => a.length).map(([k, a]) => `<tr><td>💰 ${INC_L[k]}${a.length > 1 ? ` <span class="mute"><small>× ${a.length}</small></span>` : ''}${a.length === 1 && a[0].title !== INC_L[k] ? ` <span class="mute"><small>· ${esc(a[0].title)}</small></span>` : ''}</td><td>${a.length <= 4 ? a.map(i => `<a href="#" data-open="${esc(i.id)}">${+i.day.slice(8)}</a>`).join(' ') : ''}</td><td>${fmtMoney(a.reduce((t, i) => t + amountOf(i), 0))}</td></tr>`).join('')}</table>
+      <p>Earned ${fmtMoney(incAll)}, spent ${fmtMoney(spentAll)}: <b class="${incAll >= spentAll ? 'pos' : 'neg'}">${incAll >= spentAll ? '+' : '−'}${fmtMoney(Math.abs(incAll - spentAll))}</b></p></div>` : ''}
     ${moneyHtml}
     ${groMonthHtml(ym)}
     <div class="mgrid">
@@ -2708,7 +2713,7 @@ async function renderDay(date) {
   if (rec.v.length || rec.p?.length) { const k = await persistGpsVisits(date, rec); if (k) { computeEff(); await dbPut('meta', S.summary, 'summary'); indexItems(); } }
   if (S.day !== date) return;
   S.dayRec = rec;
-  const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary' && !S.offDay?.has(i.id));
+  const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary' && i.kind !== 'income' && !S.offDay?.has(i.id));
   renderTheme(date, rec, items);
   const nBills = (S.byDay.get(date) || []).filter(i => S.recurring?.has(i.id)).length;
   $('#dMonth').innerHTML = `<a href="#/month/${date.slice(0, 7)}">📅 ${esc(new Date(date + 'T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'}))}${nBills ? ` · ${nBills} bill${nBills > 1 ? 's' : ''} paid` : ''}</a>`;
@@ -2963,6 +2968,8 @@ async function renderDay(date) {
     if (np.length) { const cnt = np.filter(i => S.money.get(i.id) === 'noplace'), tot = cnt.reduce((t, i) => t + amountOf(i), 0);
       feed.insertAdjacentHTML('beforeend', `<li class="npline"><details><summary>🌐 ${cnt.length ? `${cnt.length} off the timeline · ${fmtMoney(tot)}` : ''}${np.length > cnt.length ? `${cnt.length ? ' · ' : ''}card bill, not counted` : ''}</summary>
         <div class="attached">${np.map(it => `<span class="att${S.money.get(it.id) === 'transfer' ? ' off' : ''}" data-id="${it.id}">💳 ${esc(nm(it))} <b>${esc(it.meta?.Amount || '')}</b></span>`).join('')}</div></details></li>`); } }
+  { const inc = (S.byDay.get(date) || []).filter(i => i.kind === 'income');
+    if (inc.length) feed.insertAdjacentHTML('beforeend', `<li class="npline incline"><div class="attached">${inc.map(it => `<span class="att inc" data-id="${esc(it.id)}">💰 ${esc(it.meta?.Kind || 'Income')}${it.title && it.title !== it.meta?.Kind ? ' · ' + esc(it.title) : ''} <b>+${fmtMoney(amountOf(it))}</b></span>`).join('')}</div></li>`); }
   { const tx = workDayTx(date), w = tx.filter(isWorkTx);
     if (tx.length) feed.insertAdjacentHTML('beforeend', `<li class="npline workline"><span>💼 ${w.length ? `${w.length} for work, not counted · ${fmtMoney(w.reduce((t, i) => t + amountOf(i), 0))}` : '<span class="mute">Paid for by work?</span>'}</span> <button data-workday="${date}">${w.length ? 'Change…' : 'Mark as work…'}</button></li>`); }
   { const gs = [...new Set(vis.map(vgOf))];
@@ -5697,6 +5704,46 @@ async function oldStart(file) {   // a file is chosen: work out what it adds, an
   try { S.oldPlan = await oldPlan(await file.text(), m => { if (pr()) pr().textContent = m; else toast(m, 0); }); $('#toast').hidden = true; renderData(); setTimeout(() => $('#oldCard')?.scrollIntoView({block: 'start'}), 50); }
   catch (e) { toast('Could not read it: ' + e.message, 8000); }
 }
+// ---- Your old finance archive (summaries, account exports, salary file), checked against your spreadsheet and given as one file:
+// purchases and bills it lacks become purchases; salary, benefits, sales and money from family become income (not spending).
+const INC_L = {salary: 'Salary', benefit: 'Benefit', sale: 'Sale', family: 'From family', other: 'Money in'};
+async function applyArchive() {
+  const want = new Map();
+  for (const r of S.archive?.recs || []) {
+    const id = 'arc-' + r.ref, base = {ll: null, llSrc: null, url: '', created: 0, text: '', id, src: 'archive', day: r.date, t: r.date + 'T00:00', allDay: true};
+    const From = 'your finance archive · ' + r.file;
+    want.set(id, r.inc ? {...base, kind: 'income', title: r.title, inc: r.inc, tags: [], meta: {Amount: Math.abs(r.amount).toFixed(2) + ' SEK', Kind: INC_L[r.inc] || INC_L.other, From}}
+      : {...base, kind: 'transaction', title: r.title, tags: r.cat ? [r.cat] : [], meta: {Amount: r.amount.toFixed(2) + ' SEK', ...(r.cat ? {Category: r.cat} : {}), From}});
+  }
+  let changed = 0;
+  for (const it of [...S.items.values()]) if (it.src === 'archive' && !want.has(it.id)) { await dbDel('items', it.id); S.items.delete(it.id); changed++; }
+  const add = [...want.values()].filter(it => !S.items.has(it.id));   // what you changed on one that is already here stays
+  if (add.length) { await dbPutMany('items', add); for (const it of add) S.items.set(it.id, it); changed += add.length; }
+  return changed;
+}
+async function importArchive(d) {
+  const recs = (d.recs || []).filter(r => r.ref && r.date && isFinite(r.amount)); if (!recs.length) throw new Error('no rows in this file');
+  const n0 = S.archive?.recs?.length || 0;
+  S.archive = {at: Date.now(), src: d.source || '', recs}; await dbPut('meta', S.archive, 'archive'); await loadState();
+  const tx = recs.filter(r => !r.inc), inc = recs.filter(r => r.inc), copies = tx.filter(r => S.dupOf?.has('arc-' + r.ref)).length;
+  return `Finance archive: ${tx.length.toLocaleString(LANG)} purchases and bills, ${inc.length.toLocaleString(LANG)} payments in${copies ? ` · ${copies} turned out to be copies of purchases you had, counted once` : ''}${n0 ? ' (replaced the earlier archive file)' : ''}`;
+}
+async function archiveRemove() { const n = S.archive?.recs?.length || 0; S.archive = null; await dbDel('meta', 'archive'); await loadState(); return n; }
+function archiveCardHtml() {
+  const A = S.archive; if (!A?.recs?.length) return '';
+  const tx = A.recs.filter(r => !r.inc), inc = A.recs.filter(r => r.inc), bills = tx.filter(r => r.bill).length, sum = a => a.reduce((t, r) => t + Math.abs(r.amount), 0);
+  const buy = tx.filter(r => !r.bill && r.amount > 0), back = tx.filter(r => r.amount < 0);
+  const by = k => inc.filter(r => r.inc === k), ds = A.recs.map(r => r.date).sort(), copies = tx.filter(r => S.dupOf?.has('arc-' + r.ref)).length;
+  const yr = d => d.slice(0, 4);
+  return `<div class="card" id="arcCard"><h3>Finance archive ${yr(ds[0])}–${yr(ds[ds.length - 1])}</h3>
+    <p>Added ${esc(fmtDay(new Date(A.at).toISOString().slice(0, 10)))} from your old summaries, account exports and salary file${A.src ? ` (${esc(A.src)})` : ''}: what your spreadsheet did not have.</p>
+    <table class="mtable small"><tr><td>Purchases</td><td class="r">${buy.length.toLocaleString(LANG)}</td><td class="r">${fmtMoney(sum(buy))}</td></tr>
+      ${back.length ? `<tr><td>Money back from shops</td><td class="r">${back.length.toLocaleString(LANG)}</td><td class="r">${fmtMoney(sum(back))}</td></tr>` : ''}
+      <tr><td>Bills and fees</td><td class="r">${bills.toLocaleString(LANG)}</td><td class="r">${fmtMoney(sum(tx.filter(r => r.bill)))}</td></tr>
+      ${Object.keys(INC_L).filter(k => by(k).length).map(k => `<tr><td>💰 ${INC_L[k]}</td><td class="r">${by(k).length.toLocaleString(LANG)}</td><td class="r">${fmtMoney(sum(by(k)))}</td></tr>`).join('')}</table>
+    <p class="mute"><small>Only yours: rows marked Tove, account 752 199 188 and the joint card were left out, and so were transfers between your accounts and cash.${copies ? ` ${copies} turned out to be copies of purchases you already had, and are counted once.` : ''}</small></p>
+    <div class="btns"><button id="arcUndo">Remove what it added</button></div></div>`;
+}
 function oldCardHtml() {
   const P = S.oldPlan, F = S.oldFill;
   if (!P && !F) return '';
@@ -6177,6 +6224,7 @@ async function renderData() {
       <p id="tlProg" class="mute"></p></div>
 
     ${oldCardHtml()}
+    ${archiveCardHtml()}
     <div class="card"><h3>Add photos, receipts, tickets, emails…</h3>
       <p>Pick any files. Times are read from photo EXIF, email headers, calendar files, or dates in file names; you can check them before saving.</p>
       <p class="mute"><small>Photos · videos · PDFs and documents (receipts, tickets) · .eml emails · .ics calendars · .csv/.json tables (needs a time/date column; title, text, lat, lng, type columns are used if present) · setlist.fm concert exports.</small></p>
@@ -6246,6 +6294,7 @@ async function renderData() {
   if ($('#rcDel')) $('#rcDel').onclick = async () => { if (!confirm(`Remove all ${S.rcpt.size} receipts? Purchases keep their bank details; times and visits that came from receipts are removed.`)) return; await removeReceipts(); toast('Receipts removed'); renderData(); };
   if ($('#oldGo')) $('#oldGo').onclick = async () => { $('#oldGo').disabled = true; await oldApply(S.oldPlan, m => $('#oldProg').textContent = m); const n = S.oldPlan.days.length; S.oldPlan = null; S.oldFill = await dbGet('meta', 'oldFill'); toast(`Filled in ${n} days from the older export`, 6000); renderData(); };
   if ($('#oldNo')) $('#oldNo').onclick = () => { S.oldPlan = null; renderData(); };
+  if ($('#arcUndo')) $('#arcUndo').onclick = async () => { if (!confirm('Remove everything the finance archive added (its purchases, bills and income)?')) return; const n = await archiveRemove(); toast(`Removed ${n.toLocaleString(LANG)} rows from the finance archive`); route(); };
   if ($('#oldUndo')) $('#oldUndo').onclick = async () => { if (!confirm('Remove everything the older export added? Those days go back to exactly how they were.')) return; const n = await oldRemove(); S.oldFill = null; toast(`${n} days back as they were`); renderData(); };
   const tlIn = $('#tlIn');
   if ($('#tlBtn')) $('#tlBtn').onclick = () => tlIn.click();
@@ -6353,6 +6402,7 @@ async function importBackup(file, onProg) {
   const d = JSON.parse(await file.text());
   if (d.format === 'lifelog-photopoints') return importPhotoPoints(d, onProg);
   if (d.format === 'lifelog-mailreceipts') return importMailReceipts(d);
+  if (d.format === 'lifelog-archive') return importArchive(d);
   if (d.format !== 'lifelog-backup') throw new Error('Not a Lifelog backup file');
   if ((d.v || 1) > BACKUP_V || (d.app || 0) > APP_V) throw new Error(`this backup was made by a newer version of Lifelog${d.app ? ' (v' + d.app + ')' : ''} than this one (v${APP_V}). Reload Lifelog to update it (on a phone: close the app fully and open it again), then restore again, so nothing in the backup is skipped`);
   if (d.days) { onProg('Restoring timeline…'); await dbClear('days'); await dbClear('trips'); await dbPutMany('days', d.days); await dbPutMany('trips', d.trips || []); await dbPut('meta', d.summary || {}, 'summary'); if (d.timelineInfo) await dbPut('meta', d.timelineInfo, 'timelineInfo'); }
@@ -6435,6 +6485,8 @@ async function loadState() {
   S.prodGroup = (await dbGet('meta', 'prodGroup')) || {}; pgCache.clear();
   computeEff();
   indexItems();
+  S.archive = (await dbGet('meta', 'archive')) || null;
+  if (await applyArchive()) indexItems();
   if (await applyMail()) indexItems();
   if (await shiftEasyPark()) { indexItems(); await applyShopRules(); }
 }
@@ -6473,6 +6525,9 @@ async function boot() {
     const files = [...e.dataTransfer.files]; if (!files.length) return;
     if (files.length === 1 && /\.json$/i.test(files[0].name) && /^\{"format":\s*"lifelog-photopoints"/.test(await files[0].slice(0, 60).text())) {
       toast('Adding photo locations…', 0); toast(await importPhotoPoints(JSON.parse(await files[0].text()), m => toast(m, 0))); return route();
+    }
+    if (files.length === 1 && /\.json$/i.test(files[0].name) && /^\{"format":\s*"lifelog-archive"/.test(await files[0].slice(0, 60).text())) {
+      toast('Adding your finance archive…', 0); toast(await importArchive(JSON.parse(await files[0].text())), 9000); return route();
     }
     if (files.length === 1 && /\.json$/i.test(files[0].name) && /^\{"format":\s*"lifelog-mailreceipts"/.test(await files[0].slice(0, 60).text())) {
       toast(await importMailReceipts(JSON.parse(await files[0].text())), 9000); return route();
