@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 135, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 136, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -632,7 +632,7 @@ function rootOf(pid) {
 const FOOD = new Set(['restaurant', 'cafe', 'bar', 'fastfood']);
 const isWorkPlace = p => !!p && (placeCat(p) === 'work' || /WORK/.test(p.type || ''));
 const isEatPlace = q => q && (FOOD.has(placeCat(q)) || placeCat(q) === 'grocery');
-const isWorkday = date => { const wd = new Date(date + 'T12:00Z').getUTCDay(); return wd >= 1 && wd <= 5 && !swHolidays(+date.slice(0, 4))[date.slice(5)]; };   // Mon–Fri, not a public holiday
+const isWorkday = date => { const wd = new Date(date + 'T12:00Z').getUTCDay(); return wd >= 1 && wd <= 5 && !swHolidays(+date.slice(0, 4))[date.slice(5)]?.off; };   // Mon–Fri, not a day off
 const LUNCH_FROM = '10:45', LUNCH_TO = '13:45';     // when a lunch can start
 const isLooseTx = it => it.kind === 'transaction' && !it.pid && it.link !== 'none' && !S.offDay?.has(it.id);   // a purchase not yet at a visit
 function visitPurpose(v) {
@@ -2506,16 +2506,40 @@ async function renderMonth(ym) {
 }
 // ---- Day themes: the day's weather, what kind of day it was, where, and what stood out, as a title and a sky
 const HOL = new Map();
+// Swedish holidays and eves for a year: {'MM-DD': {n: name, t: as in "En solig …", off: a day off}}.
+// Every one follows a rule (a date, days from Easter, or a weekday in a range), so nothing has to be looked up.
+// Days off: the public holidays (lag 1989:253) and the eves that are days off in practice (midsommar-, jul-, nyårsafton);
+// the other eves are ordinary workdays.
 function swHolidays(y) {
   if (HOL.has(y)) return HOL.get(y);
   const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
   const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
   const em = Math.floor((h + l - 7 * m + 114) / 31), ed = ((h + l - 7 * m + 114) % 31) + 1, easter = Date.UTC(y, em - 1, ed);
-  const at = (t, n) => new Date(t + n * 864e5).toISOString().slice(5, 10);
-  const out = {'01-01': "New Year's Day", '01-06': 'Epiphany', '04-30': 'Walpurgis Night', '05-01': 'May Day', '06-06': 'National Day',
-    '12-24': 'Christmas Eve', '12-25': 'Christmas Day', '12-26': 'Boxing Day', '12-31': "New Year's Eve"};
-  out[at(easter, -2)] = 'Good Friday'; out[at(easter, 0)] = 'Easter Sunday'; out[at(easter, 1)] = 'Easter Monday'; out[at(easter, 39)] = 'Ascension Day';
-  for (let dd = 19; dd <= 25; dd++) if (new Date(Date.UTC(y, 5, dd)).getUTCDay() === 5) { out['06-' + dd] = 'Midsummer Eve'; out['06-' + (dd + 1)] = 'Midsummer Day'; }
+  const at = (t, n) => new Date(t + n * 864e5).toISOString().slice(5, 10), out = {};
+  const put = (md, n, t, off) => { out[md] = {n, t, off}; };
+  // the Saturday from a date range, and the day before it
+  const sat = (m0, d0) => { for (let dd = 0; dd < 7; dd++) { const t = Date.UTC(y, m0, d0 + dd); if (new Date(t).getUTCDay() === 6) return t; } };
+  put('01-01', 'Nyårsdagen', 'nyårsdag', true);
+  put('01-05', 'Trettondagsafton', 'trettondagsafton', false);
+  put('01-06', 'Trettondedag jul', 'trettondedag jul', true);
+  put(at(easter, -3), 'Skärtorsdagen', 'skärtorsdag', false);
+  put(at(easter, -2), 'Långfredagen', 'långfredag', true);
+  put(at(easter, -1), 'Påskafton', 'påskafton', false);
+  put(at(easter, 0), 'Påskdagen', 'påskdag', true);
+  put(at(easter, 1), 'Annandag påsk', 'annandag påsk', true);
+  put('04-30', 'Valborgsmässoafton', 'valborgsmässoafton', false);
+  put('05-01', 'Första maj', 'första maj', true);
+  put(at(easter, 39), 'Kristi himmelsfärdsdag', 'Kristi himmelsfärdsdag', true);
+  put(at(easter, 48), 'Pingstafton', 'pingstafton', false);
+  put(at(easter, 49), 'Pingstdagen', 'pingstdag', true);
+  if (y <= 2004) put(at(easter, 50), 'Annandag pingst', 'annandag pingst', true);
+  if (y >= 1983) put('06-06', 'Sveriges nationaldag', 'nationaldag', y >= 2005);
+  const ms = sat(5, 20); put(at(ms, -1), 'Midsommarafton', 'midsommarafton', true); put(at(ms, 0), 'Midsommardagen', 'midsommardag', true);
+  const ah = sat(9, 31); put(at(ah, -1), 'Allhelgonaafton', 'allhelgonaafton', false); put(at(ah, 0), 'Alla helgons dag', 'alla helgons dag', true);
+  put('12-24', 'Julafton', 'julafton', true);
+  put('12-25', 'Juldagen', 'juldag', true);
+  put('12-26', 'Annandag jul', 'annandag jul', true);
+  put('12-31', 'Nyårsafton', 'nyårsafton', true);
   HOL.set(y, out); return out;
 }
 const THRIFT = /myrorna|stadsmission|erikshjälpen|röda korset|emmaus|humana|loppis|second ?hand|antik|vintage|återbruk|kupan|björkarnas|retro|bok ?& ?bild|pingst ?second|beyond retro|artilleriet/i;
@@ -2523,8 +2547,8 @@ let regionName;
 function dayTheme(date, rec, items) {
   const vis = rec?.v?.length ? dayVisitsOf(rec) : [], acts = rec?.a || [];
   const wd = new Date(date + 'T12:00Z').getUTCDay(), weekend = wd === 0 || wd === 6;
-  const wdName = new Date(date + 'T12:00Z').toLocaleDateString('en-GB', {weekday: 'long', timeZone: 'UTC'});
-  const hol = swHolidays(+date.slice(0, 4))[date.slice(5)];
+  const wdName = new Date(date + 'T12:00Z').toLocaleDateString('sv-SE', {weekday: 'long', timeZone: 'UTC'});
+  const hd = swHolidays(+date.slice(0, 4))[date.slice(5)], hol = hd?.off ? hd : null, eve = hd && !hd.off ? hd : null;
   // weather
   const w = S.wxDays?.[date]?.d; let wx = 'none', dusk = false;
   if (w) {
@@ -2534,7 +2558,7 @@ function dayTheme(date, rec, items) {
     wx = sn >= 0.5 || (co >= 71 && co <= 77) || co === 85 || co === 86 ? 'snow' : co >= 95 ? 'storm' : pr >= 4 || (pr >= 1 && ((co >= 51 && co <= 67) || (co >= 80 && co <= 82))) ? 'rain'
       : co === 45 || co === 48 ? 'fog' : co <= 1 || (su || 0) / 60 > len * 0.55 ? 'sun' : 'cloud';
   }
-  const adj = {sun: w && w[0] >= 26 ? 'hot sunny' : 'sunny', cloud: 'grey', rain: 'rainy', snow: 'snowy', fog: 'foggy', storm: 'stormy', none: ''}[wx] + (w && w[0] <= -8 && wx !== 'snow' ? (wx === 'none' ? '' : ', ') + 'freezing' : '');
+  const adj = {sun: w && w[0] >= 26 ? 'het, solig' : 'solig', cloud: 'grå', rain: 'regnig', snow: 'snöig', fog: 'dimmig', storm: 'stormig', none: ''}[wx] + (w && w[0] <= -8 && wx !== 'snow' ? (wx === 'none' ? '' : ', ') + 'iskall' : '');
   // where: minutes per country and city
   const span = v => Math.max(0, minOfDay(v.e, date) - minOfDay(v.s, date));
   const cc = new Map(), city = new Map(), awayTowns = []; let homeM = 0, workM = 0, far = 0;
@@ -2551,7 +2575,7 @@ function dayTheme(date, rec, items) {
   }
   const topCC = [...cc].sort((a, b) => b[1] - a[1])[0]?.[0], abroad = !!topCC && topCC !== homeCC;
   const topCity = [...city].sort((a, b) => b[1] - a[1])[0]?.[0];
-  try { regionName ||= new Intl.DisplayNames(['en'], {type: 'region'}); } catch {}
+  try { regionName ||= new Intl.DisplayNames(['sv'], {type: 'region'}); } catch {}
   const country = abroad ? regionName?.of(topCC) || topCC : null;
   // a workday: hours at a work place, or 4 h or more on a weekday at a place you go to often (not home, not food)
   const byPid = new Map(); for (const v of vis) { const q = S.places.get(v.pid); if (!q || placeCat(q) === 'home' || /restaurant|cafe|bar|fastfood|grocery/.test(placeCat(q) || '')) continue; byPid.set(v.pid, (byPid.get(v.pid) || 0) + span(v)); }
@@ -2576,50 +2600,50 @@ function dayTheme(date, rec, items) {
   if (flight) motifs.push('flight');
   if (museum) motifs.push('museum');
   if (photos >= 40) motifs.push('photos');
-  if (hol === 'Christmas Eve' || hol === 'Christmas Day') motifs.push('xmas');
-  if (hol === 'Midsummer Eve') motifs.push('midsummer');
+  if (hol?.n === 'Julafton' || hol?.n === 'Juldagen') motifs.push('xmas');
+  if (hol?.n === 'Midsommarafton') motifs.push('midsummer');
   if (abroad) motifs.push('abroad');
   // the title
-  const A = t => (/^[aeiou]/i.test(t) ? 'An ' : 'A ') + t, sp = x => x ? x + ' ' : '';
+  const A = t => 'En ' + t, sp = x => x ? x + ' ' : '';
   const homeCity = homes.map(h => h.g?.city).find(Boolean), where = topCity || country;
   const towns = !abroad && awayTowns.filter(c => c !== homeCity).length ? awayTowns.filter(c => c !== homeCity) : null;
-  const inTowns = towns ? ' in ' + (towns.length > 2 ? towns.slice(0, -1).join(', ') + ' and ' + towns.at(-1) : towns.join(' and ')) : '';
+  const inTowns = towns ? ' i ' + (towns.length > 2 ? towns.slice(0, -1).join(', ') + ' och ' + towns.at(-1) : towns.join(' och ')) : '';
   let title;
   if (concert) title = `${concert.title.split(' (')[0]} live`;
   else if (flight) { const lf = acts.filter(a => effMode(a) === 'FLYING').pop(), back = lf?.b && homes.length && Math.min(...homes.map(h => hav(h.ll, lf.b))) < 100000;
-    title = abroad && where ? (back ? `Flying home from ${where}` : `Flying to ${where}`) : 'A travel day'; }
-  else if (thriftKeys.size >= 3) title = A('thrift-store hunt' + inTowns);
-  else if (recShops.size >= 3) title = A('record hunt' + inTowns);
-  else if (hol) title = A(sp(adj) + hol);
-  else if (abroad) title = A(`${sp(adj)}${work ? 'workday' : 'holiday day'} in ${where}`);
-  else if (towns && !work) title = A(`${sp(adj)}${weekend ? wdName : 'day'}${inTowns}`);
-  else if (far >= 150 && where) title = A(`${sp(adj)}${weekend ? wdName : 'day'} in ${where}`);
-  else if (work) title = (motifs.length ? A(sp(adj) + 'workday') : 'An ordinary ' + sp(adj) + 'workday');
-  else if (atHome) title = A(`${sp(adj)}${weekend ? wdName : 'day'} at home`);
-  else if (vis.length || acts.length) title = A(`${sp(adj)}${weekend ? wdName : 'day'}${where && where === homeCity ? ' in town' : where ? ' around ' + where : ' out'}`);
+    title = abroad && where ? (back ? `Flyger hem från ${where}` : `Flyger till ${where}`) : 'En resdag'; }
+  else if (thriftKeys.size >= 3) title = A('loppisrunda' + inTowns);
+  else if (recShops.size >= 3) title = A('skivjakt' + inTowns);
+  else if (hol) title = adj ? A(sp(adj) + hol.t) : hol.n;
+  else if (abroad) title = A(`${sp(adj)}${work ? 'arbetsdag' : 'ledig dag'} i ${where}`);
+  else if (towns && !work) title = A(`${sp(adj)}${weekend ? wdName : 'dag'}${inTowns}`);
+  else if (far >= 150 && where) title = A(`${sp(adj)}${weekend ? wdName : 'dag'} i ${where}`);
+  else if (work) title = (motifs.length ? A(sp(adj) + 'arbetsdag') : 'En vanlig ' + sp(adj) + 'arbetsdag');
+  else if (atHome) title = A(`${sp(adj)}${weekend ? wdName : 'dag'} hemma`);
+  else if (vis.length || acts.length) title = A(`${sp(adj)}${weekend ? wdName : 'dag'}${where && where === homeCity ? ' i stan' : where ? ' runt ' + where : ' ute'}`);
   else title = A(`${sp(adj)}${wdName}`);
-  title = title.replace(/^(An?) (hot sunny|grey, freezing)/, '$1 $2');
   // the line under it
   const sub = [];
+  if (eve) sub.push(eve.n);
   if (w) {
     sub.push(`${Math.round(w[0])}° / ${Math.round(w[1])}°`);
-    if (w[3] >= 0.5) sub.push(`${Math.round(w[3])} cm snow`); else if (w[2] >= 1) sub.push(`${Math.round(w[2])} mm rain`);
-    if (wx === 'sun' && w[6] >= 4 * 3600) sub.push(`${Math.round(w[6] / 3600)} h sun`);
+    if (w[3] >= 0.5) sub.push(`${Math.round(w[3])} cm snö`); else if (w[2] >= 1) sub.push(`${Math.round(w[2])} mm regn`);
+    if (wx === 'sun' && w[6] >= 4 * 3600) sub.push(`${Math.round(w[6] / 3600)} h sol`);
   }
   if (abroad && country && !(title.includes(country))) sub.push(where === country ? country : `${where}, ${country}`);
-  if (work) sub.push(`${fmtDur(workM)} at work`);
-  if (work && towns) sub.push('out to ' + towns.join(', '));
+  if (work) sub.push(`${fmtDur(workM)} på jobbet`);
+  if (work && towns) sub.push('ut till ' + towns.join(', '));
   const lunch = (rec?.v || []).map(x => ({x, q: S.places.get(rootOf(x.pid))})).find(({x, q}) => q && resolveVisit(x).purpose === 'lunch' && placeCat(q) !== 'home' && !isWorkPlace(q) && !x.back);
-  if (work && lunch) sub.push(`lunch at ${placeName(lunch.q.id)}`);
-  if (motifs.includes('thrift')) sub.push(`${thriftKeys.size} second-hand shops${thriftTx.length ? ' · ' + fmtMoney(sum(thriftTx)) : ''}`);
-  if (motifs.includes('records')) sub.push(`${recTx.length} record purchase${recTx.length === 1 ? '' : 's'}`);
+  if (work && lunch) sub.push(`lunch på ${placeName(lunch.q.id)}`);
+  if (motifs.includes('thrift')) sub.push(`${thriftKeys.size} second hand-butiker${thriftTx.length ? ' · ' + fmtMoney(sum(thriftTx)) : ''}`);
+  if (motifs.includes('records')) sub.push(`${recTx.length} skivköp`);
   const tour = concert?.text?.split('\n')[0]?.split(' · ')[1]; if (tour) sub.push(tour);
   // where you ate on a day off
   if (!work) { const shop = t => t.replace(/\s+(scandinavi\w*|sverige|sweden|ab|stockholm)$/i, '').replace(/\s+\d+([,.]\d\d)?$/, '');
     const food = [...new Set(tx.filter(i => /restaurang|lunch|café|cafe|fika|hamburgare|pizza|sushi|thai|indiskt/i.test((i.meta?.Category || '') + ' ' + (i.tags || []).join(' '))).map(i => shop(i.title)))];
-    if (food.length) sub.push(`ate at ${food.slice(0, 2).join(' and ')}`); }
-  if (photos >= 20) sub.push(`${photos} photos`);
-  if (!work && !atHome && km >= 1000) sub.push(fmtKm(km));
+    if (food.length) sub.push(`åt på ${food.slice(0, 2).join(' och ')}`); }
+  if (photos >= 20) sub.push(`${photos} foton`);
+  if (!work && !atHome && km >= 1000) sub.push(km >= 100000 ? Math.round(km / 1000).toLocaleString('sv-SE') + ' km' : fmtKm(km).replace('.', ','));
   let prime = work ? ['km', 'spent'] : motifs.includes('thrift') || motifs.includes('records') ? ['spent', 'places'] : abroad || far >= 150 ? ['km', photos ? 'photos' : 'places'] : atHome ? [photos ? 'photos' : 'places', 'spent'] : ['km', 'spent'];
   if (!tx.length) prime = prime.map(k => k === 'spent' ? (photos ? 'photos' : 'moving') : k).filter((k, i, a) => a.indexOf(k) === i);
   // one motif carries the picture: the one the title is about, else the first that stood out
