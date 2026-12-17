@@ -104,7 +104,7 @@ const addDays = (d, n) => { const x = toDate(d); x.setUTCDate(x.getUTCDate()+n);
 const fmtDay = (d, opt={weekday:'long', day:'numeric', month:'long', year:'numeric'}) => toDate(d).toLocaleDateString(LANG, {...opt, timeZone:'UTC'});
 const addMin = (s, m) => new Date(Date.parse(s + 'Z') + m * 60000).toISOString().slice(0, 16);
 const minsBetween = (a, b) => (Date.parse(b+'Z') - Date.parse(a+'Z'))/60000;
-const fmtDur = m => m < 60 ? Math.round(m)+' min' : m < 1440 ? Math.floor(m/60)+' h '+(Math.round(m%60) ? Math.round(m%60)+' min' : '') : (m/1440).toFixed(1)+' days';
+const fmtDur = m0 => { const m = Math.round(m0); return m < 60 ? Math.round(m)+' min' : m < 1440 ? Math.floor(m/60)+' h '+(Math.round(m%60) ? Math.round(m%60)+' min' : '') : (m/1440).toFixed(1)+' days'; };
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
 const wallFromDate = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 function parseLL(s) {
@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 138, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 139, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1327,13 +1327,13 @@ function lockScroll() {   // the day's summary on the phone is one screen: the p
 function daySegCount() { const n = $$('#dFeed > li').length; $('#dSegN').textContent = n ? ' · ' + n : ''; }
 function route() {
   const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage', 'shops'].includes(v) ? v : 'overview';
+  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage', 'shops', 'work'].includes(v) ? v : 'overview';
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
   $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === (view === 'coverage' ? 'data' : view === 'shops' ? 'spend' : view)));
   if (view === 'overview') renderOverview();
   if (view === 'day') { setDayTab(); S.dayDone = renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || todayStr())).then(daySegCount); }
   lockScroll();
-  $('#navMore')?.classList.toggle('on', view === 'search' || view === 'data' || view === 'spend' || view === 'coverage' || view === 'shops');
+  $('#navMore')?.classList.toggle('on', view === 'search' || view === 'data' || view === 'spend' || view === 'coverage' || view === 'shops' || view === 'work');
   if (view === 'month') S.monthDone = renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || todayStr()).slice(0, 7));
   if (view === 'places') renderPlaces();
   if (view === 'search') renderSearch();
@@ -1345,6 +1345,7 @@ function route() {
   if (view === 'trips') renderTrips();
   if (view === 'coverage') renderCoverage();
   if (view === 'shops') renderShops();
+  if (view === 'work') renderWork(arg); else S.workDays = null;   // worked out again when you come back
   if (view === 'spend') renderSpend(arg);
   $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); if (view === 'groceries' && a.dataset.v === 'month') a.classList.add('on'); if ((view === 'otd' || view === 'trips') && a.dataset.v === 'overview') a.classList.add('on'); });
   window.scrollTo(0, 0);
@@ -1748,7 +1749,7 @@ async function renderOverview() {
       <button id="ovToday">Today</button></div>
     <div id="ovYears" class="${['drift', 'temp', 'rain', 'snow'].includes(metric) ? metric : ''}">${ys.slice(i, i + 2).map(v => v.html).join('')}</div>
     ${legend}
-    <div class="ovtiles"><a href="#/otd"><b>📅 On this day</b><small>${esc(fmtDay(today, {day: 'numeric', month: 'short'}))}${nOtd ? ` · ${nOtd} year${nOtd > 1 ? 's' : ''}` : ''}</small></a><a href="#/trips"><b>✈️ Trips</b><small id="ovTrip">${last ? esc(lastName || fmtDay(dayOf(last.s), {month: 'short', year: 'numeric'})) : 'none yet'}</small></a>${third}</div>`;
+    <div class="ovtiles"><a href="#/otd"><b>📅 On this day</b><small>${esc(fmtDay(today, {day: 'numeric', month: 'short'}))}${nOtd ? ` · ${nOtd} year${nOtd > 1 ? 's' : ''}` : ''}</small></a><a href="#/trips"><b>✈️ Trips</b><small id="ovTrip">${last ? esc(lastName || fmtDay(dayOf(last.s), {month: 'short', year: 'numeric'})) : 'none yet'}</small></a><a href="#/work"><b>💼 Work</b><small>hours and lunch</small></a>${third}</div>`;
     $('#ovYears', el).onclick = e => { const d = e.target.dataset?.d, m = e.target.dataset?.m; if (d) go('#/day/' + d); else if (m) go('#/month/' + m); };
     $('#ovMetric', el).onchange = e => { S.metric = e.target.value; renderOverview(); };
     $('#ovPair', el).onchange = e => { S.ovYear = +e.target.value; renderOverview(); };
@@ -2044,6 +2045,164 @@ async function shopOsmCheck(list, pr) {
     await sleep(1100);
   }
   await dbPut('meta', S.shopOsm, 'shopOsm');
+}
+// ---------------------------------------------------------------- work and lunch: hours, times, commute and lunches, by year and month, with trend shifts
+// one row per workday: a weekday that is not a day off, with 3 h or more at work (the day page's rules, guessed stays included)
+async function workDays() {
+  if (S.workDays) return S.workDays;
+  if (!S.pat) await ensurePatterns();
+  const homes = new Set(homePlaces().map(h => h.id)), out = [];
+  for (const d of Object.keys(S.summary).sort()) {
+    if (!isWorkday(d)) continue;
+    let rec = await dbGet('days', d); if (!rec?.v?.length) continue;
+    if (rec.a?.length) rec = withStops(d, rec);
+    const vis = dayVisitsOf(rec), span = v => Math.max(0, minOfDay(v.e, d) - minOfDay(v.s, d));
+    const work = vis.filter(v => isWorkPlace(S.places.get(v.pid)) || resolveVisit(v).purpose === 'workday');
+    const wm = work.reduce((t, v) => t + span(v), 0); if (wm < 180) continue;
+    // one lunch a day: the first lunch-time stay away from work and home
+    const lv = vis.find(v => { const r = resolveVisit(v); return r.purpose === 'lunch' && !r.lunchAtWork && !homes.has(v.pid) && !isWorkPlace(S.places.get(v.pid)); });
+    const hv = vis.filter(v => homes.has(v.pid) && v.e <= work[0].s).at(-1), tr = hv ? rec.a.filter(a => a.s >= hv.e && a.e <= work[0].s) : [];
+    out.push({d, wm, arr: minOfDay(work[0].s, d), dep: minOfDay(work.at(-1).e, d), lunch: lv ? {pid: lv.pid, m: span(lv)} : null,
+      com: tr.length ? minsBetween(hv.e, work[0].s) : null, comKm: tr.length ? tr.reduce((t, a) => t + effDist(a), 0) / 1000 : null});
+  }
+  return S.workDays = out;
+}
+const WK_MIN_DAYS = 12;   // fewer workdays than this in a month (holidays), and every July: shown, never compared
+const wkFull = o => o.n >= WK_MIN_DAYS && !o.m.endsWith('-07');
+// figures for a set of workdays
+function workAgg(days, lunchTx) {
+  const md = a => a.length ? median(a) : null, ls = days.filter(x => x.lunch), pl = new Map();
+  for (const x of ls) pl.set(x.lunch.pid, (pl.get(x.lunch.pid) || 0) + 1);
+  const places = [...pl].sort((a, b) => b[1] - a[1]), prices = lunchTx.map(amountOf).filter(a => a > 20);
+  return {n: days.length, min: days.reduce((t, x) => t + x.wm, 0), day: days.length ? days.reduce((t, x) => t + x.wm, 0) / days.length : null,
+    arr: md(days.map(x => x.arr)), dep: md(days.map(x => x.dep)), long: days.filter(x => x.wm >= 600).length, longest: [...days].sort((a, b) => b.wm - a.wm)[0],
+    lunch: ls.length, share: days.length ? ls.length / days.length : null, lmin: md(ls.map(x => x.lunch.m)), places, top: places[0]?.[1] >= 4 ? places[0][0] : null,
+    price: prices.length >= 4 ? md(prices) : null, spent: prices.reduce((t, a) => t + a, 0), nTx: prices.length,
+    com: md(days.map(x => x.com).filter(x => x != null)), comKm: md(days.map(x => x.comKm).filter(x => x != null))};
+}
+const WK_METRICS = [   // what is compared, how big a change must be, and how it is said
+  {k: 'arr', th: 20, f: v => hmOf(v), say: (v, b) => `You arrive about ${Math.round(Math.abs(v - b))} min ${v > b ? 'later' : 'earlier'} (${hmOf(v)}, was ${hmOf(b)})`},
+  {k: 'dep', th: 20, f: v => hmOf(v), say: (v, b) => `You leave about ${Math.round(Math.abs(v - b))} min ${v > b ? 'later' : 'earlier'} (${hmOf(v)}, was ${hmOf(b)})`},
+  {k: 'day', th: 30, f: v => fmtDur(v), say: (v, b) => `Workdays about ${Math.round(Math.abs(v - b))} min ${v > b ? 'longer' : 'shorter'} (${fmtDur(v)}, was ${fmtDur(b)})`},
+  {k: 'share', th: 0.25, f: v => Math.round(v * 100) + ' %', say: (v, b) => `Lunch out on ${Math.round(v * 100)} % of workdays, ${v > b ? 'up' : 'down'} from ${Math.round(b * 100)} %`},
+  {k: 'price', th: 0.08, rel: true, f: v => Math.round(v) + ' kr', say: (v, b) => `A lunch costs ${Math.round(v)} kr, ${v > b ? 'up' : 'down'} from ${Math.round(b)} kr`},
+  {k: 'com', th: 6, f: v => fmtDur(v), say: (v, b) => `The commute takes about ${Math.round(Math.abs(v - b))} min ${v > b ? 'longer' : 'less'} (${fmtDur(v)}, was ${fmtDur(b)})`},
+];
+const addMonths = (m, n) => { const d = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5) - 1 + n, 1)); return d.toISOString().slice(0, 7); };
+const hmOf = m => m == null ? '–' : `${pad(Math.floor(m / 60))}:${pad(Math.round(m % 60) % 60)}`;
+const wkBeyond = (M, v, b) => v != null && b != null && Math.abs(M.rel ? v / b - 1 : v - b) >= M.th;
+// months in order with their figures; shifts: a change against the three full months before that holds the next full month too
+function workMonths(days) {
+  const by = new Map(); for (const x of days) { const m = x.d.slice(0, 7); if (!by.has(m)) by.set(m, []); by.get(m).push(x); }
+  const tx = new Map(); for (const it of S.items.values()) if (isLunchTx(it) && !S.dupOf?.has(it.id) && !S.offDay?.has(it.id)) { const m = it.day.slice(0, 7); if (!tx.has(m)) tx.set(m, []); tx.get(m).push(it); }
+  const ms = [...by.keys()].sort().map(m => ({m, ...workAgg(by.get(m), tx.get(m) || [])}));
+  const full = ms.filter(wkFull), shifts = [];
+  full.forEach((o, i) => {
+    const prev = full.slice(Math.max(0, i - 3), i); if (prev.length < 3) return;
+    o.base = {}; for (const M of WK_METRICS) { const vs = prev.map(p => p[M.k]).filter(v => v != null); o.base[M.k] = vs.length >= 2 ? median(vs) : null; }
+    const nx = full[i + 1];
+    for (const M of WK_METRICS) {
+      const b = o.base[M.k]; if (!wkBeyond(M, o[M.k], b)) continue;
+      const up = o[M.k] > b, holds = nx && wkBeyond(M, nx[M.k], b) && (nx[M.k] > b) === up;
+      const last = shifts.findLast(s => s.k === M.k);
+      if (last && last.up === up && full.indexOf(last.o) >= i - 2) continue;      // the same shift going on
+      if (holds) shifts.push({o, k: M.k, up, text: M.say(o[M.k], b), level: true});
+    }
+    const p1 = full[i - 1];
+    if (o.top && p1?.top && o.top !== p1.top && nx?.top === o.top) shifts.push({o, k: 'place', text: `Usual lunch place: ${placeName(o.top)}, after ${placeName(p1.top)}`});
+  });
+  return {ms, full, shifts: shifts.reverse()};
+}
+function workYears(days) {
+  const by = new Map(); for (const x of days) { const y = x.d.slice(0, 4); if (!by.has(y)) by.set(y, []); by.get(y).push(x); }
+  const tx = new Map(); for (const it of S.items.values()) if (isLunchTx(it) && !S.dupOf?.has(it.id) && !S.offDay?.has(it.id)) { const y = it.day.slice(0, 4); if (!tx.has(y)) tx.set(y, []); tx.get(y).push(it); }
+  return [...by.keys()].sort().map(y => ({y, ...workAgg(by.get(y), tx.get(y) || [])}));
+}
+// a small line chart: series [{l, c, v: [...]}], one point per label; dashed marks at shift indexes; pale points at weak indexes
+function wkLines(labels, series, {marks = [], weak = new Set(), fmt = v => v, lo, hi} = {}) {
+  const W = 520, H = 200, P = {l: 70, r: 8, t: 22, b: 22}, all = series.flatMap(s => s.v).filter(v => v != null);
+  if (!all.length) return '';
+  const a = lo ?? Math.min(...all), b = hi ?? Math.max(...all), span = b - a || 1;
+  const X = i => P.l + (labels.length < 2 ? 0 : i * (W - P.l - P.r) / (labels.length - 1)), Y = v => P.t + (1 - (v - a) / span) * (H - P.t - P.b);
+  const ticks = [a, a + span / 2, b];
+  return `<svg class="wkchart" viewBox="0 0 ${W} ${H}" role="img">${ticks.map(t => `<line x1="${P.l}" x2="${W - P.r}" y1="${Y(t)}" y2="${Y(t)}" class="wkgrid"/><text x="${P.l - 6}" y="${Y(t) + 4}" text-anchor="end" class="wkax">${esc(fmt(t))}</text>`).join('')}
+    ${marks.map(i => `<line x1="${X(i)}" x2="${X(i)}" y1="${P.t}" y2="${H - P.b}" class="wkmark"/>`).join('')}
+    ${series.map(s => { const pts = s.v.map((v, i) => v == null ? null : [X(i), Y(v), i]).filter(Boolean);
+      return `<polyline points="${pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ')}" fill="none" stroke="${s.c}" stroke-width="2"/>${pts.map(p => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3" fill="${s.c}" opacity="${weak.has(p[2]) ? .3 : 1}"><title>${esc(labels[p[2]] + ' · ' + s.l + ' ' + fmt(s.v[p[2]]))}</title></circle>`).join('')}`; }).join('')}
+    ${labels.map((l, i) => i % Math.ceil(labels.length / 12) ? '' : `<text x="${X(i)}" y="${H - 6}" text-anchor="middle" class="wkax">${esc(l)}</text>`).join('')}
+    ${series.length > 1 ? series.map((s, k) => `<text x="${W - P.r - 4 - k * 70}" y="12" text-anchor="end" class="wkax" fill="${s.c}">● ${esc(s.l)}</text>`).join('') : ''}</svg>`;
+}
+const wkBars = (labels, vals, {weak = new Set(), fmt = v => v, sel} = {}) => { const mx = Math.max(...vals, 1);
+  return `<div class="wkbars">${vals.map((v, i) => `<div class="${weak.has(i) ? 'weak' : ''}${i === sel ? ' sel' : ''}" title="${esc(labels[i] + ': ' + fmt(v))}"><i style="height:${(v / mx * 100).toFixed(1)}%"></i><span>${esc(labels[i])}</span></div>`).join('')}</div>`; };
+async function renderWork(arg) {
+  const el = $('#v-work');
+  el.innerHTML = '<h2>Work and lunch</h2><p class="mute">Working it out…</p>';
+  const days = await workDays();
+  if (!days.length) { el.innerHTML = '<h2>Work and lunch</h2><p class="mute">No workdays found yet: Lifelog finds them from long weekday stays at a place you marked as work.</p>'; return; }
+  const {ms, full, shifts} = workMonths(days), ys = workYears(days);
+  const mode = /^\d{4}-\d\d$/.test(arg || '') ? 'month' : 'year';
+  const cur = mode === 'month' ? (ms.find(o => o.m === arg) || ms.at(-1)) : (ys.find(o => o.y === arg) || ys.at(-1));
+  const em = (cls, t) => `<em class="${cls}">${t}</em>`;
+  const cmp = (M, v, b, label) => b == null || v == null ? '' : wkBeyond(M, v, b) ? em(v > b ? 'up' : 'dn', `${v > b ? '▲' : '▼'} ${label}: ${M.f(b)}`) : em('eq', `about as ${label}`);
+  let head, tiles, charts, lunchO;
+  if (mode === 'month') {
+    const i = ms.indexOf(cur), prevM = ms[i - 1]?.m, nextM = ms[i + 1]?.m, b = cur.base || {};
+    const weakNote = !wkFull(cur) ? `<p class="mute"><small>${cur.m.endsWith('-07') ? 'July, the holiday month' : `Only ${cur.n} workday${cur.n === 1 ? '' : 's'} this month`}: not compared with other months.</small></p>` : '';
+    const was = wkFull(cur) && cur.base ? 'the 3 months before' : null;
+    // a shift in your times within the last year: said on the tile even once it is the new normal
+    const inYear = s => s.o.m <= cur.m && s.o.m > addMonths(cur.m, -12), tShift = shifts.find(s => s.k === 'arr' && inYear(s)) || shifts.find(s => s.k === 'dep' && inYear(s));
+    head = `<div class="wknav"><a href="#/work/${cur.m.slice(0, 4)}">Year</a><a class="on">Month</a><span>${prevM ? `<a href="#/work/${prevM}" aria-label="Month before">‹</a>` : ''} <b>${esc(monLabel(cur.m))}</b> ${nextM ? `<a href="#/work/${nextM}" aria-label="Month after">›</a>` : ''}</span></div>${weakNote}`;
+    tiles = [[Math.round(cur.min / 60) + ' h', `at work · ${cur.n} days`, ''],
+      [fmtDur(cur.day), 'a typical workday', was ? cmp(WK_METRICS[2], cur.day, b.day, was) : ''],
+      [`${hmOf(cur.arr)}–${hmOf(cur.dep)}`, 'arrival and leaving', was && (wkBeyond(WK_METRICS[0], cur.arr, b.arr) || wkBeyond(WK_METRICS[1], cur.dep, b.dep)) ? em(cur.arr > b.arr ? 'up' : 'dn', `the 3 months before: ${hmOf(b.arr)}–${hmOf(b.dep)}`) : tShift ? em('up', `${tShift.up ? 'later' : 'earlier'} since ${monLabel(tShift.o.m)}: was ${hmOf(tShift.o.base.arr)}–${hmOf(tShift.o.base.dep)}`) : was ? em('eq', 'about as the 3 months before') : ''],
+      [`${cur.lunch} of ${cur.n}`, 'days with lunch out', was ? cmp(WK_METRICS[3], cur.share, b.share, was) : '']];
+    const last = ms.slice(Math.max(0, i - 23), i + 1), idx = new Map(last.map((o, k) => [o.m, k]));
+    const marks = shifts.filter(s => ['arr', 'dep'].includes(s.k) && idx.has(s.o.m)).map(s => idx.get(s.o.m));
+    const lab = last.map(o => MON[+o.m.slice(5) - 1].slice(0, 1) + (o.m.endsWith('-01') ? " '" + o.m.slice(2, 4) : ''));
+    charts = `<div class="datagrid"><div class="card"><h3>Arrival and leaving, month by month</h3>${wkLines(lab, [{l: 'Arrive', c: '#1d9e75', v: last.map(o => o.arr)}, {l: 'Leave', c: '#d85a30', v: last.map(o => o.dep)}], {marks: [...new Set(marks)], weak: new Set(last.map((o, k) => wkFull(o) ? -1 : k)), fmt: hmOf})}
+      <p class="mute"><small>Dashed lines: where a shift starts. Pale points: July and months with fewer than ${WK_MIN_DAYS} workdays.</small></p></div>
+      <div class="card"><h3>Hours per workday, month by month</h3>${wkLines(lab, [{l: 'Typical day', c: '#7f77dd', v: last.map(o => o.day)}], {weak: new Set(last.map((o, k) => wkFull(o) ? -1 : k)), fmt: v => hmOf(v).replace(/^0/, '') + ' h'})}</div></div>`;
+    lunchO = cur;
+  } else {
+    const i = ys.indexOf(cur), prev = ys[i - 1], early = ys.slice(0, i).filter(o => o.n >= 100).slice(-5);
+    const avg = k => { const vs = early.map(o => o[k]).filter(v => v != null); return vs.length ? vs.reduce((t, v) => t + v, 0) / vs.length : null; };
+    const rng = early.length ? (early.length === 1 ? early[0].y : `${early[0].y}–${early.at(-1).y.slice(2)}`) : null;
+    const earlier = (M, k) => { if (!rng || cur.n < 100) return ''; const a = avg(k), p = prev?.n >= 100 ? prev[k] : null;
+      const parts = [p != null ? `${prev.y}: ${M.f(p)}` : null, early.length > 1 || !p ? `${rng}: ${M.f(a)}` : null].filter(Boolean).join(' · ');
+      return em(wkBeyond(M, cur[k], a) ? (cur[k] > a ? 'up' : 'dn') : 'eq', (wkBeyond(M, cur[k], a) ? (cur[k] > a ? '▲ ' : '▼ ') : '') + parts); };
+    const H = {f: v => Math.round(v / 60).toLocaleString(LANG) + ' h', th: 9e9};
+    head = `<div class="wknav"><a class="on">Year</a><a href="#/work/${ms.filter(o => o.m.startsWith(cur.y)).at(-1)?.m || ms.at(-1).m}">Month</a><span>${prev ? `<a href="#/work/${prev.y}" aria-label="Year before">‹</a>` : ''} <b>${cur.y}</b> ${ys[i + 1] ? `<a href="#/work/${ys[i + 1].y}" aria-label="Year after">›</a>` : ''}</span></div>
+      ${cur.n < 100 ? `<p class="mute"><small>Only ${cur.n} workdays found in ${cur.y} (gaps in the timeline): not compared with other years.</small></p>` : ''}`;
+    tiles = [[Math.round(cur.min / 60).toLocaleString(LANG) + ' h', `at work · ${cur.n} days`, rng && cur.n >= 100 ? em('eq', `${rng}: ${Math.round(avg('min') / 60).toLocaleString(LANG)} h a year`) : ''],
+      [fmtDur(cur.day), 'a typical workday', earlier(WK_METRICS[2], 'day')],
+      [`${hmOf(cur.arr)}–${hmOf(cur.dep)}`, 'arrival and leaving', rng && cur.n >= 100 ? em(wkBeyond(WK_METRICS[0], cur.arr, avg('arr')) || wkBeyond(WK_METRICS[1], cur.dep, avg('dep')) ? (cur.arr > avg('arr') ? 'up' : 'dn') : 'eq', [prev?.n >= 100 ? `${prev.y}: ${hmOf(prev.arr)}–${hmOf(prev.dep)}` : null, `${rng}: ${hmOf(avg('arr'))}–${hmOf(avg('dep'))}`].filter(Boolean).join(' · ')) : ''],
+      [cur.com != null ? fmtDur(cur.com) : '–', `commute${cur.comKm ? ', ' + cur.comKm.toFixed(1).replace('.', ',') + ' km' : ''}`, earlier(WK_METRICS[5], 'com')]];
+    const lab = ys.map(o => "'" + o.y.slice(2)), weak = new Set(ys.map((o, k) => o.n < 100 ? k : -1));
+    charts = `<div class="datagrid"><div class="card"><h3>Hours at work per year</h3>${wkBars(lab, ys.map(o => o.min / 60), {weak, sel: i, fmt: v => Math.round(v) + ' h'})}<p class="mute"><small>Pale: years with gaps in the timeline.</small></p></div>
+      <div class="card"><h3>When you arrive and leave</h3>${wkLines(lab, [{l: 'Arrive', c: '#1d9e75', v: ys.map(o => o.arr)}, {l: 'Leave', c: '#d85a30', v: ys.map(o => o.dep)}], {weak, fmt: hmOf})}<p class="mute"><small>The middle arrival and leaving time each year.</small></p></div></div>
+      <div class="card"><h3>Long days</h3><p>${cur.long} day${cur.long === 1 ? '' : 's'} of 10 hours or more in ${cur.y}${(() => { const mx = [...ys].sort((a, b) => b.long - a.long)[0]; return mx && mx.long > cur.long ? ` · most in ${mx.y} (${mx.long})` : ''; })()}.${cur.longest ? ` Longest: <a href="#/day/${cur.longest.d}">${fmtDur(cur.longest.wm)}, ${esc(fmtDay(cur.longest.d, {day: 'numeric', month: 'short', year: 'numeric'}))}</a>.` : ''}</p></div>`;
+    lunchO = cur;
+  }
+  // lunch
+  const L = lunchO, pmax = L.places[0]?.[1] || 1, when = mode === 'month' ? monLabel(L.m) : L.y;
+  const yTop = ys.map(o => [o.y, o.top]).filter(x => x[1]), runs = [];
+  for (const [y, p] of yTop) { const r = runs.at(-1); if (r && r.p === p) r.b = y; else runs.push({p, a: y, b: y}); }
+  const lunch = `<div class="card"><h3>Lunch in ${esc(when)}</h3>
+    <div class="gtiles"><div><b>${L.lunch}</b><span>lunches out of ${L.n} workdays</span></div><div><b>${L.lmin ? L.lmin + ' min' : '–'}</b><span>a typical lunch break</span></div><div><b>${L.price ? Math.round(L.price) + ' kr' : '–'}</b><span>a typical lunch${L.nTx ? ` · ${fmtMoney(L.spent)} for ${L.nTx}` : ''}</span></div></div>
+    ${L.places.slice(0, 5).map(([pid, n]) => `<div class="grow"><span><a href="#" data-wkp="${esc(pid)}">${esc(placeName(pid))}</a></span><div class="gbar"><i style="width:${(n / pmax * 100).toFixed(1)}%"></i></div><span class="r">${n}</span></div>`).join('')}
+    ${L.places.length > 5 ? `<p class="mute"><small>and ${L.places.length - 5} other places (${L.places.slice(5).reduce((t, x) => t + x[1], 0)} lunches)</small></p>` : ''}
+    ${runs.length > 1 ? `<p class="mute"><small>Your usual place over the years: ${runs.map(r => `${esc(placeName(r.p))} (${r.a === r.b ? r.a : r.a + '–' + r.b.slice(2)})`).join(' → ')}</small></p>` : ''}
+    <p class="mute"><small>A lunch: the first lunch-time stay at a place away from work and home, one a day. Prices: purchases tagged lunch.</small></p></div>`;
+  const shiftCard = `<div class="card"><h3>Trend shifts</h3><p class="mute"><small>When something changed and stayed that way the next month too, compared with the three months before. July and months with fewer than ${WK_MIN_DAYS} workdays (holidays) don't count.</small></p>
+    ${shifts.length ? `<ol class="wkshifts">${shifts.slice(0, mode === 'month' ? 12 : 30).map(s => `<li class="${mode === 'month' && s.o.m === cur.m ? 'on' : ''}"><a href="#/work/${s.o.m}"><b>${esc(monLabel(s.o.m))}</b></a><span>${esc(s.text)}.${s.level ? ' <span class="wkpill">new level</span>' : ''}</span></li>`).join('')}</ol>` : '<p class="mute">No lasting changes found.</p>'}</div>`;
+  el.innerHTML = `<h2>Work and lunch</h2>
+    <p class="mute"><small>From your timeline: workdays are weekdays (not holidays) with 3 hours or more at work, including the stays marked “Work · probably”.</small></p>
+    ${head}
+    <div class="gtiles wktiles">${tiles.map(([v, l, c]) => `<div><b>${v}</b><span>${l}</span>${c}</div>`).join('')}</div>
+    ${mode === 'month' ? shiftCard + charts : charts}
+    ${lunch}
+    ${mode === 'year' ? shiftCard : ''}`;
+  el.onclick = e => { const p = e.target.closest('[data-wkp]'); if (p) { e.preventDefault(); openPlace(p.dataset.wkp); } };
 }
 async function renderTrips() {
   const el = $('#v-trips'), by = new Map();
