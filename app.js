@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 126, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 127, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -3230,16 +3230,14 @@ document.addEventListener('change', async e => {
   S.settings.theme = e.target.value; await dbPut('meta', S.settings, 'settings'); applyTheme();
 });
 function wireDay() {
-  $('#dPrev').onclick = () => go('#/day/' + addDays(S.day, -1));
-  $('#dNext').onclick = () => go('#/day/' + addDays(S.day, 1));
   $('#dPick').onchange = e => e.target.value && go('#/day/' + e.target.value);
   $('#dMore').onclick = () => openDayMenu();
   // on a touch screen: drag the day sideways; the day before or after comes in beside it (the map pans as usual)
   swipePages($('#v-day'), $('#dPeek'), {fill: dir => dayPeekFill(addDays(S.day, dir)), open: dir => go('#/day/' + addDays(S.day, dir)), ready: () => S.dayDone});
   document.addEventListener('keydown', e => {
     if (!$('#v-day').classList.contains('on') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || !$('#modal').hidden) return;
-    if (e.key === 'ArrowLeft') $('#dPrev').click();
-    if (e.key === 'ArrowRight') $('#dNext').click();
+    if (e.key === 'ArrowLeft') go('#/day/' + addDays(S.day, -1));   // days: ← and → on a computer, swipe on a phone (no buttons)
+    if (e.key === 'ArrowRight') go('#/day/' + addDays(S.day, 1));
   });
   // months: ← and → on a computer, swipe on a phone (no buttons)
   const monthStep = dir => { const [Y, M] = (S.month || todayStr().slice(0, 7)).split('-').map(Number); go('#/month/' + new Date(Date.UTC(Y, M - 1 + dir, 1)).toISOString().slice(0, 7)); };

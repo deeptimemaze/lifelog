@@ -540,7 +540,6 @@ html.dark .cloud{background:rgba(200,210,225,.12)}
 #v-day.swl{animation:llInL .22s ease-out}#v-day.swr{animation:llInR .22s ease-out}
 @keyframes llInL{from{transform:translateX(40px);opacity:.4}}
 @keyframes llInR{from{transform:translateX(-40px);opacity:.4}}
-@media (hover:none) and (pointer:coarse){#dPrev,#dNext{display:none}}
 /* the phone: the day's picture first, the tools in the ⋯ menu */
 @media (max-width:640px){
   #v-day.on{display:flex;flex-direction:column}
