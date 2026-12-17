@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 129, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 130, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -4855,8 +4855,9 @@ function epChargeOf(day) {
   return ps.length ? {c, it: ps[0].id, n: ps.length} : null;
 }
 const epNote = it => it.epWhy === 'fee' ? ' · EasyPark’s monthly fee' : it.payDay ? ` · 🅿️ charged ${fmtDay(it.payDay, {weekday: 'short', day: 'numeric', month: 'short'})}${it.epCover ? `, for ${it.epCover.length} days of parking` : ''}${it.epFee ? ', with the monthly fee' : ''}` : '';
-function txReset(it) {   // a purchase without a visit: back to its receipt's time, or to the whole day
-  if (it.rt) { it.t = it.rt; it.allDay = false; } else { it.t = it.day + 'T00:00'; it.allDay = true; }
+function txReset(it) {   // a purchase without a visit: back to its receipt's time, or to the whole day it was booked (it may have been moved to a visit days before)
+  if (it.rt) { it.t = it.rt; it.allDay = false; } else { it.t = (it.bookDay || it.day) + 'T00:00'; it.allDay = true; }
+  it.day = dayOf(it.t); if (it.bookDay === it.day) delete it.bookDay;
 }
 async function applyReceipts(only) {
   matchReceipts(); await syncGapItems();
@@ -6468,6 +6469,7 @@ async function loadState() {
   S.places = new Map((await dbAll('places')).map(p => [p.id, p]));
   S.items = new Map((await dbAll('items')).map(i => [i.id, i]));
   for (const it of S.items.values()) if (it.box === 'work') { delete it.box; it.payer = 'work'; it.updated = Date.now(); await dbPut('items', it); }   // "for work" was a box
+  for (const it of S.items.values()) if (it.kind === 'transaction' && it.bookDay && !it.pid && it.link === 'none' && !it.rt) { txReset(it); it.updated = Date.now(); await dbPut('items', it); }   // v130: unlinked before it went back to the day it was booked
   S.trips = await dbAll('trips');
   S.modeFix = (await dbGet('meta', 'modeFix')) || {};
   S.visitFix = (await dbGet('meta', 'visitFix')) || {};
