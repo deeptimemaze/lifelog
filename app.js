@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 133, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 134, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -2853,6 +2853,9 @@ async function renderDay(date) {
     if (other || !tx) { v.pid = v.from; v.note = null; v.from = null; v.paidTitle = null; v.lunchAtWork = true; continue; }
     lunchTx.set(tx, v);
   }
+  // one lunch a day: when you ate somewhere else (a lunch-time visit at a restaurant or café), a lunch-time stay at work is work
+  if (vis.some(o => o.purpose === 'lunch' && !o.lunchAtWork && !o.paidTitle && FOOD.has(placeCat(S.places.get(o.pid)))))
+    for (const v of vis) if (v.lunchAtWork) { v.lunchAtWork = false; v.purpose = null; v.note = null; }
   for (let i = 0; i < vis.length; i++) {
     const v = vis[i], L1 = inferLunch(date, v, vis); if (!L1) continue;
     const before = {...v, e: L1.s, d: undefined}, after = {...v, s: L1.e, d: undefined, note: null, from: null};
