@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 137, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 138, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1327,13 +1327,13 @@ function lockScroll() {   // the day's summary on the phone is one screen: the p
 function daySegCount() { const n = $$('#dFeed > li').length; $('#dSegN').textContent = n ? ' · ' + n : ''; }
 function route() {
   const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage'].includes(v) ? v : 'overview';
+  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage', 'shops'].includes(v) ? v : 'overview';
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
-  $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === (view === 'coverage' ? 'data' : view)));
+  $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === (view === 'coverage' ? 'data' : view === 'shops' ? 'spend' : view)));
   if (view === 'overview') renderOverview();
   if (view === 'day') { setDayTab(); S.dayDone = renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || todayStr())).then(daySegCount); }
   lockScroll();
-  $('#navMore')?.classList.toggle('on', view === 'search' || view === 'data' || view === 'spend' || view === 'coverage');
+  $('#navMore')?.classList.toggle('on', view === 'search' || view === 'data' || view === 'spend' || view === 'coverage' || view === 'shops');
   if (view === 'month') S.monthDone = renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || todayStr()).slice(0, 7));
   if (view === 'places') renderPlaces();
   if (view === 'search') renderSearch();
@@ -1344,6 +1344,7 @@ function route() {
   if (view === 'otd') renderOtd(arg);
   if (view === 'trips') renderTrips();
   if (view === 'coverage') renderCoverage();
+  if (view === 'shops') renderShops();
   if (view === 'spend') renderSpend(arg);
   $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); if (view === 'groceries' && a.dataset.v === 'month') a.classList.add('on'); if ((view === 'otd' || view === 'trips') && a.dataset.v === 'overview') a.classList.add('on'); });
   window.scrollTo(0, 0);
@@ -1937,6 +1938,113 @@ async function renderCoverage() {
   };
 }
 
+// ---------------------------------------------------------------- thrift and record shops: when you were there last, and how often a visit paid off
+const SHOP_CATS = new Set(['secondhand', 'records']);
+let shopMap;
+async function shopStats() {
+  const P = new Map();
+  for (const p of S.places.values()) if (rootOf(p.id) === p.id && SHOP_CATS.has(placeCat(p)) && p.ll) P.set(p.id, {p, id: p.id, cat: placeCat(p), days: new Map(), kr: 0, nTx: 0, txDays: new Set()});
+  for (const d of Object.keys(S.summary).sort()) { const rec = await dbGet('days', d); if (!rec?.v) continue;
+    for (const v of dayVisitsOf(rec)) { const o = P.get(rootOf(v.pid)); if (o && minsBetween(v.s, v.e) >= 3) o.days.set(d, (o.days.get(d) || 0) + minsBetween(v.s, v.e)); } }
+  for (const it of S.items.values()) if (it.kind === 'transaction' && it.pid && !S.dupOf?.has(it.id) && !S.offDay?.has(it.id)) {
+    const o = P.get(rootOf(it.pid)); if (o) { o.kr += amountOf(it); o.nTx++; o.txDays.add(it.day); } }
+  const homes = homePlaces().filter(h => h.ll), today = todayStr();
+  // the same shop saved twice (a pin with no visits next to one with the same name): keep one
+  const L0 = [...P.values()].sort((a, b) => b.days.size - a.days.size || b.nTx - a.nTx), keep = [];
+  for (const o of L0) if (!keep.some(k => !o.days.size && !o.nTx && shopKey(placeName(k.id)) === shopKey(placeName(o.id)) && hav(k.p.ll, o.p.ll) < 300)) keep.push(o);
+  return keep.map(o => {
+    const ds = [...o.days.keys()].sort(), mins = [...o.days.values()].sort((a, b) => a - b);
+    return {...o, n: ds.length, first: ds[0], last: ds.at(-1), bought: ds.filter(d => o.txDays.has(d)).length, mins: mins[Math.floor(mins.length / 2)] || 0,
+      away: ds.length ? Math.round((toDate(today) - toDate(ds.at(-1))) / 864e5) : null, home: homes.length ? Math.min(...homes.map(h => hav(h.ll, o.p.ll))) : 0};
+  });
+}
+const agoText = days => days == null ? 'never' : days < 1 ? 'today' : days < 45 ? `${days} days` : days < 548 ? `${Math.round(days / 30.4)} mo` : `${Math.round(days / 365.25)} yrs`;
+// shops you haven't been to for a while (or never) that lie close together: a round of two to four, nearest next
+function shopRounds(stale) {
+  const C = stale.filter(o => o.home <= 60000), out = [], used = new Set();
+  const build = start => { const r = [start], left = new Set(C.filter(o => o !== start && !used.has(o.id))); let km = 0;
+    while (r.length < 4) { const last = r.at(-1); let best = null, bd = 4000; for (const o of left) { const d = hav(last.p.ll, o.p.ll); if (d < bd) { bd = d; best = o; } }
+      if (!best) break; r.push(best); left.delete(best); km += bd; }
+    return {r, km}; };
+  for (let k = 0; k < 2; k++) {
+    const best = C.filter(o => !used.has(o.id)).map(build).filter(x => x.r.length >= 2).sort((a, b) => b.r.length - a.r.length || a.km - b.km)[0];
+    if (!best) break; best.r.forEach(o => used.add(o.id)); out.push(best);
+  }
+  return out;
+}
+async function renderShops() {
+  const el = $('#v-shops');
+  el.innerHTML = '<h2>Thrift and records</h2><p class="mute">Working it out…</p>';
+  const all = await shopStats(), y = todayStr().slice(0, 4);
+  S.shopSort ??= 'last'; S.shopKind ??= '';
+  const nT = all.filter(o => o.cat === 'secondhand').length, nR = all.length - nT;
+  // you used to go there: more than one visit, or one visit near home (a shop on a trip is left out); over a year ago
+  const stale = all.filter(o => o.n && o.away > 365 && (o.home <= 60000 || (o.n >= 2 && o.home <= 150000) || o.n >= 3)).sort((a, b) => b.away - a.away);
+  const never = all.filter(o => !o.n && o.home <= 60000);
+  const rounds = shopRounds([...stale, ...never]);
+  const osm = S.shopOsm || {};
+  const tag = o => `<span class="shtag">${o.cat === 'records' ? '💿 records' : '🔄 thrift'}</span>`;
+  const hit = o => o.n ? `<i class="shhit" style="width:${Math.max(2, Math.round(30 * o.bought / o.n))}px"></i>${o.bought} of ${o.n}` : '–';
+  const osmTxt = o => osm[o.id] == null ? '' : osm[o.id] ? ' <small class="mute">· on OpenStreetMap</small>' : ' <small class="warn">· not on OpenStreetMap: may have closed</small>';
+  const name = o => `<a href="#" data-shop="${esc(o.id)}">${esc(placeName(o.id))}</a>${o.p.g?.city ? ` <small class="mute">${esc(o.p.g.city)}</small>` : ''}`;
+  const sorts = {last: (a, b) => (b.last || '') < (a.last || '') ? -1 : 1, visits: (a, b) => b.n - a.n, spent: (a, b) => b.kr - a.kr};
+  const list = all.filter(o => !S.shopKind || o.cat === S.shopKind).sort(sorts[S.shopSort]);
+  const spent = all.reduce((t, o) => t + o.kr, 0);
+  el.innerHTML = `<h2>Thrift and records</h2>
+    <p class="mute"><small>Second-hand shops and record shops you have visited or placed on the map, from your timeline and the purchases linked to them. Tap a shop to see it, rename it or change its kind.</small></p>
+    <div class="gtiles"><div><b>${all.length}</b><span>shops · ${nT} thrift, ${nR} records</span></div><div><b>${all.filter(o => o.last?.startsWith(y)).length}</b><span>visited in ${y}</span></div>
+      <div><b>${fmtMoney(spent)}</b><span>spent at them</span></div><div><b>${stale.length}</b><span>not visited for over a year</span></div></div>
+    <div class="datagrid">
+    <div class="card"><h3>Not been for a while</h3><p class="mute"><small>Shops you used to visit, longest ago first. Shops on trips far from home are left out.</small></p>
+      ${stale.length ? `<table class="gtab shtab"><tr><th>Shop</th><th>Last visit</th><th>Visits</th><th>Bought</th></tr>${stale.map(o => `<tr><td>${name(o)} ${tag(o)}${osmTxt(o)}</td><td class="warn">${esc(fmtDay(o.last, {month: 'short', year: 'numeric'}))} · ${agoText(o.away)}</td><td>${o.n}</td><td>${hit(o)}</td></tr>`).join('')}</table>` : '<p class="mute">You have been to all of them this year.</p>'}
+      ${never.length ? `<p><small>📍 Never visited: ${never.map(o => name(o) + osmTxt(o)).join(', ')}</small></p>` : ''}
+      ${stale.length || never.length ? `<div class="btns"><button id="shOsm">Check which are still open</button></div><p class="mute" id="shOsmP"><small>Optional: asks OpenStreetMap (overpass-api.de) which shops are mapped at each shop's position. It sends those positions, nothing else.</small></p>` : ''}</div>
+    <div class="card"><h3>A thrift round</h3>${rounds.length ? rounds.map((x, i) => `<p><b>${x.r.map(o => esc(placeName(o.id))).join(' → ')}</b><br><small class="mute">${x.r.length} shops you haven't visited for a while, about ${fmtKm(x.km).replace('.', ',')} between them in a straight line. <a href="#" data-round="${i}">Show on the map</a></small></p>`).join('')
+      : '<p class="mute">No shops you haven\'t visited for a while lie close together.</p>'}
+      <div id="shMap" class="shmap"></div></div>
+    </div>
+    <div class="card"><h3>All shops</h3>
+      <div class="chips shchips">${[['', 'All'], ['secondhand', 'Thrift'], ['records', 'Records']].map(([k, l]) => `<button data-kind="${k}" class="${S.shopKind === k ? 'on' : ''}">${l}</button>`).join('')}<span class="mute"> · </span>${[['last', 'Last visit'], ['visits', 'Most visits'], ['spent', 'Most spent']].map(([k, l]) => `<button data-sort="${k}" class="${S.shopSort === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <table class="gtab shtab"><tr><th>Shop</th><th>Last visit</th><th>Visits</th><th>Bought</th><th>Spent</th><th>Usual stay</th></tr>
+      ${list.map(o => `<tr><td>${name(o)} ${tag(o)}</td><td class="${o.away > 365 ? 'warn' : ''}">${o.last ? esc(fmtDay(o.last, {day: 'numeric', month: 'short', year: 'numeric'})) : '–'}</td><td>${o.n || '–'}</td><td>${hit(o)}</td><td>${o.kr ? fmtMoney(o.kr) : '–'}</td><td>${o.mins ? fmtDur(o.mins) : '–'}</td></tr>`).join('')}</table>
+      <p class="mute"><small>Bought: visits on a day with a purchase linked to the shop. Spent: every purchase linked to it.</small></p></div>`;
+  // the map: every shop, coloured by how long since you were there
+  if (shopMap) { shopMap.remove(); shopMap = null; }
+  const pts = all.filter(o => o.home <= 60000);
+  if (pts.length && typeof L !== 'undefined') {
+    shopMap = L.map('shMap', {zoomControl: true}); tiles().addTo(shopMap);
+    const col = o => o.away == null ? '#888780' : o.away <= 90 ? '#1d9e75' : o.away <= 365 ? '#ba7517' : '#d85a30';
+    for (const o of pts) L.circleMarker(o.p.ll, {radius: 6, color: '#fff', weight: 1, fillColor: col(o), fillOpacity: .9}).bindTooltip(`${placeName(o.id)} · ${o.last ? agoText(o.away) + ' ago' : 'never visited'}`).addTo(shopMap);
+    shopMap.fitBounds(L.latLngBounds(pts.map(o => o.p.ll)), {padding: [20, 20]});
+    S.shopRoundLayer = null;
+  }
+  el.onclick = async e => {
+    const s = e.target.closest('[data-shop]'); if (s) { e.preventDefault(); return openPlace(s.dataset.shop); }
+    const k = e.target.closest('[data-kind]'); if (k) { S.shopKind = k.dataset.kind; return renderShops(); }
+    const so = e.target.closest('[data-sort]'); if (so) { S.shopSort = so.dataset.sort; return renderShops(); }
+    const r = e.target.closest('[data-round]'); if (r && shopMap) { e.preventDefault(); const x = rounds[+r.dataset.round];
+      S.shopRoundLayer?.remove(); S.shopRoundLayer = L.polyline(x.r.map(o => o.p.ll), {color: '#d85a30', weight: 3, dashArray: '6 6'}).addTo(shopMap);
+      shopMap.fitBounds(S.shopRoundLayer.getBounds(), {padding: [30, 30]}); $('#shMap').scrollIntoView({block: 'nearest'}); }
+    if (e.target.id === 'shOsm') { e.target.disabled = true; await shopOsmCheck([...stale, ...never], m => { const p = $('#shOsmP'); if (p) p.textContent = m; }); renderShops(); }
+  };
+}
+// is there still a shop at that spot on OpenStreetMap? Sends only the shop's position.
+async function shopOsmCheck(list, pr) {
+  S.shopOsm ||= (await dbGet('meta', 'shopOsm')) || {};
+  let i = 0;
+  for (const o of list) {
+    pr(`Checking ${++i} of ${list.length}: ${placeName(o.id)}…`);
+    const q = `[out:json][timeout:20];nwr(around:80,${o.p.ll[0].toFixed(5)},${o.p.ll[1].toFixed(5)})[shop];out tags;`;
+    try {
+      const r = await fetch('https://overpass-api.de/api/interpreter', {method: 'POST', body: 'data=' + encodeURIComponent(q), headers: {'Content-Type': 'application/x-www-form-urlencoded'}});
+      if (!r.ok) throw new Error(r.status);
+      const els = (await r.json()).elements || [], nm = shopKey(placeName(o.id)).split(' ').filter(w => w.length >= 4);
+      S.shopOsm[o.id] = els.some(x => /second_hand|charity|music|antiques/.test(x.tags?.shop || '') || nm.some(w => shopKey(x.tags?.name || '').includes(w)));
+    } catch { pr('OpenStreetMap did not answer. Try again later.'); break; }
+    await sleep(1100);
+  }
+  await dbPut('meta', S.shopOsm, 'shopOsm');
+}
 async function renderTrips() {
   const el = $('#v-trips'), by = new Map();
   for (const t of S.trips) await tripPlaces(t);
@@ -2403,7 +2511,7 @@ async function renderSpend(arg) {
   if (!S.eatStayAll) { el.innerHTML = '<h1>Purchases</h1><p class="mute">Working it out…</p>'; await ensureEatStays(all); S.eatStayAll = 1; }
   const years = [...new Set(all.map(i => i.day.slice(0, 4)))].sort().reverse();
   const months = S.spPeriod.length === 7 ? [S.spPeriod] : [];
-  el.innerHTML = `<div class="sphead"><h1>Purchases</h1><p class="mute">Search everything you have paid for and sort it: what it was (its box on the month page), who it was for, and who pays in the end. A choice for one purchase wins over one for its payee; a payee choice covers every payment from it, past and future.</p></div>
+  el.innerHTML = `<div class="sphead"><h1>Purchases</h1><p class="mute">Search everything you have paid for and sort it: what it was (its box on the month page), who it was for, and who pays in the end. A choice for one purchase wins over one for its payee; a payee choice covers every payment from it, past and future. <a href="#/shops">Thrift and record shops →</a></p></div>
     <div class="spctl">
       <input id="spQ" type="search" placeholder="Search: name, category, place, amount" value="${esc(S.spQ || '')}">
       <select id="spPer"><option value="">All years</option>${months.map(m => `<option value="${m}" selected>${esc(new Date(m + '-15T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'}))}</option>`).join('')}${years.map(y => `<option value="${y}"${S.spPeriod === y ? ' selected' : ''}>${y}</option>`).join('')}</select>

@@ -945,3 +945,9 @@ html.dark .att.inc{background:rgba(70,170,105,.14);border-color:rgba(110,200,140
 .covm{display:grid;grid-template-columns:repeat(12,1fr);gap:3px;margin:.4em 0}
 .covm>*{height:1.5em;border-radius:3px;font-size:.72em;display:flex;align-items:center;justify-content:center;text-decoration:none;color:var(--ink)}
 .covgaps{list-style:none;margin:0;padding:0}.covgaps li{display:flex;gap:.6em;padding:.45em 0;border-top:1px solid var(--line)}.covgaps li:first-child{border-top:none}
+/* thrift and records */
+.shtag{font-size:.72em;color:var(--mute);white-space:nowrap}
+.shhit{display:inline-block;height:.45em;border-radius:3px;background:var(--acc);vertical-align:middle;margin-right:.3em}
+.shtab td{vertical-align:top}
+.shchips{margin-bottom:.6em}
+.shmap{height:300px;border-radius:var(--r);margin-top:.6em}
