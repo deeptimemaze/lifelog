@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 122, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 123, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -871,7 +871,7 @@ function normalizeTimeline(d) {
   return out;
 }
 
-async function importTimelineText(text, onProg = () => {}) {
+async function buildTimeline(text, onProg = () => {}) {
   onProg('Reading file…');
   await sleep(30);
   const n = normalizeTimeline(JSON.parse(text));
@@ -921,15 +921,19 @@ async function importTimelineText(text, onProg = () => {}) {
   }
   const trips = n.trips.map((t, i) => ({id: 'trip' + i, s: localStr(t.s, t.off), e: localStr(t.e, t.offE), d: Math.round((t.e - t.s) / 60000), km: t.km, dest: t.dest}));
 
-  const summary = {};
   for (const d of days.values()) {
     d.v.sort((x, y) => x.s < y.s ? -1 : 1);
     d.a.sort((x, y) => x.s < y.s ? -1 : 1);
     d.p.sort((x, y) => x[2] - y[2]);
     d.p = d.p.filter((q, i, arr) => !i || q[2] !== arr[i-1][2] || q[0] !== arr[i-1][0] || q[1] !== arr[i-1][1]);
-    summary[d.date] = null;
   }
   for (const p of places.values()) p.days.sort();
+  return {n, days, places, trips};
+}
+// the first import, or "Replace everything": the file becomes the timeline
+async function importTimelineText(text, onProg = () => {}) { return saveTimeline(await buildTimeline(text, onProg), onProg); }
+async function saveTimeline({n, days, places, trips}, onProg = () => {}) {
+  const summary = {}; for (const d of days.values()) summary[d.date] = null;
 
   { const keep = S.places; S.places = places; for (const d of days.values()) summary[d.date] = summarizeDay(d); S.places = keep; }
   onProg('Saving…');
@@ -938,7 +942,7 @@ async function importTimelineText(text, onProg = () => {}) {
   await dbPutMany('places', [...places.values()]);
   await dbPutMany('trips', trips);
   await dbPut('meta', summary, 'summary');
-  await dbPut('meta', {at: Date.now(), visits: n.visits.length, acts: n.acts.length, pts: n.pts.length}, 'timelineInfo');
+  await dbPut('meta', {at: Date.now(), visits: n.visits.length, acts: n.acts.length, pts: n.pts.length, ...(n.first ? {first: n.first, last: n.last} : {})}, 'timelineInfo');
   await dbDel('meta', 'oldFill'); S.oldFill = null;   // the older history filled in days that are now replaced
   S.summary = summary; S.places = places; S.trips = trips; S.drift = null; S.pat = S.qual = null;
   computeEff();
@@ -5404,6 +5408,91 @@ async function flickrClock(it) {
   return {off, fix: near && near.d <= 300 ? it.day + 'T' + mhm(near.m) : null, nearD: near?.d};
 }
 
+// ---------------------------------------------------------------- a new Timeline export, added day by day
+// Google revises and also removes: a day is taken from the new file only when it has at least as much as yours.
+const tlGoogle = (rec, base) => {   // the part of a day that came from Google (before the older export filled it in)
+  const b = base || rec;
+  return {v: b.v.filter(x => !x.gps && !x.back && x.src !== 'old'), a: b.a.filter(x => x.src !== 'old'), p: (b.p || []).filter(q => !q[3])};
+};
+const tlSig = g => g.v.map(x => x.s).join() + '|' + g.a.map(x => x.s).join();
+async function tlMergePlan(B) {
+  const fill = S.oldFill && S.oldFill.tlAt === (await dbGet('meta', 'timelineInfo'))?.at ? S.oldFill : null;
+  const plan = {add: [], upd: [], keep: [], same: 0, onlyYours: 0}, seen = new Set();
+  for (const nd of B.days.values()) {
+    seen.add(nd.date);
+    const cur = await dbGet('days', nd.date);
+    if (!cur || (!cur.v.length && !cur.a.length && !cur.p?.length)) { plan.add.push(nd.date); continue; }
+    const g = tlGoogle(cur, fill?.days[nd.date]?.had ? fill.days[nd.date] : null);
+    if (fill?.days[nd.date] && !fill.days[nd.date].had) { plan.upd.push(nd.date); continue; }   // only the older export had it
+    const nf = {date: nd.date, v: nd.v.map(x => ({...x})), a: nd.a.map(x => ({...x})), p: nd.p}; fixFlips(nd.date, nf);   // as Lifelog would clean it
+    const ng = tlGoogle(nf);
+    if (tlSig(g) === tlSig(ng) && Math.abs(g.p.length - ng.p.length) <= 2) { plan.same++; continue; }
+    if (ng.v.length + ng.a.length >= g.v.length + g.a.length && ng.p.length >= g.p.length * 0.9) plan.upd.push(nd.date);
+    else plan.keep.push(nd.date);
+  }
+  for (const d of Object.keys(S.summary)) if (!seen.has(d)) plan.onlyYours++;
+  const ds = [...B.days.keys()].sort(); plan.first = ds[0]; plan.last = ds[ds.length - 1];
+  return plan;
+}
+async function tlMergeApply(B, plan, onProg = () => {}) {
+  const info0 = await dbGet('meta', 'timelineInfo');
+  const fill = S.oldFill && S.oldFill.tlAt === info0?.at ? S.oldFill : null;
+  const over = (x, list) => list.some(y => minsBetween(x.s, y.e) > 5 && minsBetween(y.s, x.e) > 5);
+  const changed = [];
+  let i = 0;
+  for (const d of [...plan.add, ...plan.upd]) {
+    if (++i % 50 === 0) { onProg(`Adding ${i} of ${plan.add.length + plan.upd.length} days…`); await sleep(0); }
+    const nd = B.days.get(d), cur = await dbGet('days', d), f = fill?.days[d];
+    const rec = {date: d, v: [...nd.v], a: [...nd.a], p: [...nd.p]};
+    if (cur) {   // what the older export added stays, where it still fits
+      const basePts = f ? new Set((f.p || []).map(q => q.join())) : null;
+      for (const x of cur.v) if (x.src === 'old' && !over(x, rec.v)) rec.v.push(x);
+      for (const x of cur.a) if (x.src === 'old' && !over(x, [...rec.a, ...nd.v])) rec.a.push(x);
+      for (const q of cur.p || []) if ((q[3] || (basePts && !basePts.has(q.join()))) && !nd.p.some(r => Math.abs(r[2] - q[2]) < 2)) rec.p.push(q[3] ? q : [...q, 1]);
+      rec.v.sort((x, y) => x.s < y.s ? -1 : 1); rec.a.sort((x, y) => x.s < y.s ? -1 : 1); rec.p.sort((x, y) => x[2] - y[2]);
+      if (f) fill.days[d] = {had: true, v: nd.v, a: nd.a, p: nd.p};   // removing the older export now leaves Google's new day
+    }
+    await dbPut('days', rec); changed.push(d);
+  }
+  onProg('Adding new places…');
+  for (const p of B.places.values()) if (!S.places.has(p.id)) await dbPut('places', {...p, n: 0, days: []});
+  await recountPlaces(await dbAll('days'));
+  S.places = new Map((await dbAll('places')).map(p => [p.id, p]));
+  { const have = new Set(S.trips.map(t => t.s)), add = B.trips.filter(t => !have.has(t.s)).map(t => ({...t, id: 'trip' + t.s}));
+    if (add.length) { await dbPutMany('trips', add); S.trips = await dbAll('trips'); } }
+  onProg('Checking the new days…');
+  for (const d of changed) { const rec = await dbGet('days', d); fixFlips(d, rec); await cutLongLunches(d, rec); await dbPut('days', rec); S.summary[d] = summarizeDay(rec); }
+  await dbPut('meta', S.summary, 'summary');
+  const at = Date.now();
+  await dbPut('meta', {...(info0 || {}), at, imp: at, visits: B.n.visits.length, acts: B.n.acts.length, pts: B.n.pts.length, added: {at, add: plan.add.length, upd: plan.upd.length, keep: plan.keep.length}}, 'timelineInfo');
+  if (fill) { fill.tlAt = at; await dbPut('meta', fill, 'oldFill'); S.oldFill = fill; }
+  S.drift = null; S.pat = S.qual = null; computeEff();
+  if (Object.keys(S.shopGeo || {}).length) { onProg('Checking shops you placed on the map…'); await applyGeo(); }
+  if (S.rcpt?.size) { onProg('Placing your receipts…'); indexItems(); await applyReceipts(); }
+  const pl = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  return `${pl(plan.add.length, 'new day')}, ${plan.upd.length} updated, ${plan.keep.length} kept as you had them`;
+}
+async function tlStart(file) {   // the Data page: compare first, then ask
+  go('#/data'); await sleep(50);
+  const pr = m => { if ($('#tlProg')) $('#tlProg').textContent = m; };
+  try { const B = await buildTimeline(await file.text(), pr); pr('Comparing with your timeline…'); S.tlPlan = {B, plan: await tlMergePlan(B), name: file.name}; renderData(); }
+  catch (e) { console.error(e); pr('Could not read it: ' + e.message); }
+}
+function tlPlanHtml() {
+  const T = S.tlPlan; if (!T) return '';
+  const P = T.plan, fd = d => esc(fmtDay(d, {day: 'numeric', month: 'short', year: 'numeric'}));
+  const span = a => { if (!a.length) return ''; const s = [...a].sort(); return s.length === 1 ? ` (${fd(s[0])})` : s.length <= 40 && s[0].slice(0, 7) === s[s.length - 1].slice(0, 7) ? ` (${fd(s[0])} – ${fd(s[s.length - 1])})` : ''; };
+  const list = (a, why) => a.map(d => `<tr><td><a href="#/day/${d}">${fd(d)}</a></td><td class="mute">${why}</td></tr>`).join('');
+  return `<div class="tlplan"><p><b>${esc(T.name)}</b> · ${fd(P.first)} – ${fd(P.last)}. Compared with your timeline, day by day:</p>
+    <ul class="mlist"><li>📅 <b>${P.add.length} new day${P.add.length === 1 ? '' : 's'}</b>${span(P.add)}: added</li>
+      <li>✏️ <b>${P.upd.length} day${P.upd.length === 1 ? '' : 's'}</b> Google has changed or added to: updated</li>
+      <li>🛡️ <b>${P.keep.length} day${P.keep.length === 1 ? '' : 's'}</b> where Google now has less than you: kept as you have them</li>
+      <li>✓ <b>${P.same.toLocaleString(LANG)} days</b> the same: untouched${P.onlyYours ? ` · ${P.onlyYours.toLocaleString(LANG)} day${P.onlyYours === 1 ? '' : 's'} only you have: kept` : ''}</li></ul>
+    <p class="mute"><small>${S.oldFill ? 'What the older export filled in stays, also on updated days, where it fits in the gaps. ' : ''}Your names and corrections are kept as always.</small></p>
+    ${P.add.length + P.upd.length + P.keep.length ? `<details><summary class="mute"><small>Show the changed days</small></summary><table class="gtab">${list(P.add, 'new')}${list(P.upd, 'updated')}${list(P.keep, 'Google has less: kept')}</table></details>` : ''}
+    <div class="btns"><button class="primary" id="tlAdd"${P.add.length + P.upd.length ? '' : ' disabled'}>Add what's new</button><button id="tlCancel">Cancel</button><button class="linkish" id="tlAll">Replace everything instead</button></div></div>`;
+}
+
 // ---------------------------------------------------------------- older location history (an old Takeout's Records.json / Platshistorik.json)
 // Fills in only what today's timeline lacks: flights, trips and stops in the gaps between your visits and trips,
 // and the GPS points of days with few. Visits, names and corrections are never changed. Everything added is
@@ -5487,7 +5576,7 @@ async function oldPlan(text, onProg) {
     // the points: only for days chosen above, thinned like an import (one a minute or so)
     let addP = [];
     if (why) { const seen = new Set((rec?.p || []).map(x => x[2] + ':' + x[0].toFixed(4))); let lk = null;
-      for (const x of pts) { if (lk && x[2] - lk[2] < 2 && hav(lk, x) < 200) continue; lk = x; const k = x[2] + ':' + x[0].toFixed(4); if (!seen.has(k)) addP.push([x[0], x[1], x[2]]); } }
+      for (const x of pts) { if (lk && x[2] - lk[2] < 2 && hav(lk, x) < 200) continue; lk = x; const k = x[2] + ':' + x[0].toFixed(4); if (!seen.has(k)) addP.push([x[0], x[1], x[2], 1]); } }
     if (!addV.length && !addA.length && !addP.length) continue;
     days.push({d, why: addF.length && !why ? 'flight' : why, km: Math.round(km), curKm: Math.round(curKm), v: addV, a: addA, p: addP});
   }
@@ -5521,7 +5610,8 @@ async function oldRemove() {
 }
 async function oldDone() {   // the timeline changed: save, and let sync share it as a new timeline
   await dbPut('meta', S.summary, 'summary');
-  const info = (await dbGet('meta', 'timelineInfo')) || {}; info.imp ||= info.at; info.at = Date.now();   // at: when it changed (for sync); imp: when it was imported await dbPut('meta', info, 'timelineInfo');
+  // at: when it changed (for sync); imp: when it was imported
+  const info = (await dbGet('meta', 'timelineInfo')) || {}; info.imp ||= info.at; info.at = Date.now(); await dbPut('meta', info, 'timelineInfo');
   S.pat = S.qual = null; S.drift = null; computeEff();
   return info.at;
 }
@@ -6005,11 +6095,11 @@ async function renderData() {
       <p class="mute"><small>Light or dark. “Same as device” switches with your phone or computer.</small></p>
       ${[['auto', 'Same as device'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<label><input type="radio" name="theme" value="${v}" ${(S.settings.theme || 'auto') === v ? 'checked' : ''}> ${l}</label>`).join('')}</div>
     <div class="card"><h3>Google Timeline</h3>
-      <p>${info ? `Imported ${new Date(info.imp || info.at).toLocaleString(LANG)}: ${info.visits.toLocaleString(LANG)} visits, ${info.acts.toLocaleString(LANG)} trips, ${info.pts.toLocaleString(LANG)} GPS points.` : 'Not imported yet.'}</p>
+      <p>${info ? `${info.added ? 'Last added to' : 'Imported'} ${new Date(info.imp || info.at).toLocaleString(LANG)}${info.added ? ` (${info.added.add} new days, ${info.added.upd} updated)` : ''}: ${info.visits.toLocaleString(LANG)} visits, ${info.acts.toLocaleString(LANG)} trips, ${info.pts.toLocaleString(LANG)} GPS points.` : 'Not imported yet.'}</p>
       <p class="mute"><small>Export on your phone: Settings → Location → Location services → Timeline → Export Timeline data (Android), or Google Maps → your picture → Your Timeline → ⋯ → Location and privacy settings → Export Timeline data (iPhone). Or put the file in the Dropbox Inbox. Old Google Takeout files (Semantic Location History, Records.json) also work. Re-importing replaces the timeline but keeps your place names and items.</small></p>
       <input type="file" id="tlIn" accept=".json,application/json" hidden>
-      ${info ? `<p class="mute"><small>An older Google export with raw points (Records.json, or Platshistorik.json in Swedish)? Choose it here too: Lifelog shows what it would fill in, and replaces nothing.</small></p>` : ''}
-      <button class="primary" id="tlBtn">${info ? 'Re-import' : 'Import'} Timeline JSON</button>
+      ${info ? `<p class="mute"><small>An older Google export with raw points (Records.json, or Platshistorik.json in Swedish)? Choose it here too: Lifelog shows what it would fill in.</small></p>` : ''}
+      ${S.tlPlan ? tlPlanHtml() : `<button class="primary" id="tlBtn">${info ? 'Add a new' : 'Import'} Timeline JSON</button>`}
       <p id="tlProg" class="mute"></p></div>
 
     ${oldCardHtml()}
@@ -6084,10 +6174,20 @@ async function renderData() {
   if ($('#oldNo')) $('#oldNo').onclick = () => { S.oldPlan = null; renderData(); };
   if ($('#oldUndo')) $('#oldUndo').onclick = async () => { if (!confirm('Remove everything the older export added? Those days go back to exactly how they were.')) return; const n = await oldRemove(); S.oldFill = null; toast(`${n} days back as they were`); renderData(); };
   const tlIn = $('#tlIn');
-  $('#tlBtn').onclick = () => tlIn.click();
+  if ($('#tlBtn')) $('#tlBtn').onclick = () => tlIn.click();
+  if ($('#tlCancel')) $('#tlCancel').onclick = () => { S.tlPlan = null; renderData(); };
+  if ($('#tlAdd')) $('#tlAdd').onclick = async () => { const T = S.tlPlan; $('#tlAdd').disabled = $('#tlAll').disabled = true;
+    try { const msg = await tlMergeApply(T.B, T.plan, m => $('#tlProg').textContent = m); S.tlPlan = null; toast('Timeline: ' + msg, 8000); renderData(); }
+    catch (e) { console.error(e); $('#tlProg').textContent = 'Failed: ' + e.message; } };
+  if ($('#tlAll')) $('#tlAll').onclick = async () => { const T = S.tlPlan;
+    if (!confirm(`Replace your whole timeline with ${T.name}? Days Google no longer has${S.oldFill ? ', and what the older export filled in,' : ''} will be gone. Your names and corrections are kept.`)) return;
+    $('#tlAdd').disabled = $('#tlAll').disabled = true;
+    try { await saveTimeline(T.B, m => $('#tlProg').textContent = m); S.tlPlan = null; toast('Timeline replaced'); setTimeout(() => go('#/overview'), 800); }
+    catch (e) { console.error(e); $('#tlProg').textContent = 'Failed: ' + e.message; } };
   tlIn.onchange = async () => {
     const f = tlIn.files[0]; if (!f) return;
     if (hasTimeline() && isOldRecords(await f.slice(0, 400).text())) return oldStart(f);
+    if (hasTimeline()) return tlStart(f);
     const pr = $('#tlProg'); $('#tlBtn').disabled = true;
     try { await importTimelineText(await f.text(), m => pr.textContent = m); toast('Timeline imported'); setTimeout(() => go('#/overview'), 800); }
     catch (e) { console.error(e); pr.textContent = 'Import failed: ' + e.message; $('#tlBtn').disabled = false; }
@@ -6242,7 +6342,10 @@ async function loadState() {
   S.shopFix = (await dbGet('meta', 'shopFix')) || {};
   S.wxDays = (await dbGet('meta', 'wxDays')) || {};
   S.pp = (await dbGet('meta', 'photoPts')) || {}; S.flickr = (await dbGet('meta', 'flickr')) || {}; flickrPts(); S.oldFill = (await dbGet('meta', 'oldFill')) || null;
-  if (S.oldFill && S.oldFill.tlAt !== (await dbGet('meta', 'timelineInfo'))?.at) { await dbDel('meta', 'oldFill'); S.oldFill = null; }
+  if (S.oldFill) { const info = await dbGet('meta', 'timelineInfo');
+    // v122 filled in without saving when: the fill is the newest change, so set it now (and sync shares it)
+    if (info && S.oldFill.tlAt > info.at) { info.imp ||= info.at; info.at = S.oldFill.tlAt; await dbPut('meta', info, 'timelineInfo'); }
+    else if (S.oldFill.tlAt !== info?.at) { await dbDel('meta', 'oldFill'); S.oldFill = null; } }
   S.noLunch = (await dbGet('meta', 'noLunch')) || {};
   S.parkFix = (await dbGet('meta', 'parkFix')) || {};
   S.mail = (await dbGet('meta', 'mail')) || {};
@@ -6301,6 +6404,7 @@ async function boot() {
       toast(await importMailReceipts(JSON.parse(await files[0].text())), 9000); return route();
     }
     if (files.length === 1 && /\.json$/i.test(files[0].name) && hasTimeline() && isOldRecords(await files[0].slice(0, 400).text())) return oldStart(files[0]);
+    if (files.length === 1 && /\.json$/i.test(files[0].name) && files[0].size > 1e6 && hasTimeline() && /semanticSegments|timelineObjects|"startTime"|^\s*\[/.test(await files[0].slice(0, 400).text())) return tlStart(files[0]);
     if (files.length === 1 && /\.json$/i.test(files[0].name) && files[0].size > 1e6 && confirm('Import this as Google Timeline data?')) {
       toast('Importing timeline…', 0); await importTimelineText(await files[0].text(), m => toast(m, 0)); toast('Timeline imported'); return go('#/overview');
     }

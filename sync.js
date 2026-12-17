@@ -436,6 +436,7 @@ async function syncTimeline(force) {
     await dbClear('days'); await dbClear('trips');
     await dbPutMany('days', d.days); await dbPutMany('trips', d.trips || []);
     await dbPut('meta', d.summary || {}, 'summary'); await dbPut('meta', d.info, 'timelineInfo');
+    await dbDel('meta', 'oldFill'); S.oldFill = null;   // another device's timeline: what this one filled in isn't there to remove
     await recountPlaces(d.days);
     SY.rcptRedo = 1;           // the shared timeline may lack the store visits receipts add
     SY.st.tlAt = remote; await sSave();
@@ -507,7 +508,8 @@ async function importInboxFile(file) {
     if (/"format":\s*"lifelog-photopoints"/.test(head)) return importPhotoPoints(JSON.parse(await file.text()), () => {});
     if (/"format":\s*"lifelog-mailreceipts"/.test(head)) return importMailReceipts(JSON.parse(await file.text()));
     if (/"format":\s*"lifelog-backup"/.test(head)) return importBackup(file, () => {});
-    if (hasTimeline() && isOldRecords(head)) throw new Error('an older location history, which would replace your timeline from here: choose it on the Data page (Google Timeline) to fill in only what’s missing');
+    if (hasTimeline() && isOldRecords(head)) throw new Error('an older location history: choose it on the Data page (Google Timeline) to see what it would fill in');
+    if (hasTimeline() && /semanticSegments|timelineObjects|"startTime"|"visit"|"activity"/.test(head)) { const B = await buildTimeline(await file.text(), () => {}); return 'timeline: ' + await tlMergeApply(B, await tlMergePlan(B), () => {}); }
     if (/semanticSegments|timelineObjects|"locations"|"startTime"|"visit"|"activity"/.test(head)) { const d = await importTimelineText(await file.text(), () => {}); return `timeline: ${d.toLocaleString(LANG)} days`; }
     return null;
   }
