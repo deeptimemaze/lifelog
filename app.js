@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 121, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 122, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -939,6 +939,7 @@ async function importTimelineText(text, onProg = () => {}) {
   await dbPutMany('trips', trips);
   await dbPut('meta', summary, 'summary');
   await dbPut('meta', {at: Date.now(), visits: n.visits.length, acts: n.acts.length, pts: n.pts.length}, 'timelineInfo');
+  await dbDel('meta', 'oldFill'); S.oldFill = null;   // the older history filled in days that are now replaced
   S.summary = summary; S.places = places; S.trips = trips; S.drift = null; S.pat = S.qual = null;
   computeEff();
   onProg('Checking lunches that Google made last all afternoon…'); await cutAllLongLunches();
@@ -2474,7 +2475,8 @@ function dayTheme(date, rec, items) {
   const inTowns = towns ? ' in ' + (towns.length > 2 ? towns.slice(0, -1).join(', ') + ' and ' + towns.at(-1) : towns.join(' and ')) : '';
   let title;
   if (concert) title = `${concert.title.split(' (')[0]} live`;
-  else if (flight) title = abroad && where ? `Flying to ${where}` : 'A travel day';
+  else if (flight) { const lf = acts.filter(a => effMode(a) === 'FLYING').pop(), back = lf?.b && homes.length && Math.min(...homes.map(h => hav(h.ll, lf.b))) < 100000;
+    title = abroad && where ? (back ? `Flying home from ${where}` : `Flying to ${where}`) : 'A travel day'; }
   else if (thriftKeys.size >= 3) title = A('thrift-store hunt' + inTowns);
   else if (recShops.size >= 3) title = A('record hunt' + inTowns);
   else if (hol) title = A(sp(adj) + hol);
@@ -2917,7 +2919,7 @@ async function renderDay(date) {
       const m0 = minOfDay(a.s, date), m1 = minOfDay(a.e, date);
       const inside = rec.p.map((p, i) => i).filter(i => rec.p[i][2] >= m0 && rec.p[i][2] <= m1);
       const driftShare = inside.length >= 3 ? inside.filter(i => drift.bad.has(i)).length / inside.length : 0;
-      return `<li class="act" data-ai="${rec.a.indexOf(a)}" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(effDist(a))} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}${fixed && (fixed.m && fixed.m !== a.mode || fixed.dist != null) ? ' <span title="Corrected by you">✎</span>' : ''}${iss ? ` <span class="warn" title="${esc(iss.msg)}">⚠︎ ${esc(iss.msg)}</span>` : ''}${driftShare >= 0.3 ? ` <span class="warn" title="Many GPS points during this trip are drift, so the trip may not have happened">⚡ ${Math.round(driftShare * 100)}% GPS drift, maybe not a real trip</span>` : ''}${tripItems.get(a) ? `<div class="attached">${tripItems.get(a).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(nm(it) || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
+      return `<li class="act" data-ai="${rec.a.indexOf(a)}" style="--mc:${M.c}"><span class="tm">${hm(a.s)}</span><span class="ic">${M.i}</span><div class="bd">${M.l} · ${fmtKm(effDist(a))} · ${fmtDur(a.d ?? minsBetween(a.s, a.e))}${a.src === 'old' ? ` <span class="mute"><small>· from your older Google export${a.gap ? ', the time is a guess: the phone was off' : ''}</small></span>` : ''}${fixed && (fixed.m && fixed.m !== a.mode || fixed.dist != null) ? ' <span title="Corrected by you">✎</span>' : ''}${iss ? ` <span class="warn" title="${esc(iss.msg)}">⚠︎ ${esc(iss.msg)}</span>` : ''}${driftShare >= 0.3 ? ` <span class="warn" title="Many GPS points during this trip are drift, so the trip may not have happened">⚡ ${Math.round(driftShare * 100)}% GPS drift, maybe not a real trip</span>` : ''}${tripItems.get(a) ? `<div class="attached">${tripItems.get(a).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(nm(it) || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
     }
     if (e.type === 'parkpay') {
       const it = e.it;
@@ -5402,6 +5404,156 @@ async function flickrClock(it) {
   return {off, fix: near && near.d <= 300 ? it.day + 'T' + mhm(near.m) : null, nearD: near?.d};
 }
 
+// ---------------------------------------------------------------- older location history (an old Takeout's Records.json / Platshistorik.json)
+// Fills in only what today's timeline lacks: flights, trips and stops in the gaps between your visits and trips,
+// and the GPS points of days with few. Visits, names and corrections are never changed. Everything added is
+// marked (src 'old') and the days as they were are kept, so "Remove what it added" puts them back exactly.
+const OLD_BANDS = [[-180, -114, 'America/Los_Angeles'], [-114, -101, 'America/Denver'], [-101, -84.5, 'America/Chicago'], [-84.5, -50, 'America/New_York'],
+  [-50, -12, null], [-12, -5.5, 'Europe/Dublin'], [-5.5, 2, 'Europe/London'], [2, 22, 'Europe/Stockholm'], [22, 30, 'Europe/Athens'], [30, 45, 'Europe/Istanbul'],
+  [45, 60, 'Asia/Dubai'], [60, 100, 'Asia/Kolkata'], [100, 125, 'Asia/Shanghai'], [125, 150, 'Asia/Tokyo'], [150, 181, 'Australia/Sydney']];
+// the old file has only UTC times: the local time comes from where you were (each zone keeps its own summer time)
+const oldZone = (la, lo) => { if (la >= 36 && la <= 72 && lo >= 2 && lo < 32) return lo < 22 || la > 54 ? 'Europe/Stockholm' : 'Europe/Athens'; const b = OLD_BANDS.find(([a, z]) => lo >= a && lo < z); return b ? b[2] : null; };
+const oldFmt = {}, oldOffC = new Map();
+function oldLocal(t, zone) {   // -> 'YYYY-MM-DDTHH:MM' in that zone
+  const k = zone + '|' + Math.floor(t / 1.8e6); let off = oldOffC.get(k);
+  if (off == null) {
+    const f = oldFmt[zone] ||= new Intl.DateTimeFormat('en-US', {timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'});
+    const q = Object.fromEntries(f.formatToParts(new Date(t)).map(x => [x.type, x.value]));
+    off = Date.UTC(+q.year, q.month - 1, +q.day, +q.hour, +q.minute) - Math.floor(t / 60000) * 60000; oldOffC.set(k, off);
+  }
+  return new Date(t + off).toISOString().slice(0, 16);
+}
+// read the points without building the whole file as objects (it can be hundreds of MB)
+function oldPoints(text) {
+  const out = [], re = /"(?:timestampMs"\s*:\s*"(\d+)|timestamp"\s*:\s*"([^"]+))"\s*,\s*"latitudeE7"\s*:\s*(-?\d+)\s*,\s*"longitudeE7"\s*:\s*(-?\d+)(?:\s*,\s*"accuracy"\s*:\s*(\d+))?/g;
+  let m; while ((m = re.exec(text))) { const t = m[1] ? +m[1] : Date.parse(m[2]); if (t) out.push([t, m[3] / 1e7, m[4] / 1e7, m[5] ? +m[5] : 999]); }
+  return out.sort((a, b) => a[0] - b[0]);
+}
+async function oldPlan(text, onProg) {
+  onProg('Reading the points…'); await sleep(20);
+  const P = oldPoints(text); text = null; if (!P.length) throw new Error('No location points in this file');
+  onProg(`Placing ${P.length.toLocaleString(LANG)} points in local time…`); await sleep(20);
+  const byDay = new Map(), flights = []; let zone = 'Europe/Stockholm', prev = null;
+  for (const [t, la, lo, acc] of P) {
+    zone = oldZone(la, lo) || zone; const l = oldLocal(t, zone), d = l.slice(0, 10);
+    if (acc <= 200) { let x = byDay.get(d); if (!x) byDay.set(d, x = []); x.push([la, lo, +l.slice(11, 13) * 60 + +l.slice(14, 16), acc, l]); }
+    if (prev && acc <= 1000) {
+      const dist = hav([prev.la, prev.lo], [la, lo]), dt = (t - prev.t) / 1000;
+      if (dist > 300000 && dt > 0 && dist / dt * 3.6 > 150 && (dist / dt * 3.6 < 1100 || dt > 20 * 3600)) {   // a flight: far, faster than any car, slower than a plane (a jump of the GPS is not)
+        const last = flights[flights.length - 1];
+        if (last && last.e === prev.l && last.air) { last.e = l; last.tE = t; last.b = [la, lo]; last.m += dist; last.air = false; }   // a point over the sea splits one flight in two
+        else flights.push({s: prev.l, e: l, tS: prev.t, tE: t, a: [prev.la, prev.lo], b: [la, lo], m: dist, gap: dt > 20 * 3600, air: !oldZone(la, lo)});
+      }
+    }
+    if (acc <= 1000) prev = {t, la, lo, l};
+  }
+  onProg('Comparing with your timeline…'); await sleep(20);
+  const days = [], first = [...byDay.keys()].sort()[0], last = [...byDay.keys()].sort().pop();
+  const known = [...S.places.values()].filter(q => q.ll && !q.alias);
+  const nearPlace = ll => { let best = null; for (const q of known) { if (Math.abs(q.ll[0] - ll[0]) > 0.003) continue; const d = hav(q.ll, ll); if (d < 150 && (!best || d < best.d)) best = {id: q.id, d}; } return best?.id; };
+  const fl = new Map(); for (const f of flights) { const d = f.s.slice(0, 10); if (!fl.has(d)) fl.set(d, []); fl.get(d).push(f); }
+  for (const d of [...new Set([...byDay.keys(), ...fl.keys()])].sort()) {
+    const rec = (await dbGet('days', d)) || null, pts = (byDay.get(d) || []).filter(x => x[3] <= 100);
+    const cur = rec?.p?.length || 0, had = !!(rec && (rec.v.length || rec.a.length || cur)), curKm = (S.summary[d]?.km || 0) / 1000;
+    let km = 0, lp = null; for (const x of pts) { if (lp && hav(lp, x) >= 50) { km += hav(lp, x); lp = x; } else if (!lp) lp = x; } km /= 1000;
+    const why = !had ? (pts.length >= 20 ? 'missing' : null) : cur < 20 && pts.length >= 100 ? 'thin' : km > Math.max(5, curKm * 2) && km - curKm > 5 ? 'travel' : null;
+    // flights today's timeline doesn't have (it often has them, sometimes a day either side)
+    const addF = [];
+    for (const f of fl.get(d) || []) {
+      let have = false;
+      for (const k of [-1, 0, 1]) { const r = k ? await dbGet('days', addDays(d, k)) : rec; if ((r?.a || []).some(a => /FLY/.test(effMode(a)) && a.e >= f.s && a.s <= f.e)) have = true; }
+      if (!have) addF.push(f);
+    }
+    if (!why && !addF.length) continue;
+    // stays and moves in the old points; only those in a gap of today's timeline
+    const busy = [...(rec?.v || []), ...(rec?.a || [])].map(x => [minOfDay(x.s, d), minOfDay(x.e, d)]);
+    for (const f of addF) busy.push([f.s.slice(0, 10) === d ? minOfDay(f.s, d) : 0, f.e.slice(0, 10) === d ? minOfDay(f.e, d) : 1440]);
+    const free = (m0, m1) => !busy.some(([a, b]) => Math.min(b, m1) - Math.max(a, m0) > 5);
+    const stays = []; let i = 0;
+    while (i < pts.length) { let j = i; while (j + 1 < pts.length && hav(pts[i], pts[j + 1]) < 150) j++;
+      if (pts[j][2] - pts[i][2] >= 10) stays.push({m0: pts[i][2], m1: pts[j][2], i, j, ll: [median(pts.slice(i, j + 1).map(x => x[0])), median(pts.slice(i, j + 1).map(x => x[1]))]});
+      i = j + 1; }
+    const addV = [], addA = [];
+    for (const st of stays) { const pid = nearPlace(st.ll); if (pid && free(st.m0, st.m1) && st.m1 - st.m0 >= 10) addV.push({s: pts[st.i][4], e: pts[st.j][4], d: st.m1 - st.m0, pid, src: 'old'}); }
+    const ends = [{j: -1, m1: pts[0]?.[2]}, ...stays, {i: pts.length, m0: pts[pts.length - 1]?.[2]}];
+    for (let k = 0; k + 1 < ends.length; k++) {
+      const a = Math.max(0, ends[k].j ?? 0), b = Math.min(pts.length - 1, ends[k + 1].i ?? pts.length - 1); if (b - a < 2) continue;
+      let m = 0; for (let q = a + 1; q <= b; q++) m += hav(pts[q - 1], pts[q]);
+      const m0 = pts[a][2], m1 = pts[b][2], kmh = m / 1000 / Math.max(1, m1 - m0) * 60;
+      if (m < 800 || m1 - m0 < 3 || !free(m0, m1) || kmh > 200) continue;
+      addA.push({s: pts[a][4], e: pts[b][4], d: m1 - m0, mode: kmh < 7 ? 'WALKING' : 'IN_VEHICLE', m: Math.round(m), a: [pts[a][0], pts[a][1]], b: [pts[b][0], pts[b][1]], src: 'old'});
+    }
+    for (const f of addF) addA.push({s: f.s, e: f.e, d: Math.round((f.tE - f.tS) / 60000), mode: 'FLYING', m: Math.round(f.m), a: f.a, b: f.b, src: 'old', ...(f.gap ? {gap: 1} : {})});
+    // the points: only for days chosen above, thinned like an import (one a minute or so)
+    let addP = [];
+    if (why) { const seen = new Set((rec?.p || []).map(x => x[2] + ':' + x[0].toFixed(4))); let lk = null;
+      for (const x of pts) { if (lk && x[2] - lk[2] < 2 && hav(lk, x) < 200) continue; lk = x; const k = x[2] + ':' + x[0].toFixed(4); if (!seen.has(k)) addP.push([x[0], x[1], x[2]]); } }
+    if (!addV.length && !addA.length && !addP.length) continue;
+    days.push({d, why: addF.length && !why ? 'flight' : why, km: Math.round(km), curKm: Math.round(curKm), v: addV, a: addA, p: addP});
+  }
+  return {n: P.length, first, last, days, at: Date.now()};
+}
+async function oldApply(plan, onProg) {
+  const keep = (await dbGet('meta', 'oldFill')) || {days: {}};
+  let i = 0;
+  for (const x of plan.days) {
+    if (++i % 25 === 0) { onProg(`Filling in ${i} of ${plan.days.length} days…`); await sleep(0); }
+    const rec = (await dbGet('days', x.d)) || {date: x.d, v: [], a: [], p: []};
+    if (!keep.days[x.d]) keep.days[x.d] = {had: !!(await dbGet('days', x.d)), v: rec.v, a: rec.a, p: rec.p || []};
+    rec.v = [...rec.v, ...x.v].sort((a, b) => a.s < b.s ? -1 : 1);
+    rec.a = [...rec.a, ...x.a].sort((a, b) => a.s < b.s ? -1 : 1);
+    rec.p = [...(rec.p || []), ...x.p].sort((a, b) => a[2] - b[2]);
+    await dbPut('days', rec); S.summary[x.d] = summarizeDay(rec);
+  }
+  keep.at = Date.now(); keep.file = {first: plan.first, last: plan.last, n: plan.n};
+  keep.count = {days: Object.keys(keep.days).length, fly: plan.days.reduce((t, x) => t + x.a.filter(a => a.mode === 'FLYING').length, 0) + (keep.count?.fly || 0)};
+  keep.tlAt = await oldDone(); await dbPut('meta', keep, 'oldFill');
+}
+async function oldRemove() {
+  const keep = await dbGet('meta', 'oldFill'); if (!keep || keep.tlAt !== (await dbGet('meta', 'timelineInfo'))?.at) return 0;
+  for (const [d, o] of Object.entries(keep.days)) {
+    if (!o.had) { await dbDel('days', d); delete S.summary[d]; continue; }
+    const rec = await dbGet('days', d); if (!rec) continue;
+    rec.v = o.v; rec.a = o.a; rec.p = o.p; await dbPut('days', rec); S.summary[d] = summarizeDay(rec);
+  }
+  await dbDel('meta', 'oldFill'); await oldDone();
+  return Object.keys(keep.days).length;
+}
+async function oldDone() {   // the timeline changed: save, and let sync share it as a new timeline
+  await dbPut('meta', S.summary, 'summary');
+  const info = (await dbGet('meta', 'timelineInfo')) || {}; info.imp ||= info.at; info.at = Date.now();   // at: when it changed (for sync); imp: when it was imported await dbPut('meta', info, 'timelineInfo');
+  S.pat = S.qual = null; S.drift = null; computeEff();
+  return info.at;
+}
+const isOldRecords = head => /"locations"\s*:\s*\[/.test(head) && !/semanticSegments|timelineObjects/.test(head);
+const hasTimeline = () => Object.keys(S.summary || {}).length > 0;
+async function oldStart(file) {   // a file is chosen: work out what it adds, and show it on the Data page
+  go('#/data'); await sleep(50);
+  const pr = () => $('#oldProg');
+  try { S.oldPlan = await oldPlan(await file.text(), m => { if (pr()) pr().textContent = m; else toast(m, 0); }); $('#toast').hidden = true; renderData(); setTimeout(() => $('#oldCard')?.scrollIntoView({block: 'start'}), 50); }
+  catch (e) { toast('Could not read it: ' + e.message, 8000); }
+}
+function oldCardHtml() {
+  const P = S.oldPlan, F = S.oldFill;
+  if (!P && !F) return '';
+  const nf = P ? P.days.reduce((t, x) => t + x.a.filter(a => a.mode === 'FLYING').length, 0) : 0, by = w => P ? P.days.filter(x => x.why === w).length : 0;
+  const nT = P ? P.days.filter(x => x.a.some(a => a.mode !== 'FLYING') || x.v.length).length : 0;
+  const row = x => `<tr><td><a href="#/day/${x.d}">${esc(fmtDay(x.d, {day: 'numeric', month: 'short', year: 'numeric'}))}</a></td><td>${[
+    ...x.a.filter(a => a.mode === 'FLYING').map(a => `✈️ ${fmtKm(a.m)}${a.gap ? ' (time unknown)' : ''}`),
+    x.a.filter(a => a.mode !== 'FLYING').length ? `${x.a.filter(a => a.mode !== 'FLYING').length} trip${x.a.filter(a => a.mode !== 'FLYING').length > 1 ? 's' : ''}` : '',
+    x.v.length ? `${x.v.length} stop${x.v.length > 1 ? 's' : ''}` : '', x.p.length ? `+${x.p.length} points` : ''].filter(Boolean).join(' · ')}</td><td class="r mute">${x.why === 'missing' ? 'not in your timeline' : x.why === 'travel' ? `${x.km} km, now ${x.curKm}` : x.why === 'thin' ? 'few points now' : ''}</td></tr>`;
+  return `<div class="card" id="oldCard"><h3>Older location history</h3>
+    ${F ? `<p>Filled in ${esc(fmtDay(new Date(F.at).toISOString().slice(0, 10)))} from an older Google export (${esc(F.file?.first || '')} – ${esc(F.file?.last || '')}): ${F.count?.days || Object.keys(F.days).length} days${F.count?.fly ? `, ${F.count.fly} flights` : ''}. Its trips and flights are marked “from your older Google export”.</p>
+      <div class="btns"><button id="oldUndo">Remove what it added</button></div>` : ''}
+    ${P ? `<p>${P.n.toLocaleString(LANG)} points, ${esc(fmtDay(P.first, {day: 'numeric', month: 'short', year: 'numeric'}))} – ${esc(fmtDay(P.last, {day: 'numeric', month: 'short', year: 'numeric'}))}. It can fill in, without changing anything you have:</p>
+      <ul class="mlist"><li>✈️ <b>${nf} flight${nf === 1 ? '' : 's'}</b> your timeline lacks</li><li>📍 <b>${by('travel')} days</b> with travel your timeline missed (${nT} days get trips or stops in their gaps)</li>
+        <li>〰️ <b>${by('thin')} days</b> with few GPS points: a fuller route</li><li>📅 <b>${by('missing')} days</b> your timeline doesn't have</li></ul>
+      <p class="mute"><small>Only in the gaps: never over a visit or trip you have. Stops only at places Lifelog knows. Visits, place names and your corrections stay as they are, and everything added can be removed again in one go.${F ? ' Days already filled in are filled again only with what they still lack.' : ''}</small></p>
+      <details><summary class="mute"><small>Show the ${P.days.length} days</small></summary><table class="gtab">${P.days.map(row).join('')}</table></details>
+      <div class="btns"><button class="primary" id="oldGo">Fill in</button><button id="oldNo">Not now</button></div>` : ''}
+    <p id="oldProg" class="mute"></p></div>`;
+}
+
 // ---------------------------------------------------------------- photo points (made on your computer by tools/photo_points.py)
 // S.pp: {date: [[localTime, lat, lng, accuracy, kind, camera, path], ...]}, never sent anywhere
 async function importPhotoPoints(d, onProg) {
@@ -5853,12 +6005,14 @@ async function renderData() {
       <p class="mute"><small>Light or dark. “Same as device” switches with your phone or computer.</small></p>
       ${[['auto', 'Same as device'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<label><input type="radio" name="theme" value="${v}" ${(S.settings.theme || 'auto') === v ? 'checked' : ''}> ${l}</label>`).join('')}</div>
     <div class="card"><h3>Google Timeline</h3>
-      <p>${info ? `Imported ${new Date(info.at).toLocaleString(LANG)}: ${info.visits.toLocaleString(LANG)} visits, ${info.acts.toLocaleString(LANG)} trips, ${info.pts.toLocaleString(LANG)} GPS points.` : 'Not imported yet.'}</p>
+      <p>${info ? `Imported ${new Date(info.imp || info.at).toLocaleString(LANG)}: ${info.visits.toLocaleString(LANG)} visits, ${info.acts.toLocaleString(LANG)} trips, ${info.pts.toLocaleString(LANG)} GPS points.` : 'Not imported yet.'}</p>
       <p class="mute"><small>Export on your phone: Settings → Location → Location services → Timeline → Export Timeline data (Android), or Google Maps → your picture → Your Timeline → ⋯ → Location and privacy settings → Export Timeline data (iPhone). Or put the file in the Dropbox Inbox. Old Google Takeout files (Semantic Location History, Records.json) also work. Re-importing replaces the timeline but keeps your place names and items.</small></p>
       <input type="file" id="tlIn" accept=".json,application/json" hidden>
+      ${info ? `<p class="mute"><small>An older Google export with raw points (Records.json, or Platshistorik.json in Swedish)? Choose it here too: Lifelog shows what it would fill in, and replaces nothing.</small></p>` : ''}
       <button class="primary" id="tlBtn">${info ? 'Re-import' : 'Import'} Timeline JSON</button>
       <p id="tlProg" class="mute"></p></div>
 
+    ${oldCardHtml()}
     <div class="card"><h3>Add photos, receipts, tickets, emails…</h3>
       <p>Pick any files. Times are read from photo EXIF, email headers, calendar files, or dates in file names; you can check them before saving.</p>
       <p class="mute"><small>Photos · videos · PDFs and documents (receipts, tickets) · .eml emails · .ics calendars · .csv/.json tables (needs a time/date column; title, text, lat, lng, type columns are used if present) · setlist.fm concert exports.</small></p>
@@ -5926,10 +6080,14 @@ async function renderData() {
   </div>`;
   $('#rcIn').onchange = async e => { const f = [...e.target.files]; if (f.length) await runReceiptImport(f, m => { const p = $('#rcProg'); if (p) p.textContent = m; }); };
   if ($('#rcDel')) $('#rcDel').onclick = async () => { if (!confirm(`Remove all ${S.rcpt.size} receipts? Purchases keep their bank details; times and visits that came from receipts are removed.`)) return; await removeReceipts(); toast('Receipts removed'); renderData(); };
+  if ($('#oldGo')) $('#oldGo').onclick = async () => { $('#oldGo').disabled = true; await oldApply(S.oldPlan, m => $('#oldProg').textContent = m); const n = S.oldPlan.days.length; S.oldPlan = null; S.oldFill = await dbGet('meta', 'oldFill'); toast(`Filled in ${n} days from the older export`, 6000); renderData(); };
+  if ($('#oldNo')) $('#oldNo').onclick = () => { S.oldPlan = null; renderData(); };
+  if ($('#oldUndo')) $('#oldUndo').onclick = async () => { if (!confirm('Remove everything the older export added? Those days go back to exactly how they were.')) return; const n = await oldRemove(); S.oldFill = null; toast(`${n} days back as they were`); renderData(); };
   const tlIn = $('#tlIn');
   $('#tlBtn').onclick = () => tlIn.click();
   tlIn.onchange = async () => {
     const f = tlIn.files[0]; if (!f) return;
+    if (hasTimeline() && isOldRecords(await f.slice(0, 400).text())) return oldStart(f);
     const pr = $('#tlProg'); $('#tlBtn').disabled = true;
     try { await importTimelineText(await f.text(), m => pr.textContent = m); toast('Timeline imported'); setTimeout(() => go('#/overview'), 800); }
     catch (e) { console.error(e); pr.textContent = 'Import failed: ' + e.message; $('#tlBtn').disabled = false; }
@@ -6083,7 +6241,8 @@ async function loadState() {
   S.visitFix = (await dbGet('meta', 'visitFix')) || {};
   S.shopFix = (await dbGet('meta', 'shopFix')) || {};
   S.wxDays = (await dbGet('meta', 'wxDays')) || {};
-  S.pp = (await dbGet('meta', 'photoPts')) || {}; S.flickr = (await dbGet('meta', 'flickr')) || {}; flickrPts();
+  S.pp = (await dbGet('meta', 'photoPts')) || {}; S.flickr = (await dbGet('meta', 'flickr')) || {}; flickrPts(); S.oldFill = (await dbGet('meta', 'oldFill')) || null;
+  if (S.oldFill && S.oldFill.tlAt !== (await dbGet('meta', 'timelineInfo'))?.at) { await dbDel('meta', 'oldFill'); S.oldFill = null; }
   S.noLunch = (await dbGet('meta', 'noLunch')) || {};
   S.parkFix = (await dbGet('meta', 'parkFix')) || {};
   S.mail = (await dbGet('meta', 'mail')) || {};
@@ -6141,6 +6300,7 @@ async function boot() {
     if (files.length === 1 && /\.json$/i.test(files[0].name) && /^\{"format":\s*"lifelog-mailreceipts"/.test(await files[0].slice(0, 60).text())) {
       toast(await importMailReceipts(JSON.parse(await files[0].text())), 9000); return route();
     }
+    if (files.length === 1 && /\.json$/i.test(files[0].name) && hasTimeline() && isOldRecords(await files[0].slice(0, 400).text())) return oldStart(files[0]);
     if (files.length === 1 && /\.json$/i.test(files[0].name) && files[0].size > 1e6 && confirm('Import this as Google Timeline data?')) {
       toast('Importing timeline…', 0); await importTimelineText(await files[0].text(), m => toast(m, 0)); toast('Timeline imported'); return go('#/overview');
     }

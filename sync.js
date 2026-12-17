@@ -507,6 +507,7 @@ async function importInboxFile(file) {
     if (/"format":\s*"lifelog-photopoints"/.test(head)) return importPhotoPoints(JSON.parse(await file.text()), () => {});
     if (/"format":\s*"lifelog-mailreceipts"/.test(head)) return importMailReceipts(JSON.parse(await file.text()));
     if (/"format":\s*"lifelog-backup"/.test(head)) return importBackup(file, () => {});
+    if (hasTimeline() && isOldRecords(head)) throw new Error('an older location history, which would replace your timeline from here: choose it on the Data page (Google Timeline) to fill in only what’s missing');
     if (/semanticSegments|timelineObjects|"locations"|"startTime"|"visit"|"activity"/.test(head)) { const d = await importTimelineText(await file.text(), () => {}); return `timeline: ${d.toLocaleString(LANG)} days`; }
     return null;
   }
