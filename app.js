@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 124, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 125, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -4683,7 +4683,16 @@ async function applyMail() {
           meta: {Amount: a, Category: 'Bil / Parkering', From: `your ${MAIL_SRC[r.src]} receipt`}}); }
       continue;
     }
-    if (r.kind === 'order') { if (r.total || r.pay) for (const it of orderFind(r, taken)) { taken.add(it.id); S.mailBy.set(it.id, r);   // only adds detail: never a purchase of its own
+    if (r.kind === 'order') { const got = r.total || r.pay ? orderFind(r, taken) : [];
+      // a receipt from your folder with no payment anywhere (paid by Swish, invoice or cash): the receipt is the purchase, unless the bank export covers that day
+      if (!got.length && r.make && r.total && !inBank(r.date)) { const id = 'mail-tx-' + r.ref, a = r.total.toFixed(2) + ' SEK';
+        want.set(id, {ll: null, llSrc: null, tags: [], url: '', created: 0, kind: 'transaction', title: r.shop, text: a, id, src: 'mail', mail: r.ref, day: r.date, t: r.date + 'T' + (r.time || '00:00'), allDay: !r.time,
+          meta: {Amount: a, ...(r.cat ? {Category: r.cat} : {}), From: 'your receipts folder, not in your spreadsheet'}}); S.mailBy.set(id, r);
+        if (!S.items.get(id)?.link) {   // you were at the shop that day: the purchase was made there, during that visit
+          const rec = await dbGet('days', r.date), w = shopKey(r.shop || '').slice(0, 8);
+          const v = rec?.v && w.length >= 5 && dayVisitsOf(rec).find(v => shopKey(placeName(v.pid)).includes(w) && (!r.time || (minsBetween(v.s, want.get(id).t) >= -15 && minsBetween(want.get(id).t, v.e) >= -15)));
+          if (v) Object.assign(want.get(id), {pid: v.pid, link: 'auto', linkWhy: 'you were at ' + placeName(v.pid) + ' that day', ...(r.time ? {} : {t: v.s.slice(0, 16), allDay: false})}); } }
+      for (const it of got) { taken.add(it.id); S.mailBy.set(it.id, r);   // otherwise it only adds detail
         if (r.store && r.time && it.mailT !== r.ref && (it.allDay || it.t.slice(11, 16) === '00:00') && it.day === r.date) { it.mailT = r.ref; it.rt = r.date + 'T' + r.time; it.t = it.rt; it.allDay = false; await dbPut('items', it); changed++; } }
       continue; }
     const it = mailFind(r, taken);
@@ -4727,9 +4736,9 @@ async function importMailReceipts(d) {
   const old = (await dbGet('meta', 'mail')) || {}, n0 = Object.keys(old).length;
   for (const r of recs) old[r.ref] = r;
   await dbPut('meta', old, 'mail'); await loadState();
-  const n = Object.keys(old).length - n0, refs = new Set([...S.mailBy.values()].map(r => r.ref)), hit = recs.filter(r => refs.has(r.ref)).length, made = recs.filter(r => S.items.has('mail-' + r.ref)).length;
+  const n = Object.keys(old).length - n0, refs = new Set([...S.mailBy].filter(([id]) => !id.startsWith('mail-tx-')).map(([, r]) => r.ref)), hit = recs.filter(r => refs.has(r.ref)).length, made = recs.filter(r => S.items.has('mail-' + r.ref) || S.items.has('mail-tx-' + r.ref)).length;
   if (recs.every(r => PARK_SRC.has(r.src))) return `${recs.length} parking${recs.length === 1 ? '' : 's'}${n < recs.length ? ` (${n} new)` : ''}: ${(n => n === 1 ? 'one short stop' : n + ' short stops')((sp => recs.filter(r => sp.has(r.ref)).length)(new Set([...S.mailPark.values()].map(x => x.ref))))} now marked as parking, the rest on their day`;
-  return `${recs.length} receipts from your ${recs.every(r => r.src === 'paper') ? 'receipts folder' : 'email'}${n < recs.length ? ` (${n} new)` : ''}: ${hit} add detail to purchases or concerts you had, ${made} are new on their day`;
+  return `${recs.length} receipts from your ${recs.every(r => r.src === 'paper') ? 'receipts folder' : 'email'}${n < recs.length ? ` (${n} new)` : ''}: ${hit} add detail to purchases or concerts you had, ${made} ${recs.some(r => r.make) ? `become purchases (no payment for them in Lifelog)` : 'are new on their day'}`;
 }
 // ---- EasyPark charges your card the day after you park: one charge for all of that day's parkings (now and then two days, or the
 // monthly 49 kr fee added). Each charge goes back to the day you parked: by the receipts where there are any, else to the last day the car was out.
