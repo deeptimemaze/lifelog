@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 142, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 143, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -3283,7 +3283,7 @@ async function renderDay(date) {
     const v = vis[i], L1 = inferLunch(date, v, vis); if (!L1) continue;
     const before = {...v, e: L1.s, d: undefined}, after = {...v, s: L1.e, d: undefined, note: null, from: null};
     const lq = S.places.get(L1.pid), bare = !L1.unknown && lq && !lq.name && !placeCat(lq);     // a street address only: show the shop's name
-    const lunch = {s: L1.s, e: L1.e, pid: L1.pid, raws: [], purpose: 'lunch', inferred: true, lunchGuess: true, shop: L1.unknown || bare ? L1.paid.title : null, shopAt: bare,
+    const lunch = {s: L1.s, e: L1.e, pid: L1.pid, raws: [], purpose: 'lunch', inferred: true, lunchGuess: true, paid: L1.paid, shop: L1.unknown || bare ? L1.paid.title : null, shopAt: bare,
       note: `not in Google Timeline: you ${L1.paid.pri === 3 ? 'bought food' : 'paid'} at ${L1.paid.title}${L1.paid.amount ? ` (${Math.round(L1.paid.amount)} SEK)` : ''}${L1.unknown ? ', a shop Google never recorded, so the spot is unknown' : ''}; time from ${L1.endsStay ? 'the break between your work stays' : L1.before ? 'when you arrived at work' : L1.how}`};
     const parts = L1.before ? [lunch, v] : [...(L1.s > v.s ? [before] : []), lunch, ...(L1.e < v.e && !L1.endsStay ? [after] : [])];
     if (L1.endsStay && L1.e > v.e) { const nx = vis[i + 1]; if (nx && nx.s < L1.e) vis[i + 1] = {...nx, s: L1.e, d: undefined}; }
@@ -3372,9 +3372,14 @@ async function renderDay(date) {
     const v = visitFor(it, vis);
     if (v && !v.park) { entries.push({t: v.s < date ? date + 'T00:00' : isoMinus(v.s, 1), type: 'parkpay', it, v}); attached.add(it); }
   }
+  // the purchase a guessed lunch was made from goes in it, even when the copy shown here wasn't the one matched
+  // (another file's copy, a different spelling, or linked to another place)
+  const sameAmt = (it, p) => p.amount != null && Math.abs(Math.abs(amountOf(it)) - p.amount) < 0.6;
+  const paidLunch = it => it.kind === 'transaction' && vis.find(v => v.lunchGuess && v.paid && sameAmt(it, v.paid)
+    && (shopKey(it.title) === shopKey(v.paid.title) || shopKey(nm(it)) === shopKey(v.paid.title) || isLunchTx(it)));
   for (const it of items) {
     if (attached.has(it)) continue;
-    const v = lunchTx.get(it) || visitFor(it, vis);
+    const v = lunchTx.get(it) || paidLunch(it) || visitFor(it, vis);
     if (v) { (v.items ||= []).push(it); attached.add(it); }
   }
   const pstays = photoStays(date, rec);
