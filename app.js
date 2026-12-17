@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 136, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 137, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1327,13 +1327,13 @@ function lockScroll() {   // the day's summary on the phone is one screen: the p
 function daySegCount() { const n = $$('#dFeed > li').length; $('#dSegN').textContent = n ? ' · ' + n : ''; }
 function route() {
   const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend'].includes(v) ? v : 'overview';
+  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage'].includes(v) ? v : 'overview';
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
-  $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === view));
+  $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === (view === 'coverage' ? 'data' : view)));
   if (view === 'overview') renderOverview();
   if (view === 'day') { setDayTab(); S.dayDone = renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || todayStr())).then(daySegCount); }
   lockScroll();
-  $('#navMore')?.classList.toggle('on', view === 'search' || view === 'data' || view === 'spend');
+  $('#navMore')?.classList.toggle('on', view === 'search' || view === 'data' || view === 'spend' || view === 'coverage');
   if (view === 'month') S.monthDone = renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || todayStr()).slice(0, 7));
   if (view === 'places') renderPlaces();
   if (view === 'search') renderSearch();
@@ -1343,6 +1343,7 @@ function route() {
   if (view === 'groceries') renderGroceries(arg);
   if (view === 'otd') renderOtd(arg);
   if (view === 'trips') renderTrips();
+  if (view === 'coverage') renderCoverage();
   if (view === 'spend') renderSpend(arg);
   $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); if (view === 'groceries' && a.dataset.v === 'month') a.classList.add('on'); if ((view === 'otd' || view === 'trips') && a.dataset.v === 'overview') a.classList.add('on'); });
   window.scrollTo(0, 0);
@@ -1821,6 +1822,121 @@ async function tripPlaces(t) {
   (S.tripNames ||= new Map()).set(t.id, names); return names;
 }
 // every trip away from home, by year
+// ---------------------------------------------------------------- coverage: how complete each kind of data is, month by month
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monKey = d => d.slice(0, 7), monLabel = m => MON[+m.slice(5) - 1] + ' ' + m.slice(0, 4);
+const daysInMon = m => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5), 0)).getUTCDate();
+const nextMon = m => { const y = +m.slice(0, 4), n = +m.slice(5); return n === 12 ? `${y + 1}-01` : `${y}-${pad(n + 1)}`; };
+const monRange = (a, b) => { const out = []; for (let m = a; m <= b; m = nextMon(m)) out.push(m); return out; };
+// Each row: per month a value 0–1 (share of days, or whether the month has what it should), plus counts for the detail.
+// kind 'day': share of the month's days; 'month': the month has it or not (purchases: compared with a normal month).
+async function coverageRows() {
+  const today = todayStr(), thisM = monKey(today), lastM = (() => { const d = new Date(today + 'T12:00Z'); d.setUTCDate(0); return monKey(d.toISOString()); })();
+  const cnt = () => new Map(), add = (m, k, n = 1) => m.set(k, (m.get(k) || 0) + n);
+  const loc = cnt(), good = cnt(), wx = cnt(), pp = cnt(), tx = cnt(), bill = cnt(), sal = cnt(), rc = cnt(), park = cnt(), ph = cnt(), diary = cnt();
+  for (const d of Object.keys(S.summary)) add(loc, monKey(d));
+  const Q = await ensureQuality();
+  for (const [d, q] of Object.entries(Q)) if (S.summary[d] && q.score >= 70) add(good, monKey(d));
+  for (const d of Object.keys(S.wxDays || {})) if (S.summary[d]) add(wx, monKey(d));
+  for (const d of Object.keys(S.ppSum || {})) add(pp, monKey(d));
+  const phDays = new Set(), diaryDays = new Set();
+  for (const it of S.items.values()) {
+    if (!it.day || S.dupOf?.has(it.id)) continue;
+    const m = monKey(it.day);
+    if (it.kind === 'transaction' && ['transactions', 'bank', 'archive'].includes(it.src)) { add(tx, m); if (S.recurring?.has(it.id)) add(bill, m); }
+    else if (it.kind === 'income' && it.meta?.Kind === 'Salary') add(sal, m);
+    else if (it.kind === 'receipt') add(rc, m);
+    else if (it.kind === 'parking') add(park, m);
+    else if (it.kind === 'photo' && !phDays.has(it.day)) { phDays.add(it.day); add(ph, m); }
+    else if (it.kind === 'diary' && !diaryDays.has(it.day)) { diaryDays.add(it.day); add(diary, m); }
+  }
+  for (const r of S.rcpt?.values() || []) if (r.date) add(rc, monKey(r.date));
+  const first = m => [...m.keys()].sort()[0], last = m => [...m.keys()].sort().at(-1);
+  const locA = first(loc), txMed = (() => { const v = [...tx.values()].sort((a, b) => a - b); return v[Math.floor(v.length / 2)] || 1; })();
+  const daysOf = m => m === thisM ? +today.slice(8) : m === locA ? daysInMon(m) - +Object.keys(S.summary).sort()[0].slice(8) + 1 : daysInMon(m);
+  const rows = [
+    {k: 'loc', l: 'Location days', icon: '📍', kind: 'day', a: locA, b: thisM, num: m => loc.get(m) || 0, den: daysOf, n: m => `${loc.get(m) || 0} of ${daysOf(m)} days`,
+      hint: 'Add an older Google export (Records.json) on the Data page: it can fill days the phone export lacks.'},
+    {k: 'qual', l: 'Location quality', icon: '✓', kind: 'day', a: locA, b: thisM, num: m => good.get(m) || 0, den: m => loc.get(m) || 0, n: m => `${good.get(m) || 0} of ${loc.get(m) || 0} days score 70 or more`,
+      hint: 'Open a poor day to see what is missing; photo locations and receipts can fill gaps.'},
+    {k: 'wx', l: 'Weather', icon: '⛅', kind: 'day', a: locA, b: thisM, num: m => Math.min(wx.get(m) || 0, loc.get(m) || 0), den: m => loc.get(m) || 0, n: m => `${wx.get(m) || 0} of ${loc.get(m) || 0} days with a location`,
+      hint: 'Fetch missing weather on the Data page.'},
+    {k: 'pp', l: 'Photo locations', icon: '📷', kind: 'month', a: first(pp), b: last(pp), v: m => pp.get(m) ? 1 : 0, n: m => `${pp.get(m) || 0} days with geotagged photos`,
+      hint: 'Run the photo tool on that period\'s photos and add photo-points.json on the Data page.'},
+    {k: 'tx', l: 'Purchases', icon: '💳', kind: 'month', a: first(tx), b: thisM, v: m => Math.min(1, (tx.get(m) || 0) / (txMed * 0.5)), n: m => `${tx.get(m) || 0} purchases (a usual month has ${txMed})`,
+      hint: 'Add a bank export, or the spreadsheet for that period.'},
+    {k: 'bill', l: 'Bills', icon: '🧾', kind: 'month', a: first(bill), b: lastM, v: m => bill.get(m) ? 1 : 0, n: m => `${bill.get(m) || 0} bills`,
+      hint: 'Bills come with the purchases: add the bank export or archive for that period.'},
+    {k: 'sal', l: 'Salary', icon: '💰', kind: 'month', a: first(sal), b: lastM, v: m => sal.get(m) ? 1 : 0, n: m => sal.get(m) ? 'salary paid' : 'no salary',
+      hint: 'Add payslips or salary-account deposits to the finance archive.'},
+    {k: 'rc', l: 'Receipts', icon: '🧾', kind: 'month', a: first(rc), b: thisM, v: m => rc.get(m) ? 1 : 0, n: m => `${rc.get(m) || 0} receipts`,
+      hint: 'Add receipt PDFs (Kivra, ICA, Willys) on the Data page or in the Dropbox Inbox.'},
+    {k: 'park', l: 'Parking receipts', icon: '🅿️', kind: 'month', a: first(park), b: thisM, v: m => park.get(m) ? 1 : 0, n: m => `${park.get(m) || 0} parkings`,
+      hint: 'Parking receipts come from your email.'},
+    {k: 'ph', l: 'Photos', icon: '🖼', kind: 'month', a: first(ph), b: thisM, v: m => ph.get(m) ? 1 : 0, n: m => `${ph.get(m) || 0} days with photos`,
+      hint: 'Add a Flickr album on the Data page.'},
+    {k: 'diary', l: 'Diary', icon: '✎', kind: 'month', a: first(diary), b: thisM, v: m => diary.get(m) ? 1 : 0, n: m => `${diary.get(m) || 0} days written`, hint: ''},
+  ].filter(r => r.a);
+  for (const r of rows) { if (r.b < r.a) r.b = r.a; if (r.num) r.v = m => r.den(m) ? r.num(m) / r.den(m) : 0; r.mons = new Map(monRange(r.a, r.b).map(m => [m, r.v(m)])); }
+  return rows;
+}
+// the gaps worth knowing about, per row, in the years shown
+function coverageGaps(rows, from) {
+  const out = [], fmtRun = (a, b) => a === b ? monLabel(a) : `${monLabel(a)} – ${monLabel(b)}`;
+  for (const r of rows) {
+    const ms = [...r.mons].filter(([m]) => +m.slice(0, 4) >= from); if (!ms.length) continue;
+    const t = [];
+    if (r.kind === 'day') {
+      const by = new Map(); for (const [m] of ms) { const y = m.slice(0, 4), o = by.get(y) || {s: 0, n: 0}; o.s += r.num(m); o.n += r.den(m); by.set(y, o); }
+      const bad = [...by].filter(([, o]) => o.n >= 30 && o.s / o.n < 0.8).map(([y, o]) => `${y} (${Math.round(100 - 100 * o.s / o.n)}%)`);
+      if (bad.length) t.push((r.k === 'loc' ? 'days with no timeline in ' : r.k === 'qual' ? 'poor days in ' : 'days missing in ') + bad.join(', '));
+    } else if (r.k !== 'diary' && r.k !== 'park') {
+      // runs of empty months; one reaching today means the data stops
+      const runs = []; let st = null;
+      ms.forEach(([m, v], i) => { if (v < 0.25) { st ??= m; if (i === ms.length - 1) runs.push([st, m, true]); } else if (st) { runs.push([st, ms[i - 1][0], false]); st = null; } });
+      const lastWith = [...ms].reverse().find(([, v]) => v >= 0.25)?.[0];
+      const long = runs.filter(([a, b, end]) => (end && lastWith) || monRange(a, b).length >= 3), short = runs.filter(x => !long.includes(x));
+      for (const [a, b, end] of long.reverse()) t.push(end ? `nothing after ${monLabel(lastWith)}` : `missing ${fmtRun(a, b)} (${monRange(a, b).length} months)`);
+      if (short.length) { const ys = [...new Set(short.map(([a]) => a.slice(0, 4)))]; const n = short.reduce((x, [a, b]) => x + monRange(a, b).length, 0);
+        t.push(`${n} single month${n > 1 ? 's' : ''} missing in ${ys.length > 6 ? ys.slice(0, 6).join(', ') + '…' : ys.join(', ')}`); }
+    }
+    if (t.length) out.push({r, t});
+  }
+  return out;
+}
+async function renderCoverage() {
+  const el = $('#v-coverage');
+  el.innerHTML = '<h2>Coverage</h2><p class="mute">Measuring…</p>';
+  const rows = await coverageRows(), all = S.covAll;
+  const y0 = Math.min(...rows.map(r => +r.a.slice(0, 4))), y1 = +todayStr().slice(0, 4), from = all ? y0 : Math.max(y0, 2006);
+  const years = []; for (let y = from; y <= y1; y++) years.push(y);
+  const yearVal = (r, y) => { const ms = [...r.mons].filter(([m]) => +m.slice(0, 4) === y); if (!ms.length) return null;
+    if (r.kind === 'day') { const n = ms.reduce((t, [m]) => t + daysInMon(m), 0); return ms.reduce((t, [m, v]) => t + v * daysInMon(m), 0) / n; }
+    return ms.reduce((t, [, v]) => t + v, 0) / ms.length; };
+  const cell = (v, attrs) => v == null ? '<span class="cv0"></span>' : v < 0.05 ? `<span class="cvx" ${attrs}></span>` : `<span class="cv" style="--v:${(0.25 + 0.75 * Math.min(1, v)).toFixed(2)}" ${attrs}></span>`;
+  const gaps = coverageGaps(rows, from);
+  el.innerHTML = `<h2>Coverage</h2>
+    <p class="mute"><small><a href="#/data">← Data</a> · How complete each kind of data is, year by year, on this device. Tap a square for its months; tap a month to open it.</small></p>
+    <div class="card"><div class="covtop"><span class="mute"><small>${all ? `<a href="#" id="covAll">From 2006</a> · <b>All years</b>` : `<b>From 2006</b> · <a href="#" id="covAll">All years</a>`}</small></span></div>
+      <div class="covwrap"><div class="covg" style="grid-template-columns:var(--covl,9.5em) repeat(${years.length},minmax(var(--covc,.75em),1fr))">
+        <span></span>${years.map(y => `<span class="cvy">${years.length > 14 && y % 4 !== 2 ? '' : "'" + String(y).slice(2)}</span>`).join('')}
+        ${rows.map((r, ri) => `<span class="cvl">${r.icon} ${esc(r.l)}</span>${years.map(y => cell(yearVal(r, y), `data-cr="${ri}" data-cy="${y}" title="${esc(r.l)} ${y}"`)).join('')}`).join('')}
+      </div></div>
+      <div class="covkey mute"><small><i class="cv" style="--v:1"></i> Complete <i class="cv" style="--v:.5"></i> Partly <i class="cvx"></i> Missing · blank: before the source started</small></div>
+      <div id="covDet"></div></div>
+    <div class="card"><h3>Blind spots</h3>${gaps.length ? `<ol class="covgaps">${gaps.map(g => `<li><span>${g.r.icon}</span><div><b>${esc(g.r.l)}</b>: ${g.t.map(esc).join('; ')}.${g.r.hint ? ` <span class="mute"><small>${esc(g.r.hint)}</small></span>` : ''}</div></li>`).join('')}</ol>` : '<p class="mute">No gaps found.</p>'}</div>`;
+  const cw = el.querySelector('.covwrap'); cw.scrollLeft = cw.scrollWidth;   // the latest years first in view
+  $('#covAll').onclick = e => { e.preventDefault(); S.covAll = !S.covAll; renderCoverage(); };
+  el.querySelector('.covg').onclick = e => {
+    const c = e.target.closest('[data-cr]'); if (!c) return;
+    el.querySelectorAll('.covg .sel').forEach(x => x.classList.remove('sel')); c.classList.add('sel');
+    const r = rows[+c.dataset.cr], y = c.dataset.cy, yv = yearVal(r, +y);
+    $('#covDet').innerHTML = `<div class="covdet"><b>${esc(r.l)} · ${y}</b> <span class="mute"><small>— ${r.kind === 'day' ? Math.round(100 * yv) + '% of days' : [...r.mons].filter(([m, v]) => m.startsWith(y) && v >= 0.25).length + ' of ' + [...r.mons].filter(([m]) => m.startsWith(y)).length + ' months'}</small></span>
+      <div class="covm">${MON.map((mn, i) => { const m = `${y}-${pad(i + 1)}`, v = r.mons.get(m); return v == null ? `<span class="cv0">${mn[0]}</span>` : `<a href="#/month/${m}" class="${v < 0.05 ? 'cvx' : 'cv'}" style="--v:${(0.25 + 0.75 * Math.min(1, v)).toFixed(2)}" title="${esc(monLabel(m) + ': ' + r.n(m))}">${mn[0]}</a>`; }).join('')}</div>
+      <p class="mute"><small>${[...r.mons].filter(([m]) => m.startsWith(y)).map(([m]) => `${MON[+m.slice(5) - 1]}: ${esc(r.n(m))}`).join(' · ')}</small></p></div>`;
+  };
+}
+
 async function renderTrips() {
   const el = $('#v-trips'), by = new Map();
   for (const t of S.trips) await tripPlaces(t);
@@ -6335,6 +6451,7 @@ async function renderData() {
   const persisted = navigator.storage?.persisted ? await navigator.storage.persisted() : false;
   const named = [...S.places.values()].filter(p => p.g).length;
   $('#v-data').innerHTML = `<div class="datagrid">
+    <div class="card"><h3>Coverage</h3><p>How complete each kind of data is, year by year, and where the blind spots are.</p><div class="btns"><a class="btn" href="#/coverage">Open coverage</a></div></div>
     <div class="card" id="syncCard"></div>
     <div class="card"><h3>Appearance</h3>
       <p class="mute"><small>Light or dark. “Same as device” switches with your phone or computer.</small></p>
