@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 141, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 142, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -3262,6 +3262,11 @@ async function renderDay(date) {
   }
   vis.sort((a, b) => a.s < b.s ? -1 : 1);
   const lunchTx = new Map();
+  // a visit made from a purchase (not in Google Timeline) shows that purchase in it, whichever copy of it is shown here
+  const madeFrom = new Map();
+  for (const v of vis) for (const r of v.raws || []) for (const id of r.gps?.tx || []) {
+    for (const k of [id, S.dupOf?.get(id), ...(S.dupsOf?.get(id) || [])]) { const it = k && items.find(i => i.id === k); if (it) madeFrom.set(it, v); }
+  }
   // a lunch at work shown as the shop you paid at: the purchase belongs to that visit. But if the day
   // already has a lunch with its own purchase, the match is doubtful, so the visit stays at work.
   for (const v of vis) {
@@ -3338,7 +3343,7 @@ async function renderDay(date) {
   for (const v of vis) {
     const ps = placeCat(S.places.get(v.pid)) === 'home' || v.gps || v.inferred ? null : parkSide(v, shown);
     v.parkSide = ps?.side || null;
-    if (!isParked(v)) continue;
+    if (!isParked(v) || [...madeFrom.values()].includes(v)) continue;
     // in: parked until the car leaves again that day; out: the car was here since it arrived
     const cars = shown.filter(a => PARK_CAR.test(effMode(a)));
     const until = ps?.side === 'out' ? null : cars.filter(a => a.s >= v.e).sort((x, y) => x.s < y.s ? -1 : 1)[0]?.s;
@@ -3350,6 +3355,7 @@ async function renderDay(date) {
   vis.forEach((v, vi) => entries.push({t: v.s < date ? date + 'T00:00' : v.s, type: 'visit', v, vi}));
   for (const a of rec.a) if (!hidden.has(a)) entries.push({t: a.s, type: 'act', a});
   const attached = new Set(), tripItems = new Map();
+  for (const [it, v] of madeFrom) { lunchTx.delete(it); (v.items ||= []).push(it); attached.add(it); }
   for (const it of items) {
     if (lunchTx.has(it)) continue;
     const ta = tripFor(it, rec.a.filter(a => !hidden.has(a)));
