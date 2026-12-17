@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 134, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 135, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -184,15 +184,28 @@ const S = {
 const shopKey = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 // a shop is its name plus the bank's address, so branches of a chain get their own rule
 const itemShopKey = it => shopKey((it.title || '') + (it.meta?.Address ? ' ' + it.meta.Address : ''));
-function dayVisitsOf(rec) {   // the day's visits, resolved, with back-to-back stays at one place merged
+// The day's visits resolved to their real place, back-to-back stays at one place merged: less than 4 h and 2 km of
+// (drift) trips between them. The one rule for the day page and everything else (linking, figures, patterns).
+// hidden, when given, collects the trips the merge swallowed.
+function mergeStays(rec, hidden) {
   const out = [];
   for (const v of rec.v) {
     const r = resolveVisit(v), pid = r.pid, last = out[out.length - 1];
-    if (last && last.pid === pid && !r.lunchAtWork && !last.lunchAtWork && minsBetween(last.e, v.s) < 240) { if (v.e > last.e) last.e = v.e; continue; }
-    out.push({s: v.s, e: v.e, pid, lunchAtWork: r.lunchAtWork});
+    if (last && last.pid === pid && !r.lunchAtWork && !last.r.lunchAtWork) {
+      const between = rec.a.filter(a => a.s >= last.e && a.e <= v.s), gapMin = minsBetween(last.e, v.s);
+      if (between.reduce((t, a) => t + effDist(a), 0) < 2000 && gapMin < 240) {
+        between.forEach(a => hidden?.add(a));
+        last.d = (last.d ?? minsBetween(last.s, last.e)) + Math.max(0, gapMin) + (v.d ?? minsBetween(v.s, v.e));
+        if (v.e > last.e) last.e = v.e;
+        last.raws.push(v); if (r.note && !last.note) { last.note = r.note; last.from = r.from; }
+        continue;
+      }
+    }
+    out.push({s: v.s, e: v.e, d: v.d, pid, r, raws: [v], note: r.note || v.stop?.note || v.gps?.note || v.back?.note || v.cut?.note || v.flipV?.note, from: r.from});
   }
   return out;
 }
+const dayVisitsOf = rec => mergeStays(rec).map(m => ({s: m.s, e: m.e, pid: m.pid, lunchAtWork: m.r.lunchAtWork}));
 // Can this visit be where you paid? Not a pass-by of a minute or two, and a lunch not at 06:48.
 const isLunchTx = it => it.kind === 'transaction' && /\blunch/i.test((it.tags || []).join(' ') + ' ' + (it.meta?.Category || ''));
 function visitFitsTx(it, v) {
@@ -489,7 +502,7 @@ function indexItems() {
     if (S.offDay.has(it.id) || S.dupOf.has(it.id)) continue;
     if (it.kind !== 'transaction' || it.pid) continue;
     const tags = (it.tags || []).join(' '), amount = parseFloat(String(it.meta?.Amount || '').replace(/[^\d.-]/g, ''));
-    const pri = /\blunch/i.test(tags) ? 1 : /restaurang/i.test(tags) ? 2 : /livsmedel/i.test(tags) && Math.abs(amount) <= 150 ? 3 : 0;
+    const pri = isLunchTx(it) ? 1 : /restaurang/i.test(tags) ? 2 : /livsmedel/i.test(tags) && Math.abs(amount) <= 150 ? 3 : 0;
     if (!pri) continue;
     const key = shopKey(it.title), word = key.split(' ').find(t => t.length >= 3 && !GEN.has(t));
     const g = S.shopGeo?.[geoKeyFor(it.title)], gp = g?.ll ? nearestPlace(g.ll, 150) : null;
@@ -607,16 +620,27 @@ function rootOf(pid) {
   for (let i = 0; i < 10; i++) { const p = S.places.get(id); if (!p || !p.alias || p.alias === id) return id; id = p.alias; }
   return id;
 }
+// ---- how a day's timeline is read, in order (your own corrections always win):
+//  stored, once:  fixFlips (phone jumping between two spots) · cutLongLunches (lunch Google stretched over the afternoon)
+//                 · persistGpsVisits / receipts (a stop at a placed shop or a receipt Google missed)
+//  shown only:    withStops (stays hidden inside a long trip, or between two trips that meet in one spot: dashed "probably")
+//  each visit:    resolveVisit → place (your fix, work for a long morning at a café, lunch kept apart from work) and purpose
+//  the day:       mergeStays (one rule) → one lunch a day (a lunch break at work only when you ate nowhere else)
+//                 → inferLunch (a paid lunch Google missed) → purchases to visits → stops on the way → parking
+// Shared tests: isWorkday, isWorkPlace, isEatPlace, isLooseTx, isLunchTx, LUNCH_FROM–LUNCH_TO.
 // What a stay was probably for, from its start time, length and weekday
 const FOOD = new Set(['restaurant', 'cafe', 'bar', 'fastfood']);
 const isWorkPlace = p => !!p && (placeCat(p) === 'work' || /WORK/.test(p.type || ''));
+const isEatPlace = q => q && (FOOD.has(placeCat(q)) || placeCat(q) === 'grocery');
+const isWorkday = date => { const wd = new Date(date + 'T12:00Z').getUTCDay(); return wd >= 1 && wd <= 5 && !swHolidays(+date.slice(0, 4))[date.slice(5)]; };   // Mon–Fri, not a public holiday
+const LUNCH_FROM = '10:45', LUNCH_TO = '13:45';     // when a lunch can start
+const isLooseTx = it => it.kind === 'transaction' && !it.pid && it.link !== 'none' && !S.offDay?.has(it.id);   // a purchase not yet at a visit
 function visitPurpose(v) {
   if (dayOf(v.s) !== dayOf(v.e)) return 'night';
   if (v.cut) return 'lunch';          // a lunch-time visit that Google made last all afternoon, cut back
   const d = v.d ?? minsBetween(v.s, v.e), st = v.s.slice(11, 16), en = v.e.slice(11, 16);
-  const wd = new Date(dayOf(v.s) + 'T12:00Z').getUTCDay();
-  if (wd >= 1 && wd <= 5 && d >= 240 && st >= '05:30' && st <= '11:00') return 'workday';
-  if (d >= 15 && d <= 100 && st >= '10:45' && st <= '13:45' && en <= '14:45') return 'lunch';
+  if (d >= 240 && st >= '05:30' && st <= '11:00' && isWorkday(dayOf(v.s))) return 'workday';
+  if (d >= 15 && d <= 100 && st >= LUNCH_FROM && st <= LUNCH_TO && en <= '14:45') return 'lunch';
   if (d >= 40 && d <= 200 && st >= '16:30' && st <= '21:00') return 'dinner';
   return null;
 }
@@ -688,7 +712,7 @@ async function learnLunch() {
     for (const v of rec.v) {
       if (visitPurpose(v) !== 'lunch') continue;
       const r = resolveVisit(v), q = S.places.get(r.pid);
-      if (r.lunchAtWork || !q || !(FOOD.has(placeCat(q)) || placeCat(q) === 'grocery')) continue;
+      if (r.lunchAtWork || !isEatPlace(q)) continue;
       const s0 = minOfDay(v.s, rec.date), d = minOfDay(v.e, rec.date) - s0;
       const b = by[r.pid] || (by[r.pid] = {s: [], d: []});
       all.s.push(s0); all.d.push(d); b.s.push(s0); b.d.push(d);
@@ -703,27 +727,27 @@ async function learnLunch() {
 // A lunch Google missed: a weekday work stay with a lunch purchase near work that day and no lunch
 // visit. Returns the times to cut out of the work stay, from the payment time or your habits.
 function inferLunch(date, v, vis) {
-  if (v.lunchAtWork || (v.inferred && !v.gps) || S.noLunch?.[date]) return null;
+  if (v.lunchAtWork || v.lunchGuess || S.noLunch?.[date]) return null;
   const w = S.places.get(v.pid); if (!w?.ll) return null;
   const vm0 = minOfDay(v.s, date), vm1 = minOfDay(v.e, date);
   // a work stay: Google called it a workday, or two hours or more at a work place around midday
   const nx0 = vis[vis.indexOf(v) + 1];
   const backAfter = nx0 && nx0.pid === v.pid && vm1 - vm0 >= 120 && vm1 >= 660 && vm1 <= 840 && minOfDay(nx0.s, date) - vm1 <= 90 && minOfDay(nx0.e, date) - minOfDay(nx0.s, date) >= 120;   // morning and afternoon at the same spot
-  const wday = new Date(date + 'T12:00Z').getUTCDay(), longDay = wday >= 1 && wday <= 5 && placeCat(w) !== 'home' && vm1 - vm0 >= 300 && vm0 <= 690 && vm1 >= 810;   // a long weekday stay across midday
+  const longDay = isWorkday(date) && placeCat(w) !== 'home' && vm1 - vm0 >= 300 && vm0 <= 690 && vm1 >= 810;   // a long weekday stay across midday
   if (v.purpose !== 'workday' && !backAfter && !longDay && !(isWorkPlace(w) && vm1 - vm0 >= 120 && vm0 <= 780 && vm1 >= 690)) return null;
-  if (vis.some(x => x.purpose === 'lunch' || x.lunchAtWork || (x.inferred && !x.gps))) return null;
+  if (vis.some(x => x.purpose === 'lunch' || x.lunchAtWork || x.lunchGuess)) return null;
   let c = lunchPlace(date, w);
   if (c && vis.some(x => x.pid === c.pid && minsBetween(x.s, x.e) >= 2)) return null;
   // a lunch purchase at a shop Google never recorded: still a lunch, at an unknown spot near work
   if (!c) {
-    const u = (S.byDay.get(date) || []).find(i => i.kind === 'transaction' && !i.pid && i.link !== 'none' && !S.offDay.has(i.id) && /\blunch/i.test((i.tags || []).join(' ')));
+    const u = (S.byDay.get(date) || []).find(i => isLooseTx(i) && isLunchTx(i));
     if (!u) return null;
     const amount = parseFloat(String(u.meta?.Amount || '').replace(/[^\d.-]/g, ''));
     c = {pid: v.pid, pri: 1, title: u.title, amount: isFinite(amount) ? Math.abs(amount) : null, unknown: true};
   }
   const H = S.lunchHist || {s: 690, d: 30, off: 5, by: {}}, h = H.by[c.pid] || H;
   const dur = Math.round(Math.min(60, Math.max(15, h.d)));
-  const tx = (S.byDay.get(date) || []).find(i => i.kind === 'transaction' && !i.pid && i.title === c.title);
+  const tx = (S.byDay.get(date) || []).find(i => isLooseTx(i) && i.title === c.title);
   let s0 = Math.round(h.s), how = H.by[c.pid] ? `your usual lunch time there (${H.by[c.pid].n} lunches)` : `your usual lunch time${H.n ? ` (${H.n} lunches)` : ''}`;
   if (tx && !tx.allDay) { const pm = minOfDay(tx.t, date); if (pm >= 600 && pm <= 870) { s0 = pm - Math.round(H.off); how = `you paid at ${hm(tx.t)}`; } }
   s0 = Math.round(s0 / 5) * 5;
@@ -1400,8 +1424,7 @@ function usualWork(date, pat) {   // the work place of most workdays in the six 
   return Object.entries(c).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
 }
 function stopPlace(date, ll, pat) {   // where a stay was: your workplace then on a workday, else home, else a place you know
-  const wd = new Date(date + 'T12:00Z').getUTCDay(), workday = wd >= 1 && wd <= 5 && !swHolidays(+date.slice(0, 4))[date.slice(5)];
-  const W = workday ? usualWork(date, pat) : null, wq = W && S.places.get(W);
+  const W = isWorkday(date) ? usualWork(date, pat) : null, wq = W && S.places.get(W);
   if (wq?.ll && hav(wq.ll, ll) <= 1000) return {pid: W, why: 'a workday, near your usual workplace then'};
   const h = homePlaces().find(h => hav(h.ll, ll) <= 500); if (h) return {pid: h.id, why: 'near your home'};   // home before a church or shop next door
   let pid = null, bd = 300; for (const q of S.places.values()) { if (q.alias || !q.ll || (q.n || 0) < 3) continue; const d = hav(q.ll, ll); if (d < bd) { bd = d; pid = q.id; } }
@@ -2069,7 +2092,7 @@ const TAKEAWAY_TX = /qopla|foodora|wolt|uber ?eats|happyorder|hemleverans|take ?
 // The day patterns are worked out in the background when they're missing (after an import or an edit), then the page is drawn again.
 let patPending = null;
 function patSoon() { if (S.pat || patPending) return; patPending = ensurePatterns().then(() => { patPending = null; route(); }, () => { patPending = null; }); }
-const workdayOf = day => { if (!S.pat) patSoon(); const p = S.pat?.[day]; if (p) return p.t === 'work'; const wd = new Date(day + 'T12:00Z').getUTCDay(); return wd >= 1 && wd <= 5 && !swHolidays(+day.slice(0, 4))[day.slice(5)]; };
+const workdayOf = day => { if (!S.pat) patSoon(); const p = S.pat?.[day]; return p ? p.t === 'work' : isWorkday(day); };
 const lunchName = it => it.pid ? placeName(rootOf(it.pid)) : (it.title || '').replace(/\s+\d[\d ,.-]*$/, '');
 function eatBox(it) {
   const c = catText(it), hm = (it.t || '').slice(11, 16), timed = hm && hm !== '00:00', ty = eatType(it);
@@ -2382,7 +2405,7 @@ async function renderMonth(ym) {
     // lunch: a recorded lunch visit, else one worked out from a purchase, else a lunch-tagged purchase
     if (wd >= 1 && wd <= 5) {
       const dayTx = (S.byDay.get(d) || []).filter(i => i.kind === 'transaction' && !S.offDay.has(i.id));
-      const lv = vis.find(v => v.purpose === 'lunch' && !v.lunchAtWork && (FOOD.has(placeCat(S.places.get(v.pid))) || placeCat(S.places.get(v.pid)) === 'grocery'));
+      const lv = vis.find(v => v.purpose === 'lunch' && !v.lunchAtWork && isEatPlace(S.places.get(v.pid)));
       let L = null;
       if (lv) { const paid = dayTx.filter(i => i.pid && rootOf(i.pid) === lv.pid); L = {d, pid: lv.pid, name: placeName(lv.pid), amount: paid.reduce((t, i) => t + amountOf(i), 0), how: 'visit'}; }
       else {
@@ -2818,23 +2841,9 @@ async function renderDay(date) {
 
   // visits resolved to their real place; back-to-back stays at the same place merged,
   // dropping the short (drift) trips between them
-  const hidden = new Set(), vis = [];
-  for (const v of rec.v) {
-    const r = resolveVisit(v), pid = r.pid, last = vis[vis.length - 1];
-    if (last && last.pid === pid && !r.lunchAtWork && !last.lunchAtWork) {
-      const between = rec.a.filter(a => a.s >= last.e && a.e <= v.s);
-      const gapDist = between.reduce((t, a) => t + effDist(a), 0), gapMin = minsBetween(last.e, v.s);
-      if (gapDist < 2000 && gapMin < 240) {
-        between.forEach(a => hidden.add(a));
-        last.d = (last.d ?? minsBetween(last.s, last.e)) + Math.max(0, gapMin) + (v.d ?? minsBetween(v.s, v.e));
-        if (v.e > last.e) last.e = v.e;
-        last.raws.push(v); if (r.note && !last.note) { last.note = r.note; last.from = r.from; }
-        continue;
-      }
-    }
-    vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v], note: r.note || v.stop?.note || v.gps?.note || v.back?.note || v.cut?.note || v.flipV?.note, from: r.from, purpose: r.purpose, lunchAtWork: r.lunchAtWork, paidTitle: r.paidTitle, inferred: !!v.gps, gps: v.gps, stop: v.stop,
-      shop: v.gps && !S.places.get(pid)?.name && !placeCat(S.places.get(pid)) ? S.items.get(v.gps.tx?.[0])?.title : null, shopAt: !!v.gps && !S.places.get(pid)?.name && !placeCat(S.places.get(pid))});
-  }
+  const hidden = new Set(), vis = mergeStays(rec, hidden).map(({r, ...m}) => { const v = m.raws[0], pid = m.pid, bare = !!v.gps && !S.places.get(pid)?.name && !placeCat(S.places.get(pid));
+    return {...m, purpose: r.purpose, lunchAtWork: r.lunchAtWork, paidTitle: r.paidTitle, inferred: !!(v.gps || v.stop?.guess), gps: v.gps, stop: v.stop,
+      shop: bare ? S.items.get(v.gps.tx?.[0])?.title : null, shopAt: bare}; });
   for (const g of vis.filter(v => v.gps)) {
     const gl = S.places.get(g.pid)?.ll;
     for (const v of vis.filter(v => v !== g && !v.gps && v.s < g.e && g.s < v.e)) {
@@ -2849,8 +2858,8 @@ async function renderDay(date) {
   for (const v of vis) {
     if (!v.paidTitle) continue;
     const other = vis.some(o => o !== v && o.purpose === 'lunch' && !o.paidTitle && items.some(i => i.kind === 'transaction' && i.pid && rootOf(i.pid) === o.pid));
-    const tx = items.find(i => i.kind === 'transaction' && !i.pid && i.link !== 'none' && i.title === v.paidTitle && !lunchTx.has(i));
-    if (other || !tx) { v.pid = v.from; v.note = null; v.from = null; v.paidTitle = null; v.lunchAtWork = true; continue; }
+    const tx = items.find(i => isLooseTx(i) && i.title === v.paidTitle && !lunchTx.has(i));
+    if (other || !tx) { v.pid = v.from; v.note = null; v.from = null; v.paidTitle = null; if (other) v.purpose = null; else v.lunchAtWork = true; continue; }
     lunchTx.set(tx, v);
   }
   // one lunch a day: when you ate somewhere else (a lunch-time visit at a restaurant or café), a lunch-time stay at work is work
@@ -2860,11 +2869,11 @@ async function renderDay(date) {
     const v = vis[i], L1 = inferLunch(date, v, vis); if (!L1) continue;
     const before = {...v, e: L1.s, d: undefined}, after = {...v, s: L1.e, d: undefined, note: null, from: null};
     const lq = S.places.get(L1.pid), bare = !L1.unknown && lq && !lq.name && !placeCat(lq);     // a street address only: show the shop's name
-    const lunch = {s: L1.s, e: L1.e, pid: L1.pid, raws: [], purpose: 'lunch', inferred: true, shop: L1.unknown || bare ? L1.paid.title : null, shopAt: bare,
+    const lunch = {s: L1.s, e: L1.e, pid: L1.pid, raws: [], purpose: 'lunch', inferred: true, lunchGuess: true, shop: L1.unknown || bare ? L1.paid.title : null, shopAt: bare,
       note: `not in Google Timeline: you ${L1.paid.pri === 3 ? 'bought food' : 'paid'} at ${L1.paid.title}${L1.paid.amount ? ` (${Math.round(L1.paid.amount)} SEK)` : ''}${L1.unknown ? ', a shop Google never recorded, so the spot is unknown' : ''}; time from ${L1.endsStay ? 'the break between your work stays' : L1.before ? 'when you arrived at work' : L1.how}`};
     const parts = L1.before ? [lunch, v] : [...(L1.s > v.s ? [before] : []), lunch, ...(L1.e < v.e && !L1.endsStay ? [after] : [])];
     if (L1.endsStay && L1.e > v.e) { const nx = vis[i + 1]; if (nx && nx.s < L1.e) vis[i + 1] = {...nx, s: L1.e, d: undefined}; }
-    if (L1.tx) for (const it of items) if (it !== L1.tx && it.kind === 'transaction' && !it.pid && it.link !== 'none' && it.title === L1.tx.title && !S.offDay.has(it.id)) lunchTx.set(it, lunch);
+    if (L1.tx) for (const it of items) if (it !== L1.tx && isLooseTx(it) && it.title === L1.tx.title) lunchTx.set(it, lunch);
     if (L1.endsStay) before.e = L1.s;
     vis.splice(i, 1, ...parts); i += parts.length - 1;
     if (L1.tx) lunchTx.set(L1.tx, lunch);
@@ -2873,7 +2882,7 @@ async function renderDay(date) {
   // that stop was the lunch, so the purchase goes there and the stop is shown by the shop's name
   const taken = new Set([...lunchTx.values()]);
   for (const it of items) {
-    if (it.kind !== 'transaction' || it.pid || it.link === 'none' || lunchTx.has(it) || S.offDay.has(it.id) || !/\blunch/i.test((it.tags || []).join(' '))) continue;
+    if (!isLooseTx(it) || lunchTx.has(it) || !isLunchTx(it)) continue;
     const tm = it.allDay ? null : minOfDay(it.t, date);
     const cand = vis.filter(v => {
       if (taken.has(v)) return false;
@@ -2887,18 +2896,18 @@ async function renderDay(date) {
     const q = S.places.get(v.pid);
     if (!FOOD.has(placeCat(q)) && placeCat(q) !== 'grocery') { v.shop = it.title; v.shopAt = true; }
     lunchTx.set(it, v); taken.add(v);
-    for (const o of items) if (o !== it && o.kind === 'transaction' && !o.pid && o.link !== 'none' && !S.offDay.has(o.id) && o.title === it.title && !lunchTx.has(o)) lunchTx.set(o, v);
+    for (const o of items) if (o !== it && isLooseTx(o) && o.title === it.title && !lunchTx.has(o)) lunchTx.set(o, v);
   }
   // any lunch purchase still loose (a second one, a coffee) joins the day's lunch
-  const dayLunch = vis.find(v => v.purpose === 'lunch' || v.lunchAtWork || (v.inferred && !v.gps));
+  const dayLunch = vis.find(v => v.purpose === 'lunch' || v.lunchAtWork || v.lunchGuess);
   if (dayLunch) for (const it of items) {
-    if (it.kind !== 'transaction' || it.pid || it.link === 'none' || lunchTx.has(it) || S.offDay.has(it.id) || !/\blunch/i.test((it.tags || []).join(' '))) continue;
+    if (!isLooseTx(it) || lunchTx.has(it) || !isLunchTx(it)) continue;
     if (!it.allDay && Math.abs(minOfDay(it.t, date) - minOfDay(dayLunch.s, date)) > 90) continue;
     lunchTx.set(it, dayLunch);
   }
   // placed shops: purchases join Google's visit there, or a stop found in the GPS track
   for (const it of items) {
-    if (it.kind !== 'transaction' || it.pid || it.link === 'none' || lunchTx.has(it) || (it.trip && it.trip !== 'none') || S.offDay?.has(it.id)) continue;
+    if (!isLooseTx(it) || lunchTx.has(it) || (it.trip && it.trip !== 'none')) continue;
     const ll = geoOf(it); if (!ll) continue;
     const tm = it.allDay ? null : it.t;
     const near = vis.filter(v => { const q = S.places.get(v.pid); return q?.ll && !v.lunchAtWork && visitFitsTx(it, v) && placeCat(q) !== 'home' && !isWorkPlace(q) && hav(q.ll, ll) <= GEO_R; })
@@ -3000,7 +3009,7 @@ async function renderDay(date) {
       if (pc?.far) notes.push(`📷 your ${pc.n > 1 ? pc.n + ' photos put' : 'photo puts'} you ${fmtKm(pc.off)} away`);
       const title = v.drive ? 'Stop on the way <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : v.gps && v.shop ? esc(v.shop) + ' <span class="mute">· ' + esc((CATS[shopCatOf(v)]?.l || 'paid here').toLowerCase()) + ' · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt && v.lunchAtWork ? esc(v.shop) + ' <span class="mute">· lunch break · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt ? esc(v.shop) + ' <span class="mute">· lunch · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shop ? esc(v.shop) + ' <span class="mute">· lunch, spot unknown, near ' + esc(placeName(v.pid)) + '</span>' : v.lunchAtWork ? 'Lunch break <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : esc(placeName(v.pid));
       const vg = vgOf(v), vmin = v.d ?? minsBetween(v.s, v.e);
-      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred || v.stop?.guess ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.drive ? '🚦' : v.gps && v.shop ? (CATS[shopCatOf(v)]?.i || '💳') : v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${v.stop?.guess ? ' <span class="mute">· probably</span>' : ''}${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
+      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.drive ? '🚦' : v.gps && v.shop ? (CATS[shopCatOf(v)]?.i || '💳') : v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${v.stop?.guess ? ' <span class="mute">· probably</span>' : ''}${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) && !(v.shop && !v.shopAt) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
         ${v.stop?.guess ? `<div class="btns"><button data-stopyes="${esc(v.stop.key)}">Yes, I was there</button><button data-stopno="${esc(v.stop.key)}">Not there</button></div>` : ''}
         ${v.items?.some(i => AUTO_ATTACH.has(i.kind)) ? `<div class="strip">${v.items.filter(i => AUTO_ATTACH.has(i.kind)).map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy" title="${hm(i.t)}">`).join('')}</div>` : ''}
@@ -3758,7 +3767,7 @@ async function persistGpsVisits0(date, rec, only) {
     if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; }
     it.pid = null; delete it.link; delete it.linkWhy; txReset(it); await dbPut('items', it);
   }
-  const its = (S.byDay.get(date) || []).filter(it => it.kind === 'transaction' && !it.pid && it.link !== 'none' && !(it.trip && it.trip !== 'none') && !S.offDay?.has(it.id) && !S.dupOf?.has(it.id) && geoOf(it) && (!only || only(it)));
+  const its = (S.byDay.get(date) || []).filter(it => isLooseTx(it) && !(it.trip && it.trip !== 'none') && !S.dupOf?.has(it.id) && geoOf(it) && (!only || only(it)));
   if (!its.length || !rec?.v) return 0;
   let n = 0, dayChanged = false, routes = null;
   for (const it of its) {
@@ -3802,21 +3811,20 @@ async function usualLunchMins(pid) {
   const r = ds.length >= 5 ? {n: ds.length, med: ds[ds.length >> 1], p75: ds[Math.floor(ds.length * .75)]} : null;
   lunchLen.set(pid, r); return r;
 }
-const isEatPlace = q => q && (FOOD.has(placeCat(q)) || placeCat(q) === 'grocery');
 async function cutLongLunches(date, rec) {
   if (!rec?.v?.length) return false;
   let changed = false;
   // a place you chose for the whole long visit: your work place agrees with the cut (lunch, then back to work);
   // anything else (the restaurant itself, another place) puts the visit back the way it was
-  const toWork = fix => { const q = S.places.get(rootOf(fix)); return !!q && (isWorkPlace(q) || placeCat(q) === 'work'); };
+  const toWork = fix => isWorkPlace(S.places.get(rootOf(fix)));
   for (const v of rec.v.filter(v => v.cut && S.visitFix[visitKey({...v, e: v.cut.e})] && !toWork(S.visitFix[visitKey({...v, e: v.cut.e})]))) {
     rec.v = rec.v.filter(x => !(x.back && x.s === v.e && x.back.from === v.pid)); v.e = v.cut.e; v.d = v.cut.d; delete v.cut; changed = true;
   }
-  const wd = new Date(date + 'T12:00Z').getUTCDay(); if (wd < 1 || wd > 5) return changed;
+  if (!isWorkday(date)) return changed;
   const vs = [...rec.v].sort((a, b) => a.s < b.s ? -1 : 1);
   for (let i = 1; i < vs.length; i++) {
     const v = vs[i], st = v.s.slice(11, 16), d = v.d ?? minsBetween(v.s, v.e);
-    if (v.cut || v.back || v.gps || dayOf(v.s) !== date || dayOf(v.e) !== date || st < '10:45' || st > '13:45' || d < 120 || (S.visitFix[visitKey(v)] && !toWork(S.visitFix[visitKey(v)]))) continue;
+    if (v.cut || v.back || v.gps || dayOf(v.s) !== date || dayOf(v.e) !== date || st < LUNCH_FROM || st > LUNCH_TO || d < 120 || (S.visitFix[visitKey(v)] && !toWork(S.visitFix[visitKey(v)]))) continue;
     const pid = rootOf(v.pid), q = S.places.get(pid); if (!isEatPlace(q) || !q.ll) continue;
     const u = await usualLunchMins(pid); if (!u || d < Math.max(120, 4 * u.p75)) continue;
     // where the rest of the time goes: the morning's stay just before, if it was close by, else your usual work place near the shop
@@ -4248,7 +4256,7 @@ function editItem(it) {
 
 async function openPlace(pid, ctx) {
   pid = rootOf(pid);
-  const inf = ctx?.inferred && !ctx.gps ? ctx : null; if (inf) ctx = null;
+  const inf = ctx?.lunchGuess ? ctx : null; if (inf) ctx = null;
   const p = S.places.get(pid); if (!p) return;
   const days = [...(p.edays || p.days || [])].reverse();
   const pb = placeBuy().get(pid), auto = p.g?.cat || nameCat(p.name || p.g?.name) || pb?.c || null, autoSrc = p.g?.cat ? 'from map lookup' : nameCat(p.name || p.g?.name) ? 'guessed from the name' : pb ? `from what you paid there: ${pb.n} of ${pb.of}` : '';
