@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 130, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 131, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1361,6 +1361,8 @@ async function ensurePatterns() {
   if (S.pat) return S.pat;
   const homes = homePlaces(), out = {}, recs = await dbAll('days');
   for (const rec of recs) out[rec.date] = dayPattern(rec, homes);
+  const raw = {...out};   // stops hidden in long trips count too (a guessed work visit makes a workday)
+  for (const rec of recs) { const r2 = withStops(rec.date, rec, raw); if (r2 !== rec) out[rec.date] = dayPattern(r2, homes); }
   // what's typical for each type: the usual work place, and the usual km
   const typ = {};
   for (const x of Object.values(out)) (typ[x.t] ||= []).push(x);
@@ -1386,6 +1388,52 @@ async function ensurePatterns() {
     x.notes = notes;
   }
   S.pat = out; return out;
+}
+
+// ---- stops hidden inside long trips: Google stored hours as one trip, but the GPS points stand still in one spot
+// (the phone sat near your workplace, say). Shown as a guessed visit ("probably"); yes makes it count as a visit, no hides it.
+// Nothing is written to the day: the trip is split and the visit added only where it is shown and in your day patterns.
+const STOP_TRIP = 180, STOP_GAP = 90, STOP_R = 500;
+const minT = (date, m) => date + 'T' + pad(Math.floor(m / 60)) + ':' + pad(m % 60);
+function usualWork(date, pat) {   // the work place of most workdays in the six weeks around
+  const c = {}; for (let k = -45; k <= 45; k++) { const x = pat?.[addDays(date, k)]; if (x?.t === 'work' && x.workPid) c[x.workPid] = (c[x.workPid] || 0) + 1; }
+  return Object.entries(c).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+}
+function findStops(date, rec, pat) {
+  const out = [], P = rec.p || [];
+  for (const a of rec.a) {
+    if (a.stopPart || dayOf(a.s) !== date || dayOf(a.e) !== date || minsBetween(a.s, a.e) < STOP_TRIP) continue;
+    const m0 = minOfDay(a.s, date), m1 = minOfDay(a.e, date), pts = P.filter(p => p[2] >= m0 && p[2] <= m1).sort((x, y) => x[2] - y[2]);
+    let g = null; for (let i = 1; i < pts.length; i++) { const gap = pts[i][2] - pts[i - 1][2]; if (gap >= STOP_GAP && (!g || gap > g.gap)) g = {gap, i}; }
+    if (!g) continue;
+    const A = pts[g.i - 1], B = pts[g.i]; if (hav([A[0], A[1]], [B[0], B[1]]) > STOP_R) continue;
+    const ll = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], s = minT(date, A[2]), e = minT(date, B[2]), key = s, fix = S.stopFix?.[key];
+    if (fix === 'no') continue;
+    const wd = new Date(date + 'T12:00Z').getUTCDay(), workday = wd >= 1 && wd <= 5 && !swHolidays(+date.slice(0, 4))[date.slice(5)];
+    const W = workday ? usualWork(date, pat) : null, wq = W && S.places.get(W);
+    let pid = null, why;
+    if (wq?.ll && hav(wq.ll, ll) <= 1000) { pid = W; why = 'a workday, near your usual workplace then'; }
+    else if ((pid = homePlaces().find(h => hav(h.ll, ll) <= 500)?.id || null)) why = 'near your home';   // home before a church or shop next door
+    else { let bd = 300; for (const q of S.places.values()) { if (q.alias || !q.ll || (q.n || 0) < 3) continue; const d = hav(q.ll, ll); if (d < bd) { bd = d; pid = q.id; } } pid = pid && rootOf(pid); why = 'a place you have been before'; }
+    if (!pid) continue;
+    out.push({a, s, e, pid, key, ok: fix === 'yes', i0: g.i - 1, pts,
+      note: `not in Google Timeline: inside a ${fmtDur(minsBetween(a.s, a.e))} trip the phone stood still nearby from ${hm(s)} to ${hm(e)}; ${why}`});
+  }
+  return out;
+}
+function withStops(date, rec, pat = S.pat) {
+  const st = findStops(date, rec, pat); if (!st.length) return rec;
+  const path = pts => pts.reduce((t, p, i) => i ? t + hav([pts[i - 1][0], pts[i - 1][1]], [p[0], p[1]]) : 0, 0);
+  const a = rec.a.flatMap(a => { const x = st.find(y => y.a === a); if (!x) return [a];
+    const p1 = x.pts.slice(0, x.i0 + 1), p2 = x.pts.slice(x.i0 + 1), l1 = p1[p1.length - 1];
+    return [{...a, e: x.s, d: minsBetween(a.s, x.s), m: Math.round(path(p1)), b: [l1[0], l1[1]], stopPart: 1},
+      {...a, s: x.e, d: minsBetween(x.e, a.e), m: Math.round(path(p2)), a: [p2[0][0], p2[0][1]], stopPart: 1}]; });
+  const v = [...rec.v, ...st.map(x => ({s: x.s, e: x.e, pid: x.pid, d: minsBetween(x.s, x.e), stop: {guess: !x.ok, note: x.note, key: x.key}}))].sort((p, q) => p.s < q.s ? -1 : 1);
+  return {...rec, v, a};
+}
+async function setStop(key, yes) {
+  S.stopFix = {...(S.stopFix || {}), [key]: yes ? 'yes' : 'no'}; await dbPut('meta', S.stopFix, 'stopFix'); S.pat = S.qual = null;
+  route(); toast(yes ? 'Counted as a visit' : 'Guess removed');
 }
 
 function dayValue(d, metric) {
@@ -2706,11 +2754,12 @@ async function renderDay(date) {
   if (location.hash !== '#/day/' + date) history.replaceState(null, '', '#/day/' + date);
   $('#dTitle').textContent = fmtDay(date);
   $('#dPick').value = date;
-  const rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []};
+  let rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []};
   if (S.day !== date) return;
   if (await cutLongLunches(date, rec)) { await dbPut('days', rec); S.summary[date] = summarizeDay(rec); await dbPut('meta', S.summary, 'summary'); computeEff(); }
   if (fixFlips(date, rec)) { await dbPut('days', rec); S.summary[date] = summarizeDay(rec); await dbPut('meta', S.summary, 'summary'); computeEff(); }
   if (rec.v.length || rec.p?.length) { const k = await persistGpsVisits(date, rec); if (k) { computeEff(); await dbPut('meta', S.summary, 'summary'); indexItems(); } }
+  if (rec.a.some(a => minsBetween(a.s, a.e) >= STOP_TRIP)) { if (!S.pat) await ensurePatterns(); rec = withStops(date, rec); }   // shown only, never saved
   if (S.day !== date) return;
   S.dayRec = rec;
   const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary' && i.kind !== 'income' && !S.offDay?.has(i.id));
@@ -2722,7 +2771,7 @@ async function renderDay(date) {
   ta.style.height = 'auto'; ta.style.height = (ta.value ? Math.max(70, ta.scrollHeight + 2) : 40) + 'px';
 
   // stats
-  const s = S.summary[date];
+  const s = rec.a.some(a => a.stopPart) ? summarizeDay(rec) : S.summary[date];
   const drift = analyzeDrift(rec);
   $('#dStats').innerHTML = s ? [
     ...Object.entries(s.modes).sort((a, b) => b[1] - a[1]).map(([m, v]) => `<span title="${esc(mode(m).l)}">${mode(m).i} ${fmtKm(v)}</span>`)].join('') : '';
@@ -2754,7 +2803,7 @@ async function renderDay(date) {
         continue;
       }
     }
-    vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v], note: r.note || v.gps?.note || v.back?.note || v.cut?.note || v.flipV?.note, from: r.from, purpose: r.purpose, lunchAtWork: r.lunchAtWork, paidTitle: r.paidTitle, inferred: !!v.gps, gps: v.gps,
+    vis.push({s: v.s, e: v.e, d: v.d, pid, raws: [v], note: r.note || v.stop?.note || v.gps?.note || v.back?.note || v.cut?.note || v.flipV?.note, from: r.from, purpose: r.purpose, lunchAtWork: r.lunchAtWork, paidTitle: r.paidTitle, inferred: !!v.gps, gps: v.gps, stop: v.stop,
       shop: v.gps && !S.places.get(pid)?.name && !placeCat(S.places.get(pid)) ? S.items.get(v.gps.tx?.[0])?.title : null, shopAt: !!v.gps && !S.places.get(pid)?.name && !placeCat(S.places.get(pid))});
   }
   for (const g of vis.filter(v => v.gps)) {
@@ -2919,8 +2968,9 @@ async function renderDay(date) {
       if (pc?.far) notes.push(`📷 your ${pc.n > 1 ? pc.n + ' photos put' : 'photo puts'} you ${fmtKm(pc.off)} away`);
       const title = v.drive ? 'Stop on the way <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : v.gps && v.shop ? esc(v.shop) + ' <span class="mute">· ' + esc((CATS[shopCatOf(v)]?.l || 'paid here').toLowerCase()) + ' · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt && v.lunchAtWork ? esc(v.shop) + ' <span class="mute">· lunch break · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt ? esc(v.shop) + ' <span class="mute">· lunch · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shop ? esc(v.shop) + ' <span class="mute">· lunch, spot unknown, near ' + esc(placeName(v.pid)) + '</span>' : v.lunchAtWork ? 'Lunch break <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : esc(placeName(v.pid));
       const vg = vgOf(v), vmin = v.d ?? minsBetween(v.s, v.e);
-      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.drive ? '🚦' : v.gps && v.shop ? (CATS[shopCatOf(v)]?.i || '💳') : v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
+      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred || v.stop?.guess ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.drive ? '🚦' : v.gps && v.shop ? (CATS[shopCatOf(v)]?.i || '💳') : v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${v.stop?.guess ? ' <span class="mute">· probably</span>' : ''}${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) && !(v.shop && !v.shopAt) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
+        ${v.stop?.guess ? `<div class="btns"><button data-stopyes="${esc(v.stop.key)}">Yes, I was there</button><button data-stopno="${esc(v.stop.key)}">Not there</button></div>` : ''}
         ${v.items?.some(i => AUTO_ATTACH.has(i.kind)) ? `<div class="strip">${v.items.filter(i => AUTO_ATTACH.has(i.kind)).map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy" title="${hm(i.t)}">`).join('')}</div>` : ''}
         ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(nm(it) || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}${S.mailBy?.has(it.id) ? `<small class="mute">${mailNote(it)}</small>` : ''}${it.payDay || it.epWhy === 'fee' ? `<small class="mute">${epNote(it)}</small>` : ''}${it.bookDay ? `<small class="mute">${esc(bookNote(it))}</small>` : ''}${S.rcptByTx.has(it.id) ? ` <small class="mute">🧾 ${hm(it.t)} · ${rcptBrief(S.rcptByTx.get(it.id))}</small>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
     }
@@ -3115,7 +3165,7 @@ const HERO_SKY = {sun: ['#1f4e8c', '#d9915a'], cloud: ['#36465a', '#8a97a8'], ra
 const heroSky = t => t.dusk && t.wx !== 'snow' ? ['#151c38', t.wx === 'sun' ? '#a8566a' : '#4c4a6e'] : HERO_SKY[t.wx] || HERO_SKY.none;
 // the day's headline numbers (shown on the day, and on the day coming in when you swipe)
 function dayFigures(date, rec, vis, acts, items) {
-  const s = S.summary[date], span = (a, b) => Math.max(0, minOfDay(b, date) - minOfDay(a, date));
+  const s = rec.a.some(a => a.stopPart) ? summarizeDay(rec) : S.summary[date], span = (a, b) => Math.max(0, minOfDay(b, date) - minOfDay(a, date));
   const moving = acts.reduce((t, a) => t + span(a.s, a.e), 0);
   const out = vis.filter(v => placeCat(S.places.get(v.pid)) !== 'home').reduce((t, v) => t + span(v.s, v.e), 0);
   const tx = items.filter(i => i.kind === 'transaction'), spent = tx.filter(i => S.money?.get(i.id) !== 'transfer' && !S.dupOf?.has(i.id)).reduce((t, i) => t + sAmt(i), 0);
@@ -3136,7 +3186,8 @@ async function dayPeekFill(date) {
     peekTpl = {day: S.day, w: innerWidth, box};
   }
   const box = peekTpl.box.cloneNode(true); pk.replaceChildren(box);
-  const rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []}; if (pk.dataset.d !== date) return;
+  let rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []}; if (pk.dataset.d !== date) return;
+  if (S.pat) rec = withStops(date, rec);   // like the page: stops hidden in long trips
   const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary'), t = dayTheme(date, rec, items);
   const head = box.children[0], txt = head.querySelectorAll('h1, .dth > div');
   if (txt[0]) txt[0].textContent = fmtDay(date);
@@ -3268,6 +3319,8 @@ function wireDay() {
     }, 600);
   });
   $('#dFeed').onclick = e => {
+    const sb = e.target.closest('button[data-stopyes], button[data-stopno]');
+    if (sb) { e.stopPropagation(); return setStop(sb.dataset.stopyes || sb.dataset.stopno, !!sb.dataset.stopyes); }
     const gb = e.target.closest('button[data-gplace], button[data-gshow]');
     if (gb) { e.stopPropagation(); return gb.dataset.gplace ? startPlacing(gb.dataset.gplace) : showOnDayMap(gb.dataset.gshow); }
     const img = e.target.closest('img[data-id], .att[data-id]'); if (img) return openItem(img.dataset.id);
@@ -6375,7 +6428,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   const parts = [`{"format":"lifelog-backup","v":${BACKUP_V},"app":${APP_V},"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
   const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
-  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"parkFix":${JSON.stringify(S.parkFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"parkFix":${JSON.stringify(S.parkFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"stopFix":${JSON.stringify(S.stopFix || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
   if (S.archive?.recs) parts.push(`,"archive":${JSON.stringify(S.archive)}`);
   if (opt.pp && Object.keys(ppOwn()).length) parts.push(`,"photoPts":${JSON.stringify(ppOwn())}`);
   if (opt.wx && Object.keys(S.wxDays || {}).length) {
@@ -6434,7 +6487,7 @@ async function importBackup(file, onProg) {
   }
   if (d.shopFix) await dbPut('meta', {...S.shopFix, ...d.shopFix}, 'shopFix');
   if (d.billFix) await dbPut('meta', {...S.billFix, ...d.billFix}, 'billFix');
-  for (const F of ['spendFix', 'whoFix', 'payerFix', 'nameFix']) if (d[F]) await dbPut('meta', {...(S[F] || {}), ...d[F]}, F);
+  for (const F of ['spendFix', 'whoFix', 'payerFix', 'nameFix', 'stopFix']) if (d[F]) await dbPut('meta', {...(S[F] || {}), ...d[F]}, F);
   if (d.shopGeo) await dbPut('meta', {...S.shopGeo, ...d.shopGeo}, 'shopGeo');
   if (d.settings) await dbPut('meta', d.settings, 'settings');
   if (d.modeFix) await dbPut('meta', {...S.modeFix, ...d.modeFix}, 'modeFix');
@@ -6472,6 +6525,7 @@ async function loadState() {
   for (const it of S.items.values()) if (it.kind === 'transaction' && it.bookDay && !it.pid && it.link === 'none' && !it.rt) { txReset(it); it.updated = Date.now(); await dbPut('items', it); }   // v130: unlinked before it went back to the day it was booked
   S.trips = await dbAll('trips');
   S.modeFix = (await dbGet('meta', 'modeFix')) || {};
+  S.stopFix = (await dbGet('meta', 'stopFix')) || {};
   S.visitFix = (await dbGet('meta', 'visitFix')) || {};
   S.shopFix = (await dbGet('meta', 'shopFix')) || {};
   S.wxDays = (await dbGet('meta', 'wxDays')) || {};

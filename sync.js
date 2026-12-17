@@ -15,7 +15,7 @@
 
 const DBX_KEY = localStorage.getItem('lifelog-dbx-key') || 'xaelmc552g4krig';
 const DBX_FOLDER = 'Deeptimemaze-Lifelog';   // Dropbox names the app's folder after the app: Dropbox → Apps → <this>
-const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'spendFix', 'nameFix', 'whoFix', 'payerFix', 'noLunch', 'shopGeo', 'photoPts', 'receipts', 'prodGroup', 'parkFix', 'mail', 'archive'];
+const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'spendFix', 'nameFix', 'whoFix', 'payerFix', 'noLunch', 'shopGeo', 'photoPts', 'receipts', 'prodGroup', 'parkFix', 'mail', 'archive', 'stopFix'];
 const metaLocal = k => k === 'photoPts' ? ppOwn() : k === 'receipts' ? Object.fromEntries(S.rcpt || []) : S[k] || {};
 const PLACE_LOCAL = ['en', 'edays', 'n', 'days'];     // worked out on each device from its own timeline
 const TEXT_KINDS = new Set(['diary', 'note']);
