@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 123, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 124, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -3310,7 +3310,7 @@ async function openItem(id) {
     ${awayHtml}
     ${it.payDay ? `<div class="linkbox">🅿️ <b>Charged ${esc(fmtDay(it.payDay))}</b> <span class="mute"><small>· EasyPark charges your card the day after you park, so it's shown on the day you parked${it.epWhy === 'receipts' ? `: your parking receipts for ${it.epCover ? it.epCover.map(d => esc(fmtDay(d, {day: 'numeric', month: 'short'}))).join(' and ') : 'this day'} add up to it${it.epFee ? ' with the monthly 49 kr fee' : ''}` : ': the last day before it that the car was out'}</small></span></div>` : it.epWhy === 'fee' ? `<div class="linkbox">🅿️ <span class="mute"><small>EasyPark’s monthly fee, not a parking</small></span></div>` : ''}
     ${(() => { const r = S.mailBy?.get(it.id); if (!r) return '';
-      const head = r.kind === 'order' ? `📦 <b>${ORDER_L[r.src] || MAIL_SRC[r.src] + ' order'}</b> <span class="mute"><small>· ${r.date} ${r.time || ''}${r.seller && r.seller !== MAIL_SRC[r.src] ? (r.src === 'paypal' || r.src === 'klarna' ? ' · to ' : r.src === 'gplay' ? ' · from ' : r.src === 'torvalla' ? ' · car ' : ' · seller ') + esc(r.seller) : ''}${r.total ? ' · ' + mailMoney(r.total, r.cur) : ''} · from your email${[...S.mailBy].filter(([, x]) => x === r).length > 1 ? ' · charged in two parts' : ''}</small></span>`
+      const head = r.kind === 'order' ? `${r.store ? '🧾' : '📦'} <b>${r.shop ? esc(r.shop) + ' ' + (r.doc || (r.store ? 'receipt' : 'order')) : ORDER_L[r.src] || MAIL_SRC[r.src] + ' order'}</b> <span class="mute"><small>· ${r.date} ${r.time || ''}${r.seller && r.seller !== MAIL_SRC[r.src] ? (r.src === 'paypal' || r.src === 'klarna' ? ' · to ' : r.src === 'gplay' ? ' · from ' : r.src === 'torvalla' ? ' · car ' : ' · seller ') + esc(r.seller) : ''}${r.total ? ' · ' + mailMoney(r.total, r.cur) : ''} · from ${r.src === 'paper' ? 'your receipts folder' : 'your email'}${[...S.mailBy].filter(([, x]) => x === r).length > 1 ? ' · charged in two parts' : ''}</small></span>`
         : r.kind === 'event' ? `🎫 <b>${esc(r.title || '')}</b> <span class="mute"><small>· ${r.place ? esc(r.place) + ' · ' : ''}${r.time ? 'starts ' + r.time + ' · ' : ''}${r.total ? 'ticket ' + mailMoney(r.total, r.cur) + ' · ' : ''}${MAIL_SRC[r.src]}</small></span>`
         : `✉️ <b>${esc(r.place && r.kind !== 'pickup' ? r.place : MAIL_SRC[r.src])}</b> <span class="mute"><small>· ${r.kind === 'food' ? `ordered ${r.time}${r.pickup ? ', ready ' + r.pickup : ''}` : r.kind === 'pickup' ? `ordered ${r.date}${r.place ? ', picked up at ' + esc(r.place) : ''}` : 'receipt ' + (r.time || '')}${r.total ? ' · ' + mailMoney(r.total, r.cur) : ''} · from your email (${MAIL_SRC[r.src]})${r.place && r.kind === 'food' && shopKey(r.place) !== shopKey(it.title) ? ` · “${esc(nm(it))}” in your spreadsheet` : ''}</small></span>`;
       return `<div class="linkbox">${head}${r.items?.length ? `<p style="white-space:pre-wrap;margin:.4em 0 0"><small>${esc(mailItems(r))}</small></p>` : ''}</div>`; })()}
@@ -4593,7 +4593,7 @@ async function syncGapItems() {
 }
 // ---- receipts from your email (a Gmail export): food orders, tickets, parking, store receipts
 const MAIL_SRC = {easypark: 'EasyPark', epark: 'ePark', qopla: 'qopla', upngo: "Up 'n go", aimo: 'Aimo Park', ikea: 'IKEA', webhallen: 'Webhallen', tickster: 'Tickster', billetto: 'Billetto', ticketmaster: 'Ticketmaster', filmstaden: 'Filmstaden', ebay: 'eBay',
-  paypal: 'PayPal', apple: 'Apple', gplay: 'Google Play', etsy: 'Etsy', bandcamp: 'Bandcamp', discogs: 'Discogs', steam: 'Steam', klarna: 'Klarna', sas: 'SAS', sl: 'SL', inet: 'Inet', elgiganten: 'Elgiganten', torvalla: 'Torvalla Bil'};
+  paypal: 'PayPal', apple: 'Apple', gplay: 'Google Play', etsy: 'Etsy', bandcamp: 'Bandcamp', discogs: 'Discogs', steam: 'Steam', klarna: 'Klarna', sas: 'SAS', sl: 'SL', inet: 'Inet', elgiganten: 'Elgiganten', torvalla: 'Torvalla Bil', paper: 'your receipts folder'};
 // what to call a mail that tells more about a payment (default: "<shop> order")
 const ORDER_L = {paypal: 'PayPal receipt', apple: 'Apple receipt', gplay: 'Google Play receipt', steam: 'Steam receipt', klarna: 'Paid through Klarna', sas: 'SAS ticket', sl: 'SL receipt', torvalla: 'Torvalla Bil booking', elgiganten: 'Elgiganten receipt', inet: 'Inet receipt'};
 // shops whose items say what the purchase was (a flight or a bus card is better sorted by who you paid)
@@ -4683,7 +4683,9 @@ async function applyMail() {
           meta: {Amount: a, Category: 'Bil / Parkering', From: `your ${MAIL_SRC[r.src]} receipt`}}); }
       continue;
     }
-    if (r.kind === 'order') { if (r.total || r.pay) for (const it of orderFind(r, taken)) { taken.add(it.id); S.mailBy.set(it.id, r); } continue; }   // only adds detail: never a purchase of its own
+    if (r.kind === 'order') { if (r.total || r.pay) for (const it of orderFind(r, taken)) { taken.add(it.id); S.mailBy.set(it.id, r);   // only adds detail: never a purchase of its own
+        if (r.store && r.time && it.mailT !== r.ref && (it.allDay || it.t.slice(11, 16) === '00:00') && it.day === r.date) { it.mailT = r.ref; it.rt = r.date + 'T' + r.time; it.t = it.rt; it.allDay = false; await dbPut('items', it); changed++; } }
+      continue; }
     const it = mailFind(r, taken);
     if (it) {
       taken.add(it.id); S.mailBy.set(it.id, r);
@@ -4717,7 +4719,7 @@ function mailNote(it) {   // the line under a purchase or concert that a mail te
   if (r.kind === 'event') return ` · 🎫 ticket${r.total ? ' ' + mailMoney(r.total, r.cur) : ''} · ${MAIL_SRC[r.src]}${r.time ? ' · starts ' + r.time : ''}`;
   if (r.kind === 'food') return ` · ✉️ ${r.place && shopKey(r.place) !== shopKey(it.title) ? esc(r.place) + ' · ' : ''}ordered ${r.time}${r.pickup ? ' · ready ' + r.pickup : ''}`;
   if (r.kind === 'pickup') return ` · ✉️ picked up${r.place ? ' at ' + esc(r.place.split(',')[0]) : ''}`;
-  if (r.kind === 'order') return r.items.length ? ` · 📦 ${esc(r.items[0][0].slice(0, 60))}${r.items.length > 1 ? ` +${r.items.length - 1}` : ''}` : r.seller ? ` · 📦 ${esc(r.seller)}` : '';
+  if (r.kind === 'order') return r.items.length ? ` · ${r.store ? '🧾' : '📦'} ${esc(r.items[0][0].slice(0, 60))}${r.items.length > 1 ? ` +${r.items.length - 1}` : ''}` : r.seller ? ` · 📦 ${esc(r.seller)}` : '';
   return ` · ✉️ receipt ${r.time || ''}`;
 }
 async function importMailReceipts(d) {
@@ -4727,7 +4729,7 @@ async function importMailReceipts(d) {
   await dbPut('meta', old, 'mail'); await loadState();
   const n = Object.keys(old).length - n0, refs = new Set([...S.mailBy.values()].map(r => r.ref)), hit = recs.filter(r => refs.has(r.ref)).length, made = recs.filter(r => S.items.has('mail-' + r.ref)).length;
   if (recs.every(r => PARK_SRC.has(r.src))) return `${recs.length} parking${recs.length === 1 ? '' : 's'}${n < recs.length ? ` (${n} new)` : ''}: ${(n => n === 1 ? 'one short stop' : n + ' short stops')((sp => recs.filter(r => sp.has(r.ref)).length)(new Set([...S.mailPark.values()].map(x => x.ref))))} now marked as parking, the rest on their day`;
-  return `${recs.length} receipts from your email${n < recs.length ? ` (${n} new)` : ''}: ${hit} add detail to purchases or concerts you had, ${made} are new on their day`;
+  return `${recs.length} receipts from your ${recs.every(r => r.src === 'paper') ? 'receipts folder' : 'email'}${n < recs.length ? ` (${n} new)` : ''}: ${hit} add detail to purchases or concerts you had, ${made} are new on their day`;
 }
 // ---- EasyPark charges your card the day after you park: one charge for all of that day's parkings (now and then two days, or the
 // monthly 49 kr fee added). Each charge goes back to the day you parked: by the receipts where there are any, else to the last day the car was out.
