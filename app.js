@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 132, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 133, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1393,17 +1393,26 @@ async function ensurePatterns() {
 // ---- stops hidden inside long trips: Google stored hours as one trip, but the GPS points stand still in one spot
 // (the phone sat near your workplace, say). Shown as a guessed visit ("probably"); yes makes it count as a visit, no hides it.
 // Nothing is written to the day: the trip is split and the visit added only where it is shown and in your day patterns.
-const STOP_TRIP = 180, STOP_GAP = 90, STOP_R = 500;
+const STOP_TRIP = 180, STOP_GAP = 90, STOP_GAP_TRIPS = 60, STOP_R = 500;
 const minT = (date, m) => date + 'T' + pad(Math.floor(m / 60)) + ':' + pad(m % 60);
 function usualWork(date, pat) {   // the work place of most workdays in the six weeks around
   const c = {}; for (let k = -45; k <= 45; k++) { const x = pat?.[addDays(date, k)]; if (x?.t === 'work' && x.workPid) c[x.workPid] = (c[x.workPid] || 0) + 1; }
   return Object.entries(c).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
 }
+function stopPlace(date, ll, pat) {   // where a stay was: your workplace then on a workday, else home, else a place you know
+  const wd = new Date(date + 'T12:00Z').getUTCDay(), workday = wd >= 1 && wd <= 5 && !swHolidays(+date.slice(0, 4))[date.slice(5)];
+  const W = workday ? usualWork(date, pat) : null, wq = W && S.places.get(W);
+  if (wq?.ll && hav(wq.ll, ll) <= 1000) return {pid: W, why: 'a workday, near your usual workplace then'};
+  const h = homePlaces().find(h => hav(h.ll, ll) <= 500); if (h) return {pid: h.id, why: 'near your home'};   // home before a church or shop next door
+  let pid = null, bd = 300; for (const q of S.places.values()) { if (q.alias || !q.ll || (q.n || 0) < 3) continue; const d = hav(q.ll, ll); if (d < bd) { bd = d; pid = q.id; } }
+  return pid ? {pid: rootOf(pid), why: 'a place you have been before'} : null;
+}
 function findStops(date, rec, pat) {
-  const out = [], P = rec.p || [];
+  const out = [], P = (rec.p || []).slice().sort((x, y) => x[2] - y[2]);
+  // 1) inside a long trip: Google stored hours as one trip, but the points stand still in one spot
   for (const a of rec.a) {
     if (a.stopPart || dayOf(a.s) !== date || dayOf(a.e) !== date || minsBetween(a.s, a.e) < STOP_TRIP) continue;
-    const m0 = minOfDay(a.s, date), m1 = minOfDay(a.e, date), pts = P.filter(p => p[2] >= m0 && p[2] <= m1).sort((x, y) => x[2] - y[2]);
+    const m0 = minOfDay(a.s, date), m1 = minOfDay(a.e, date), pts = P.filter(p => p[2] >= m0 && p[2] <= m1);
     // the longest stay: points that keep within STOP_R of where it began, for STOP_GAP minutes or more. Two points hours
     // apart (the phone quiet) count, and so do points every few minutes (the older export); a single stray point is skipped
     let g = null;
@@ -1418,22 +1427,33 @@ function findStops(date, rec, pat) {
     const run = pts.slice(g.i, g.j + 1), ll = [run.reduce((t, p) => t + p[0], 0) / run.length, run.reduce((t, p) => t + p[1], 0) / run.length];
     const s = minT(date, pts[g.i][2]), e = minT(date, pts[g.j][2]), key = s, fix = S.stopFix?.[key];
     if (fix === 'no') continue;
-    const wd = new Date(date + 'T12:00Z').getUTCDay(), workday = wd >= 1 && wd <= 5 && !swHolidays(+date.slice(0, 4))[date.slice(5)];
-    const W = workday ? usualWork(date, pat) : null, wq = W && S.places.get(W);
-    let pid = null, why;
-    if (wq?.ll && hav(wq.ll, ll) <= 1000) { pid = W; why = 'a workday, near your usual workplace then'; }
-    else if ((pid = homePlaces().find(h => hav(h.ll, ll) <= 500)?.id || null)) why = 'near your home';   // home before a church or shop next door
-    else { let bd = 300; for (const q of S.places.values()) { if (q.alias || !q.ll || (q.n || 0) < 3) continue; const d = hav(q.ll, ll); if (d < bd) { bd = d; pid = q.id; } } pid = pid && rootOf(pid); why = 'a place you have been before'; }
-    if (!pid) continue;
-    out.push({a, s, e, pid, key, ok: fix === 'yes', i0: g.i, i1: g.j, pts,
-      note: `not in Google Timeline: inside a ${fmtDur(minsBetween(a.s, a.e))} trip the phone stood still nearby from ${hm(s)} to ${hm(e)}; ${why}`});
+    const pl = stopPlace(date, ll, pat); if (!pl) continue;
+    out.push({a, s, e, pid: pl.pid, key, ok: fix === 'yes', i0: g.i, i1: g.j, pts,
+      note: `not in Google Timeline: inside a ${fmtDur(minsBetween(a.s, a.e))} trip the phone stood still nearby from ${hm(s)} to ${hm(e)}; ${pl.why}`});
+  }
+  // 2) between two trips: one ends where the next begins, an hour or more later, and Google has no visit in between
+  // (the morning drive ends at work, the lunch walk starts there). The points before the first trip ended tell when you arrived.
+  const acts = rec.a.filter(a => dayOf(a.s) === date && dayOf(a.e) === date && a.a && a.b).sort((x, y) => x.s < y.s ? -1 : 1);
+  for (let k = 0; k + 1 < acts.length; k++) {
+    const A = acts[k], B = acts[k + 1]; if (minsBetween(A.e, B.s) < STOP_GAP_TRIPS || hav(A.b, B.a) > STOP_R) continue;
+    if (rec.v.some(v => v.s < B.s && v.e > A.e) || out.some(x => x.s < B.s && x.e > A.e)) continue;
+    const ll = [(A.b[0] + B.a[0]) / 2, (A.b[1] + B.a[1]) / 2];
+    let st = minOfDay(A.e, date); const a0 = minOfDay(A.s, date);
+    for (const p of P.filter(p => p[2] > a0 && p[2] < st).reverse()) { if (hav(ll, [p[0], p[1]]) > STOP_R / 2) break; st = p[2]; }
+    const s = minT(date, st), e = B.s, key = s, fix = S.stopFix?.[key];
+    if (fix === 'no') continue;
+    const pl = stopPlace(date, ll, pat); if (!pl) continue;
+    out.push({s, e, pid: pl.pid, key, ok: fix === 'yes', cut: s < A.e ? A : null,
+      note: `not in Google Timeline: one trip ended here and the next began here ${fmtDur(minsBetween(s, e))} later; ${pl.why}`});
   }
   return out;
 }
 function withStops(date, rec, pat = S.pat) {
   const st = findStops(date, rec, pat); if (!st.length) return rec;
   const path = pts => pts.reduce((t, p, i) => i ? t + hav([pts[i - 1][0], pts[i - 1][1]], [p[0], p[1]]) : 0, 0);
-  const a = rec.a.flatMap(a => { const x = st.find(y => y.a === a); if (!x) return [a];
+  const a = rec.a.flatMap(a => {
+    const c = st.find(y => y.cut === a); if (c) return [{...a, e: c.s, d: minsBetween(a.s, c.s), stopPart: 1}];   // you arrived before the trip's end
+    const x = st.find(y => y.a === a); if (!x) return [a];
     const p1 = x.pts.slice(0, x.i0 + 1), p2 = x.pts.slice(x.i1), l1 = p1[p1.length - 1];
     return [{...a, e: x.s, d: minsBetween(a.s, x.s), m: Math.round(path(p1)), b: [l1[0], l1[1]], stopPart: 1},
       {...a, s: x.e, d: minsBetween(x.e, a.e), m: Math.round(path(p2)), a: [p2[0][0], p2[0][1]], stopPart: 1}].filter(t => t.d >= 1); });   // a stay over the whole trip leaves no trip
@@ -2768,7 +2788,7 @@ async function renderDay(date) {
   if (await cutLongLunches(date, rec)) { await dbPut('days', rec); S.summary[date] = summarizeDay(rec); await dbPut('meta', S.summary, 'summary'); computeEff(); }
   if (fixFlips(date, rec)) { await dbPut('days', rec); S.summary[date] = summarizeDay(rec); await dbPut('meta', S.summary, 'summary'); computeEff(); }
   if (rec.v.length || rec.p?.length) { const k = await persistGpsVisits(date, rec); if (k) { computeEff(); await dbPut('meta', S.summary, 'summary'); indexItems(); } }
-  if (rec.a.some(a => minsBetween(a.s, a.e) >= STOP_TRIP)) { if (!S.pat) await ensurePatterns(); rec = withStops(date, rec); }   // shown only, never saved
+  if (rec.a.length > 1 || rec.a.some(a => minsBetween(a.s, a.e) >= STOP_TRIP)) { if (!S.pat) await ensurePatterns(); rec = withStops(date, rec); }   // shown only, never saved
   if (S.day !== date) return;
   S.dayRec = rec;
   const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary' && i.kind !== 'income' && !S.offDay?.has(i.id));
