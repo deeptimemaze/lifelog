@@ -144,7 +144,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 143, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 145, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -969,7 +969,7 @@ async function saveTimeline({n, days, places, trips}, onProg = () => {}) {
   await dbPut('meta', summary, 'summary');
   await dbPut('meta', {at: Date.now(), visits: n.visits.length, acts: n.acts.length, pts: n.pts.length, ...(n.first ? {first: n.first, last: n.last} : {})}, 'timelineInfo');
   await dbDel('meta', 'oldFill'); S.oldFill = null;   // the older history filled in days that are now replaced
-  S.summary = summary; S.places = places; S.trips = trips; S.drift = null; S.pat = S.qual = null;
+  S.summary = summary; S.places = places; S.trips = trips; S.drift = null; S.pat = S.qual = null; S.insp = null;
   computeEff();
   onProg('Checking lunches that Google made last all afternoon…'); await cutAllLongLunches();
   onProg('Checking for GPS jumps Google took as visits…'); await fixAllFlips();
@@ -2284,6 +2284,8 @@ const txCatCache = new Map();
 function txCat(it) {
   if (it.cat2 && TXCATS[it.cat2]) return {cat: it.cat2, src: 'you'};
   if (txCatCache.has(it.id)) return txCatCache.get(it.id);
+  const cu = S.custByTx?.get(it.id);   // customs and VAT: the group of the order it was for
+  if (cu) { const r = cu.order ? {...txCat(cu.order), src: 'customs'} : {cat: TXCATS[cu.r.cat] ? cu.r.cat : 'other', src: 'customs'}; txCatCache.set(it.id, r); return r; }
   let r = null;
   const c = catText(it), tag = (it.tags || [])[0];
   if (CARD_BILL(it)) r = {cat: 'cardbill', src: 'name', from: c};
@@ -2596,7 +2598,7 @@ function whyBox0(it) {
   if (forWho(it)) return `bought for ${forWho(it)}`;
   if (S.money?.get(it.id) === 'car') return 'a car cost';
   if ((ONLINE_SHOP.test(it.title || '') || ITEM_SRC.has(S.mailBy?.get(it.id)?.src)) && itemBox(it)) return 'from what you bought';
-  const r = txCat(it); return r.src === 'you' ? 'from the category you set' : r.src === 'category' ? `from your category “${r.from}”` : r.src === 'name' ? 'from the shop’s name' : r.src === 'place' ? 'from the kind of place' : 'nothing says what it was';
+  const r = txCat(it); return r.src === 'you' ? 'from the category you set' : r.src === 'category' ? `from your category “${r.from}”` : r.src === 'name' ? 'from the shop’s name' : r.src === 'place' ? 'from the kind of place' : r.src === 'customs' ? 'customs and VAT for an order in this group' : 'nothing says what it was';
 }
 // how long you stayed where you paid for food: a quick stop is take-away, a sit-down is eating out
 async function ensureEatStays(list) {
@@ -3253,6 +3255,14 @@ async function renderDay(date) {
   const hidden = new Set(), vis = mergeStays(rec, hidden).map(({r, ...m}) => { const v = m.raws[0], pid = m.pid, bare = !!v.gps && !S.places.get(pid)?.name && !placeCat(S.places.get(pid));
     return {...m, purpose: r.purpose, lunchAtWork: r.lunchAtWork, paidTitle: r.paidTitle, inferred: !!(v.gps || v.stop?.guess), gps: v.gps, stop: v.stop,
       shop: bare ? S.items.get(v.gps.tx?.[0])?.title : null, shopAt: bare}; });
+  // a car inspection: the stop at the station is shown as Bilprovningen; one Google missed is cut out of the stay around it
+  for (const o of (await ensureInsp(), S.inspByDay.get(date) || [])) {
+    let v = vis.find(v => v.pid === o.pid && v.s === o.s);
+    if (!v && o.guess) { const w = vis.find(w => w.s <= o.s && o.e <= w.e); if (!w) continue;
+      v = {s: o.s, e: o.e, pid: o.pid, raws: [], inferred: true, note: `not in Google Timeline: your booking at Bilprovningen was at ${o.time}`};
+      vis.splice(vis.indexOf(w), 1, ...[w.s < o.s ? {...w, e: o.s, d: undefined} : null, v, w.e > o.e ? {...w, s: o.e, d: undefined, note: null, from: null} : null].filter(Boolean)); }
+    if (v) { v.insp = o; v.purpose = null; v.lunchAtWork = false; }
+  }
   for (const g of vis.filter(v => v.gps)) {
     const gl = S.places.get(g.pid)?.ll;
     for (const v of vis.filter(v => v !== g && !v.gps && v.s < g.e && g.s < v.e)) {
@@ -3356,6 +3366,8 @@ async function renderDay(date) {
   for (const a of rec.a) if (!hidden.has(a)) entries.push({t: a.s, type: 'act', a});
   const attached = new Set(), tripItems = new Map();
   for (const [it, v] of madeFrom) { lunchTx.delete(it); (v.items ||= []).push(it); attached.add(it); }
+  // the inspection's payment goes in its visit, also when you paid on another day (it is still counted on that day)
+  for (const v of vis) if (v.insp?.tx) { const it = items.find(i => i.id === v.insp.tx.id) || v.insp.tx; lunchTx.delete(it); (v.items ||= []).push(it); attached.add(it); }
   for (const it of items) {
     if (lunchTx.has(it)) continue;
     const ta = tripFor(it, rec.a.filter(a => !hidden.has(a)));
@@ -3423,17 +3435,18 @@ async function renderDay(date) {
       const moved = v.raws.some(x => x.pid !== v.pid), notes = [];
       if (v.raws.length > 1) notes.push(`${v.raws.length} visits merged`);
       if (moved && !v.from) notes.push('includes nearby spots you merged');
+      if (v.insp) notes.unshift(esc(inspSub(v.insp)));
       if (v.note) notes.push('↻ ' + esc(v.note));
       if (S.phantomIds?.has(v.pid)) notes.push('⚠️ Google\'s location for this place looks wrong');
       const pc = !v.lunchAtWork && photoCheck(v, date);
       if (pc?.far) notes.push(`📷 your ${pc.n > 1 ? pc.n + ' photos put' : 'photo puts'} you ${fmtKm(pc.off)} away`);
-      const title = v.drive ? 'Stop on the way <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : v.gps && v.shop ? esc(v.shop) + ' <span class="mute">· ' + esc((CATS[shopCatOf(v)]?.l || 'paid here').toLowerCase()) + ' · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt && v.lunchAtWork ? esc(v.shop) + ' <span class="mute">· lunch break · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt ? esc(v.shop) + ' <span class="mute">· lunch · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shop ? esc(v.shop) + ' <span class="mute">· lunch, spot unknown, near ' + esc(placeName(v.pid)) + '</span>' : v.lunchAtWork ? 'Lunch break <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : esc(placeName(v.pid));
+      const title = v.insp ? `Bilprovningen${v.insp.r?.station ? ' ' + esc(v.insp.r.station) : ''} <span class="mute">· car inspection · Google: ${esc(placeName(v.pid))}</span>` : v.drive ? 'Stop on the way <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : v.gps && v.shop ? esc(v.shop) + ' <span class="mute">· ' + esc((CATS[shopCatOf(v)]?.l || 'paid here').toLowerCase()) + ' · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt && v.lunchAtWork ? esc(v.shop) + ' <span class="mute">· lunch break · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shopAt ? esc(v.shop) + ' <span class="mute">· lunch · Google: ' + esc(placeName(v.pid)) + '</span>' : v.shop ? esc(v.shop) + ' <span class="mute">· lunch, spot unknown, near ' + esc(placeName(v.pid)) + '</span>' : v.lunchAtWork ? 'Lunch break <span class="mute">· near ' + esc(placeName(v.pid)) + '</span>' : esc(placeName(v.pid));
       const vg = vgOf(v), vmin = v.d ?? minsBetween(v.s, v.e);
-      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.drive ? '🚦' : v.gps && v.shop ? (CATS[shopCatOf(v)]?.i || '💳') : v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${v.stop?.guess ? ' <span class="mute">· probably</span>' : ''}${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
+      return `<li data-pid="${esc(v.pid)}" data-vi="${e.vi}" class="visit vg-${vg}${vmin >= 180 ? ' long' : vmin < 15 ? ' brief' : ''}${v.inferred ? ' inferred' : ''}"><span class="tm">${st}</span><span class="ic">${v.insp ? '🔧' : v.drive ? '🚦' : v.gps && v.shop ? (CATS[shopCatOf(v)]?.i || '💳') : v.lunchAtWork || v.shop ? '🍽' : placeIcon(v.pid)}</span><div class="bd"><b>${title}</b>${v.stop?.guess ? ' <span class="mute">· probably</span>' : ''}${moved || v.raws.length > 1 ? ' <span title="Merged by you or combined automatically">✎</span>' : ''}
         <div class="sub">${st}–${en} · ${fmtDur(v.d ?? minsBetween(v.s, v.e))}${placeSub(v.pid) && !(v.shop && !v.shopAt) ? ' · ' + esc(placeSub(v.pid)) : ''}${notes.length ? ' · ' + notes.join(', ') : ''}</div>
         ${v.stop?.guess ? `<div class="btns"><button data-stopyes="${esc(v.stop.key)}">Yes, I was there</button><button data-stopno="${esc(v.stop.key)}">Not there</button></div>` : ''}
         ${v.items?.some(i => AUTO_ATTACH.has(i.kind)) ? `<div class="strip">${v.items.filter(i => AUTO_ATTACH.has(i.kind)).map(i => `<img data-id="${i.id}" data-thumb="${i.thumb || ''}" alt="" loading="lazy" title="${hm(i.t)}">`).join('')}</div>` : ''}
-        ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(nm(it) || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}${S.mailBy?.has(it.id) ? `<small class="mute">${mailNote(it)}</small>` : ''}${it.payDay || it.epWhy === 'fee' ? `<small class="mute">${epNote(it)}</small>` : ''}${it.bookDay ? `<small class="mute">${esc(bookNote(it))}</small>` : ''}${S.rcptByTx.has(it.id) ? ` <small class="mute">🧾 ${hm(it.t)} · ${rcptBrief(S.rcptByTx.get(it.id))}</small>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
+        ${v.items?.some(i => !AUTO_ATTACH.has(i.kind)) ? `<div class="attached">${v.items.filter(i => !AUTO_ATTACH.has(i.kind)).map(it => `<span class="att" data-id="${it.id}">${kind(it.kind).i} ${esc(nm(it) || it.fname || kind(it.kind).l)}${it.meta?.Amount ? ` <b>${esc(it.meta.Amount)}</b>` : ''}${S.mailBy?.has(it.id) ? `<small class="mute">${mailNote(it)}</small>` : ''}${custNote(it)}${it.payDay || it.epWhy === 'fee' ? `<small class="mute">${epNote(it)}</small>` : ''}${it.bookDay ? `<small class="mute">${esc(bookNote(it))}</small>` : ''}${it.kind === 'transaction' && it.day !== date ? ` <small class="mute">· paid ${esc(fmtDay(it.day, {day: 'numeric', month: 'short'}))}${S.inspByTx?.get(it.id)?.r?.pay ? ' by ' + esc(S.inspByTx.get(it.id).r.pay) : ''}</small>` : ''}${S.rcptByTx.has(it.id) ? ` <small class="mute">🧾 ${hm(it.t)} · ${rcptBrief(S.rcptByTx.get(it.id))}</small>` : ''}</span>`).join('')}</div>` : ''}</div></li>`;
     }
     if (e.type === 'act') {
       const a = e.a, M = mode(effMode(a)), iss = checkAct(a), fixed = S.modeFix[actKey(a)];
@@ -3466,9 +3479,10 @@ async function renderDay(date) {
     const it = e.it, K = kind(it.kind);
     if (it.kind === 'parking' && it.meta?.Start) return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>Parked ${esc(it.meta.Start)} · ${esc(it.meta.Zone || '')} · ${esc(it.meta.Paid || '')}${(t => t ? ` · <span class="att" data-id="${t.id}">paid: ${esc(nm(t))} ${esc(t.meta?.Amount || '')}${Math.abs(amountOf(t) - paidOf(it)) >= 1.5 ? ' for all the day’s parking' : ''} ›</span>` : '')(parkPay.get(it.id))}${(() => { const c = epChargeOf(date); return c && c.it === it.id ? ` · 💳 charged ${esc(fmtDay(c.c.payDay, {day: 'numeric', month: 'short'}))}${c.n > 1 ? ' with the rest of the day' : ''}` : ''; })()}</small></div></li>`;
     if (it.kind === 'parking') return `<li class="parked" data-id="${it.id}"><span class="tm"></span><span class="ic">🅿️</span><div class="bd"><small>${esc(nm(it))} · ${hm(it.t)}${it.t2 ? '–' + hm(it.t2) : ''}${it.meta?.Paid ? ' · ' + esc(it.meta.Paid) : ''} (${esc((it.meta?.From || '').replace('your email · ', ''))})</small></div></li>`;
-    const tg = it.kind === 'transaction' ? txGeoHtml(it, rec) : '';
+    const io = it.kind === 'transaction' && S.inspByTx?.get(it.id);
+    const tg = io ? `<div class="mute"><small>🔧 for your car inspection on <a href="#/day/${io.date}">${esc(inspWhen(io))}</a>${io.r?.moved ? ` (first booked for ${esc(inspDay(io.r.moved.from))}, moved ${esc(inspDay(io.r.moved.on))})` : ''}</small></div>` : it.kind === 'transaction' ? txGeoHtml(it, rec) : '';
     return `<li class="item${tg.includes('txgeo open') ? ' txopen' : ''}" data-id="${it.id}"><span class="tm">${it.allDay ? '' : hm(it.t)}</span><span class="ic">${K.i}</span><div class="bd"><b>${esc(nm(it) || it.fname || K.l)}</b>
-      <div class="sub">${esc(K.l)}${S.rcptByTx.has(it.id) ? ' · 🧾 ' + rcptBrief(S.rcptByTx.get(it.id)) : ''}${mailNote(it)}${it.kind === 'transaction' ? epNote(it) : ''}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
+      <div class="sub">${esc(K.l)}${S.rcptByTx.has(it.id) ? ' · 🧾 ' + rcptBrief(S.rcptByTx.get(it.id)) : ''}${mailNote(it)}${custNote(it)}${it.kind === 'transaction' ? epNote(it) : ''}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
       ${it.text ? `<p>${esc(it.text.length > 280 ? it.text.slice(0, 280) + '…' : it.text)}</p>` : ''}${tg}</div></li>`;
   }).join('');
   // paid without a place: one line, opened on a click
@@ -3478,7 +3492,7 @@ async function renderDay(date) {
   { const np = (S.byDay.get(date) || []).filter(i => S.money?.get(i.id) === 'noplace' || S.money?.get(i.id) === 'transfer');
     if (np.length) { const cnt = np.filter(i => S.money.get(i.id) === 'noplace'), tot = cnt.reduce((t, i) => t + amountOf(i), 0);
       feed.insertAdjacentHTML('beforeend', `<li class="npline"><details><summary>🌐 ${cnt.length ? `${cnt.length} off the timeline · ${fmtMoney(tot)}` : ''}${np.length > cnt.length ? `${cnt.length ? ' · ' : ''}card bill, not counted` : ''}</summary>
-        <div class="attached">${np.map(it => `<span class="att${S.money.get(it.id) === 'transfer' ? ' off' : ''}" data-id="${it.id}">💳 ${esc(nm(it))} <b>${esc(it.meta?.Amount || '')}</b></span>`).join('')}</div></details></li>`); } }
+        <div class="attached">${np.map(it => `<span class="att${S.money.get(it.id) === 'transfer' ? ' off' : ''}" data-id="${it.id}">💳 ${esc(nm(it))} <b>${esc(it.meta?.Amount || '')}</b>${custNote(it)}</span>`).join('')}</div></details></li>`); } }
   { const inc = (S.byDay.get(date) || []).filter(i => i.kind === 'income');
     if (inc.length) feed.insertAdjacentHTML('beforeend', `<li class="npline incline"><div class="attached">${inc.map(it => `<span class="att inc" data-id="${esc(it.id)}">💰 ${esc(it.meta?.Kind || 'Income')}${it.title && it.title !== it.meta?.Kind ? ' · ' + esc(it.title) : ''} <b>+${fmtMoney(amountOf(it))}</b></span>`).join('')}</div></li>`); }
   { const tx = workDayTx(date), w = tx.filter(isWorkTx);
@@ -5267,6 +5281,7 @@ async function applyMail() {
   const inBank = d => bkA && d >= addDays(bkA, -1) && d < bkZ;
   const CARM = /VEHICLE|TAXI|DRIVING|MOTORCYC/;
   for (const r of Object.values(S.mail || {})) {
+    if (r.kind === 'booking' || r.kind === 'customs') continue;   // see ensureInsp, linkCustoms
     if (r.kind === 'parking' && PARK_SRC.has(r.src)) {
       const rec = await dbGet('days', r.date), t = r.date + 'T' + r.time, acts = rec?.a || [], vis = rec?.v ? dayVisitsOf(rec) : [];
       // the car arrived just before you started paying (or, now and then, a few minutes after)
@@ -5338,8 +5353,78 @@ async function importMailReceipts(d) {
   for (const r of recs) old[r.ref] = r;
   await dbPut('meta', old, 'mail'); await loadState();
   const n = Object.keys(old).length - n0, refs = new Set([...S.mailBy].filter(([id]) => !id.startsWith('mail-tx-')).map(([, r]) => r.ref)), hit = recs.filter(r => refs.has(r.ref)).length, made = recs.filter(r => S.items.has('mail-' + r.ref) || S.items.has('mail-tx-' + r.ref)).length;
+  if (recs.every(r => r.kind === 'customs')) { const l = [...(S.custByTx || new Map()).values()].filter(o => recs.some(r => r.ref === o.r.ref)); return `${recs.length} customs fee${recs.length === 1 ? '' : 's'}: ${l.length} found among your purchases, ${l.filter(o => o.order).length} linked to the order they were for`; }
+  if (recs.every(r => r.kind === 'booking')) { S.insp = null; await ensureInsp(); const f = recs.filter(r => S.insp.some(o => o.r === S.mail[r.ref] && o.pid)).length; return `${recs.length} car inspection booking${recs.length === 1 ? '' : 's'}${n < recs.length ? ` (${n} new)` : ''}: ${f} found in your timeline, shown as Bilprovningen with the payment`; }
   if (recs.every(r => PARK_SRC.has(r.src))) return `${recs.length} parking${recs.length === 1 ? '' : 's'}${n < recs.length ? ` (${n} new)` : ''}: ${(n => n === 1 ? 'one short stop' : n + ' short stops')((sp => recs.filter(r => sp.has(r.ref)).length)(new Set([...S.mailPark.values()].map(x => x.ref))))} now marked as parking, the rest on their day`;
   return `${recs.length} receipts from your ${recs.every(r => r.src === 'paper') ? 'receipts folder' : 'email'}${n < recs.length ? ` (${n} new)` : ''}: ${hit} add detail to purchases or concerts you had, ${made} ${recs.some(r => r.make) ? `become purchases (no payment for them in Lifelog)` : 'are new on their day'}`;
+}
+// ---- car inspections (Bilprovningen): the booking from your email, the payment (often days or weeks before) and the stop at the station.
+// Google knows the station only by its street address. A booking's stop: a short stay starting near the booked time. Google missed it:
+// a stop at the booked time, at a station you went to other times. A payment with no booking mail: the next stop at such a station, within 60 days.
+const INSP_TX = /bilprovning/i;
+async function ensureInsp() {
+  if (S.insp) return S.insp;
+  const out = [], used = new Set(), stations = [];
+  const tx = [...S.items.values()].filter(i => i.kind === 'transaction' && INSP_TX.test(i.title || '') && !S.dupOf.has(i.id) && !isNeg(i)).sort((a, b) => a.day < b.day ? -1 : 1);
+  const dayVis = async d => { let rec = await dbGet('days', d); if (!rec?.v?.length) return null; if (rec.a?.length) rec = withStops(d, rec); return dayVisitsOf(rec); };
+  const len = v => minsBetween(v.s, v.e);
+  for (const r of Object.values(S.mail || {}).filter(r => r.kind === 'booking').sort((a, b) => a.date < b.date ? -1 : 1)) {
+    const o = {r, date: r.date, time: r.time};
+    o.tx = tx.find(i => !used.has(i.id) && r.total && Math.abs(amountOf(i) - r.total) < 1 && i.day >= addDays(r.booked || r.date, -3) && i.day <= addDays(r.date, 7)) || null;
+    if (o.tx) used.add(o.tx.id);
+    const vis = await dayVis(r.date);
+    if (vis) {
+      const t = minOfDay(r.date + 'T' + r.time, r.date);
+      const c = vis.filter(v => { const q = S.places.get(v.pid), m0 = minOfDay(v.s, r.date); return q && placeCat(q) !== 'home' && !isWorkPlace(q) && len(v) <= 150 && m0 >= t - 60 && m0 <= t + 45; })
+        .sort((a, b) => Math.abs(minOfDay(a.s, r.date) - t) - Math.abs(minOfDay(b.s, r.date) - t))[0];
+      if (c) { Object.assign(o, {s: c.s, e: c.e, pid: c.pid}); stations.push(c.pid); } else o.missed = true;
+    }
+    out.push(o);
+  }
+  const isStation = pid => { const b = S.places.get(pid); return stations.includes(pid) || (!!b?.ll && stations.some(id => { const a = S.places.get(id); return a?.ll && hav(a.ll, b.ll) < 120; })); };
+  for (const o of out) if (o.missed) {
+    const vis = await dayVis(o.date), t = o.date + 'T' + o.time, v = vis?.find(v => v.s <= t && t <= v.e), vq = v && S.places.get(v.pid);
+    const st = vq?.ll && placeCat(vq) !== 'home' && stations.map(id => S.places.get(id)).filter(q => q?.ll && hav(q.ll, vq.ll) < 1500).sort((a, b) => hav(a.ll, vq.ll) - hav(b.ll, vq.ll))[0];
+    if (st) Object.assign(o, {pid: st.id, s: t, e: addMins(t, 20), guess: true});
+  }
+  for (const i of tx) {
+    if (used.has(i.id)) continue;
+    for (let k = 0; k <= 60; k++) {
+      const d = addDays(i.day, k); if (!S.summary[d] || out.some(o => o.date === d)) continue;
+      const c = (await dayVis(d))?.find(v => isStation(v.pid) && len(v) <= 150);
+      if (c) { out.push({date: d, s: c.s, e: c.e, pid: c.pid, tx: i, auto: true}); used.add(i.id); break; }
+    }
+  }
+  S.inspByDay = new Map(); S.inspByTx = new Map();
+  for (const o of out) { if (o.pid) { if (!S.inspByDay.has(o.date)) S.inspByDay.set(o.date, []); S.inspByDay.get(o.date).push(o); } if (o.tx) S.inspByTx.set(o.tx.id, o); }
+  return S.insp = out;
+}
+const inspWhen = o => `${fmtDay(o.date, {day: 'numeric', month: 'short', year: 'numeric'})}${o.time ? ', ' + o.time : ''}`;
+const inspDay = t => t.replace(/^\d{4}-(\d\d)-(\d\d)/, (m, a, b) => +b + ' ' + MON[+a - 1]);
+const inspSub = o => [o.r?.what || 'Car inspection', o.time ? 'booked ' + o.time : null, o.r?.car, o.r?.moved ? `moved from ${inspDay(o.r.moved.from)}` : null].filter(Boolean).join(' · ');
+// ---- customs and import VAT (PostNord Tull & Moms, DHL): the fee goes with the order it was for, and counts in that order's group.
+// From the receipts' tracking IDs: the order is your PayPal or eBay mail for it, its payment found through that mail or by amount.
+function linkCustoms() {
+  S.custByTx = new Map(); S.custByOrder = new Map(); txCatCache.clear();
+  const txAround = (d, a, b) => { const out = []; for (let k = a; k <= b; k++) out.push(...(S.byDay.get(addDays(d, k)) || [])); return out.filter(i => i.kind === 'transaction' && !S.dupOf.has(i.id)); };
+  for (const r of Object.values(S.mail || {}).filter(r => r.kind === 'customs')) {
+    const fee = txAround(r.date, -1, 3).find(i => /postnord|\bdhl\b|posten/i.test(i.title || '') && Math.abs(amountOf(i) - r.total) < 1) || null;
+    const om = S.mail[r.forRef], oid = om && [...S.mailBy].find(([, x]) => x === om)?.[0];
+    const order = (oid && S.items.get(oid)) || (r.forSek ? txAround(r.forDate, 0, 4).find(i => Math.abs(amountOf(i) / r.forSek - 1) < 0.03) : null) || null;
+    const o = {r, fee, order};
+    if (fee) S.custByTx.set(fee.id, o);
+    if (order) { if (!S.custByOrder.has(order.id)) S.custByOrder.set(order.id, []); S.custByOrder.get(order.id).push(o); }
+  }
+}
+const custDay = d => fmtDay(d, {day: 'numeric', month: 'short', year: 'numeric'});
+// the line a purchase gets: on the order, what customs added; on the fee, what it was for
+function custNote(it) {
+  if (it?.kind !== 'transaction') return '';
+  const os = S.custByOrder?.get(it.id);
+  if (os) return os.map(o => ` <small class="mute">· 📦 + ${fmtMoney(o.r.total)} customs and VAT, ${o.r.src === 'dhl' ? 'DHL' : 'PostNord'} ${esc(custDay(o.r.date))}${o.r.how?.startsWith('probably') ? ' (probably)' : ''} · cost in all ${fmtMoney(amountOf(it) + os.reduce((t, x) => t + x.r.total, 0))}</small>`).slice(0, 1).join('');
+  const o = S.custByTx?.get(it.id); if (!o) return '';
+  const r = o.r, parts = [r.vat != null ? `${fmtMoney(r.vat)} import VAT` : null, r.duty ? `${fmtMoney(r.duty)} duty` : null, r.fee != null ? `${fmtMoney(r.fee)} declaration fee` : null].filter(Boolean);
+  return ` <small class="mute">· 📦 customs and VAT${r.how?.startsWith('probably') ? ', probably' : ''} for <a href="#/day/${o.order?.day || r.forDate}">${esc(r.forText)}, ${esc(custDay(o.order?.day || r.forDate))}</a> · ${esc(TXCATS[txCat(it).cat]?.[1] || '')}${parts.length ? ' · ' + parts.join(', ') : ''} · ${esc(r.track)}</small>`;
 }
 // ---- EasyPark charges your card the day after you park: one charge for all of that day's parkings (now and then two days, or the
 // monthly 49 kr fee added). Each charge goes back to the day you parked: by the receipts where there are any, else to the last day the car was out.
@@ -6996,6 +7081,7 @@ async function importBackup(file, onProg) {
 
 // ---------------------------------------------------------------- boot
 async function loadState() {
+  S.insp = null;
   S.summary = (await dbGet('meta', 'summary')) || {};
   S.settings = {geoAuto: false, ...((await dbGet('meta', 'settings')) || {})}; applyTheme();
   S.places = new Map((await dbAll('places')).map(p => [p.id, p]));
@@ -7031,6 +7117,7 @@ async function loadState() {
   S.archive = (await dbGet('meta', 'archive')) || null;
   if (await applyArchive()) indexItems();
   if (await applyMail()) indexItems();
+  linkCustoms();
   if (await shiftEasyPark()) { indexItems(); await applyShopRules(); }
 }
 async function boot() {
