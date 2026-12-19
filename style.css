@@ -970,3 +970,14 @@ html.dark .att.inc{background:rgba(70,170,105,.14);border-color:rgba(110,200,140
 .wkshifts li{display:flex;gap:.8em;padding:.4em 0;border-top:1px solid var(--line)}.wkshifts li:first-child{border-top:none}
 .wkshifts li b{white-space:nowrap;min-width:5.5em;display:inline-block}.wkshifts li.on{background:color-mix(in srgb,var(--warn) 10%,transparent)}
 .wkpill{font-size:.72em;padding:.05em .5em;border-radius:4px;background:color-mix(in srgb,var(--warn) 20%,transparent);color:var(--warn);white-space:nowrap}
+#pCats .pkinds{margin-top:.2em;padding-top:.3em;border-top:1px dashed var(--line)}
+#pCats .pkinds button{font-size:.85em}
+#pList li.pth{cursor:default;font-weight:600;padding:.9em .5em .25em;border-bottom:2px solid var(--line);background:none}
+#pList li.pkh{cursor:default;font-size:.8em;color:var(--mute);padding:.5em .5em .15em;background:none}
+#pList li.sel{display:block;background:var(--panel);outline:2px solid #ea580c;outline-offset:-2px;border-radius:4px;cursor:default}
+#pList .prt{display:flex;gap:.4em;align-items:center}
+#pList .plname{flex:1;margin:0;font:inherit;font-weight:600;padding:.2em .35em}
+#pList .plinks{margin-top:.4em;padding:.35em .45em;border:1px solid var(--line);border-radius:4px}
+#pList .plinks>div{display:flex;justify-content:space-between;align-items:center;gap:.5em;padding:.15em 0}
+#pList .plinks input{width:100%;margin:0 0 .3em}
+#pList .btns{margin-top:.35em}

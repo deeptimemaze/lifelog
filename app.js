@@ -29,6 +29,7 @@ const CATS = {
   restaurant:{i:'🍽',l:'Restaurant'}, cafe:{i:'☕',l:'Café'}, bar:{i:'🍺',l:'Bar / pub'}, museum:{i:'🏛',l:'Museum'},
   gallery:{i:'🖼',l:'Gallery / art'}, records:{i:'💿',l:'Record store'}, books:{i:'📚',l:'Bookshop'}, shop:{i:'🛍',l:'Shop'},
   grocery:{i:'🛒',l:'Grocery'}, alcohol:{i:'🍷',l:'Alcohol / Systembolaget'}, music:{i:'🎵',l:'Concert / venue'}, cinema:{i:'🎬',l:'Cinema'}, theatre:{i:'🎭',l:'Theatre'},
+  mall:{i:'🏬',l:'Shopping centre'}, recycling:{i:'♻️',l:'Recycling station'}, bath:{i:'🏊',l:'Public bath / swimming'},
   park:{i:'🌳',l:'Park / nature'}, beach:{i:'🏖',l:'Beach'}, sport:{i:'🏋',l:'Sport / gym'}, hotel:{i:'🏨',l:'Hotel'},
   airport:{i:'🛫',l:'Airport'}, station:{i:'🚉',l:'Station'},
   secondhand:{i:'🔄',l:'Second hand / antiques'}, fuel:{i:'⛽',l:'Gas station'}, car:{i:'🔧',l:'Car service / wash'}, parking:{i:'🅿️',l:'Parking'},
@@ -45,10 +46,10 @@ const cat = c => c ? (CATS[c] || {i:'🏷', l:c}) : null;
 const VG_STYLE_L = {food: 'Food & drink', grocery: 'Grocery', shop: 'Shopping', culture: 'Culture', nature: 'Nature & sport', travel: 'Travel', service: 'Services & health', people: 'Friends & family'};
 const VGROUPS = {
   home: ['home'], work: ['work'], food: ['restaurant', 'cafe', 'bar', 'fastfood'], grocery: ['grocery', 'alcohol'],
-  shop: ['shop', 'records', 'books', 'secondhand', 'electronics', 'clothes', 'furniture', 'games', 'diy', 'photo', 'art', 'watches'],
-  culture: ['museum', 'gallery', 'music', 'cinema', 'theatre', 'sights', 'library'], nature: ['park', 'beach', 'sport'],
+  shop: ['mall', 'shop', 'records', 'books', 'secondhand', 'electronics', 'clothes', 'furniture', 'games', 'diy', 'photo', 'art', 'watches'],
+  culture: ['museum', 'gallery', 'music', 'cinema', 'theatre', 'sights', 'library'], nature: ['park', 'beach', 'sport', 'bath'],
   travel: ['hotel', 'airport', 'station', 'fuel', 'car', 'parking'], people: ['friends', 'family'],
-  service: ['beauty', 'pharmacy', 'dentist', 'optician', 'health', 'bank', 'school', 'worship'],
+  service: ['beauty', 'pharmacy', 'dentist', 'optician', 'health', 'bank', 'recycling', 'school', 'worship'],
 };
 // the place window's kind picker: grouped like the day page's colours, the rest under Other
 const CAT_PICK = (() => {
@@ -68,7 +69,7 @@ const vgroup = pid => { const p = S.places.get(pid); return p ? (isWorkPlace(p) 
 // Map OpenStreetMap categories (from place lookup) to ours
 function osmCat(c, t) {
   const k = c + '/' + t;
-  const M = [[/shop\/(alcohol|wine|beverages)/,'alcohol'],[/amenity\/fast_food/,'fastfood'],[/shop\/(second_hand|charity|antiques)/,'secondhand'],[/amenity\/fuel/,'fuel'],
+  const M = [[/shop\/mall|shop\/department_store|amenity\/marketplace/,'mall'],[/amenity\/recycling|amenity\/waste_transfer_station/,'recycling'],[/amenity\/public_bath|leisure\/(water_park|swimming_pool|swimming_area)/,'bath'],[/shop\/(alcohol|wine|beverages)/,'alcohol'],[/amenity\/fast_food/,'fastfood'],[/shop\/(second_hand|charity|antiques)/,'secondhand'],[/amenity\/fuel/,'fuel'],
     [/shop\/(car_repair|tyres|car_parts)|amenity\/car_wash/,'car'],[/amenity\/(parking|parking_entrance)/,'parking'],
     [/shop\/(hairdresser|beauty|cosmetics|perfumery)/,'beauty'],[/amenity\/pharmacy|shop\/chemist/,'pharmacy'],[/amenity\/dentist/,'dentist'],[/shop\/optician/,'optician'],[/shop\/(photo|camera)/,'photo'],[/shop\/(art|craft)/,'art'],[/shop\/(watches|jewelry)/,'watches'],
     [/amenity\/library/,'library'],[/amenity\/(bank|atm|bureau_de_change)/,'bank'],[/shop\/(doityourself|hardware|trade|paint)/,'diy'],
@@ -144,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 146, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 147, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -547,11 +548,14 @@ function placeName(pid) {
 }
 // Category guessed from a place's name (chains and common words, Swedish and English)
 const NAME_CATS = [
+  ['recycling', /[aå]tervinningscentral|[aå]tervinningsstation|\b[aå]vc\b|recycling (centre|center|station)|kretsloppspark|milj[oö]stuga|sopstation/i],
+  ['bath', /simhall|badhus|eriksdalsbadet|\w+badet\b|kallbadhus|public bath|swimming (pool|hall)|onsen|sent[oō]\b|vattenpark/i],
+  ['mall', /\bcentrum\b|gallerian?\b|k[oö]pkvarter|k[oö]pcentrum|shopping ?(center|centre|mall)|\bmall\b|westfield|\bnk (city|g[oö]teborg|stockholm)\b|outlet|mood stockholm|[aå]hl[eé]ns city/i],
   ['alcohol', /systembolag|vinmonopol|\balko\b|liquor|wine (shop|store)|vinbutik|bottle shop|spirits/i],
   ['secondhand', /myrorna|stadsmission|erikshj[aä]lpen|r[oö]da korset|second ?hand|kupan|l[aä]karmissionen|emmaus|bj[oö]rk[aå]|loppis|antik|vintage|skopan|fyndet|[aå]tervinningen|thrift|goodwill/i],
   ['fuel', /circle ?k|okq8|preem|\bst1\b|\bingo\b|\bshell\b|\bcng\b|bensin|tankstation|gas station|\bq8\b|statoil|uno-?x|\besso\b/i],
   ['car', /biltv[aä]tt|bilverkstad|mekonomen|bilia|besiktning|bilprovning|carglass|d[aä]ckia|vianor|car wash|torvalla bil/i],
-  ['sport', /nordic wellness|friskis|\bsats\b|actic|\bgym\b|fitness|simhall|badhus|eriksdalsbadet/i],
+  ['sport', /nordic wellness|friskis|\bsats\b|actic|\bgym\b|fitness/i],
   ['optician', /synsam|specsavers|\boptik/i], ['pharmacy', /apotek|kronans|hjärtat|lloyds apotek/i], ['dentist', /tandl[aä]k|folktandv|tandv[aå]rd|\bdental\b/i],
   ['parking', /parkering|parking|p-hus|easypark|betala p\b/i],
   ['beauty', /fris[oö]r|hair|barber|nails?\b|\bkicks\b|sk[oö]nhet|beauty|salong|\bspa\b|cleancut/i],
@@ -6776,49 +6780,142 @@ async function renderCleanup() {
 
 // ---------------------------------------------------------------- places view
 let pMap, pLayer, phLayer;
+// ---- Places page: grouped by theme, then kind; the chips filter the map too; map and list select each other
+const PTHEMES = ['food', 'grocery', 'shop', 'culture', 'nature', 'travel', 'service', 'people', 'homework', 'otherk', '-'];
+const PTHEME_L = {...VG_STYLE_L, service: 'Services', people: 'People', homework: 'Home and work', otherk: 'Other kinds', '-': 'No category'};
+const pThemeOf = p => { const c = placeCat(p); return isWorkPlace(p) || c === 'home' || c === 'work' ? 'homework' : !c ? '-' : VGROUP_OF[c] || 'otherk'; };
+const pKindOf = p => isWorkPlace(p) ? 'work' : placeCat(p) || '-';
+const PS = {marks: new Map(), sel: null, linking: false, lq: ''};
+// spots with the same name close together: probably one place Google split up
+function pSameNear(list) {
+  const by = new Map(), out = new Map();
+  for (const p of list) { if (!p.ll || !(p.name || p.g?.name)) continue; const k = placeName(p.id).toLowerCase(); if (!by.has(k)) by.set(k, []); by.get(k).push(p); }
+  for (const ps of by.values()) if (ps.length > 1) for (const p of ps) {
+    const q = ps.filter(o => o !== p).map(o => [o, hav(o.ll, p.ll)]).filter(([, m]) => m <= 150).sort((a, b) => a[1] - b[1])[0];
+    if (q) out.set(p.id, {q: q[0], m: Math.round(q[1])});
+  }
+  return out;
+}
+function pLinkCands(p) {
+  const q = PS.lq.trim().toLowerCase(), nm0 = placeName(p.id).toLowerCase();
+  return [...S.places.values()].filter(o => o !== p && !o.alias && o.ll && rootOf(o.id) !== p.id && (q ? placeName(o.id).toLowerCase().includes(q) : hav(o.ll, p.ll) <= 400))
+    .map(o => ({o, m: hav(o.ll, p.ll), same: placeName(o.id).toLowerCase() === nm0}))
+    .sort((a, b) => (b.same - a.same) || a.m - b.m).slice(0, 8);
+}
+const fmtM = m => m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(m < 10000 ? 1 : 0) + ' km';
+function pRowHtml(p, near) {
+  const sub = esc(placeSub(p.id)) + (p.edays?.length ? ' · last ' + p.edays[p.edays.length - 1] : ''), merged = mergedInto(p.id);
+  if (PS.sel !== p.id) return `<li data-pid="${esc(p.id)}"><span>${placeIcon(p.id)} ${esc(placeName(p.id))}<br><small class="mute">${merged.length ? `${merged.length + 1} spots linked · ` : ''}${sub}${near ? ` · <a href="#" class="plnear" data-pid="${esc(p.id)}">same name ${near.m} m away: link?</a>` : ''}</small></span><span class="mute">${p.en}</span></li>`;
+  const cands = PS.linking ? pLinkCands(p) : [];
+  return `<li data-pid="${esc(p.id)}" class="sel"><div class="prow">
+    <div class="prt"><span>${placeIcon(p.id)}</span><input class="plname" value="${esc(p.name || placeName(p.id))}" aria-label="Name"><span class="mute">${p.en}</span></div>
+    <small class="mute">${merged.length ? `Linked: ${merged.length + 1} spots count as one · ` : ''}${sub}</small>
+    <div class="btns"><button data-pa="open">Open place</button><button data-pa="link" class="${PS.linking ? 'on' : ''}">Link a spot…</button></div>
+    ${merged.length ? `<div class="plinks">${merged.map(q => `<div><small>${esc(placeName(q.id))} · ${fmtM(hav(q.ll, p.ll))} away · ${q.n || 0} visit${q.n === 1 ? '' : 's'}</small> <button class="link" data-unlink="${esc(q.id)}"><small>Unlink</small></button></div>`).join('')}</div>` : ''}
+    ${PS.linking ? `<div class="plinks"><input type="search" class="plq" placeholder="Search by name, or pick one nearby" value="${esc(PS.lq)}">
+      ${cands.map(({o, m, same}) => `<div><small>${placeIcon(o.id)} ${esc(placeName(o.id))} · ${fmtM(m)}${same ? ' · same name' : ''} · ${o.en || 0} visit${o.en === 1 ? '' : 's'}</small> <button data-linkto="${esc(o.id)}"><small>Link</small></button></div>`).join('') || '<small class="mute">Nothing nearby. Search by name.</small>'}
+      <small class="mute">A linked spot's visits count here, and it shows under this name everywhere.</small></div>` : ''}
+  </div></li>`;
+}
 function renderPlaces() {
   if (!pMap) { pMap = L.map('pMap', {preferCanvas: true}); tiles().addTo(pMap); pLayer = L.layerGroup().addTo(pMap); phLayer = L.layerGroup().addTo(pMap); }
   setTimeout(() => pMap.invalidateSize(), 0);
-  const list = [...S.places.values()].filter(p => !p.alias && p.en).sort((a, b) => b.en - a.en);
-  const sugg = mergeSuggestions().length;
-  const nph = S.phantomIds?.size || 0;
+  const all = [...S.places.values()].filter(p => !p.alias && p.en && p.ll);
+  if (PS.sel && !all.some(p => p.id === PS.sel)) PS.sel = null;
+  const sugg = mergeSuggestions().length, nph = S.phantomIds?.size || 0;
   const hasPh = Object.keys(S.pp || {}).length > 0, phOn = hasPh && S.settings.ppMap;
   $('#pTools').innerHTML = `<a href="#/cleanup"><button>🧹 Clean up places${sugg || nph ? ` (${[nph ? nph + ' at the wrong spot' : '', sugg ? sugg + ' suggestions' : ''].filter(Boolean).join(', ')})` : ''}</button></a>`
     + (hasPh ? ` <button id="pPh" class="${phOn ? 'on' : ''}" title="Show where your photos were taken: one purple dot for each group of photos taken close together">📷 Photos${phOn ? ' · on' : ''}</button>` : '');
   if (hasPh) $('#pPh').onclick = async () => { S.settings.ppMap = !S.settings.ppMap; await dbPut('meta', S.settings, 'settings'); renderPlaces(); };
-  // your photos, one purple dot per group (taken close together in place and time); a click opens that day
+  // themes, then the kinds of the chosen theme
+  const th = {}; for (const p of all) { const t = pThemeOf(p); th[t] = (th[t] || 0) + 1; }
+  if (S.pTheme && !th[S.pTheme]) S.pTheme = '';
+  const kinds = {}; if (S.pTheme) for (const p of all) if (pThemeOf(p) === S.pTheme) { const k = pKindOf(p); kinds[k] = (kinds[k] || 0) + (p.en || 0); }
+  if (S.pCat && !kinds[S.pCat]) S.pCat = '';
+  const kn = k => k === '-' ? 'No category' : cat(k).l, ki = k => k === '-' ? '' : cat(k).i + ' ';
+  $('#pCats').innerHTML = `<div><button data-t="" class="${!S.pTheme ? 'on' : ''}">All <small>${all.length}</small></button>` + PTHEMES.filter(t => th[t])
+    .map(t => `<button data-t="${t}" class="${S.pTheme === t ? 'on' : ''}">${esc(PTHEME_L[t])} <small>${th[t]}</small></button>`).join('') + '</div>'
+    + (S.pTheme && Object.keys(kinds).length > 1 ? `<div class="pkinds"><button data-k="" class="${!S.pCat ? 'on' : ''}">All ${esc(PTHEME_L[S.pTheme].toLowerCase())}</button>` + Object.entries(kinds).sort((a, b) => b[1] - a[1])
+      .map(([k]) => `<button data-k="${esc(k)}" class="${S.pCat === k ? 'on' : ''}">${ki(k)}${esc(kn(k))} <small>${all.filter(p => pThemeOf(p) === S.pTheme && pKindOf(p) === k).length}</small></button>`).join('') + '</div>' : '');
+  $('#pCats').onclick = e => { const bt = e.target.closest('button'); if (!bt) return;
+    if (bt.dataset.t !== undefined) { S.pTheme = bt.dataset.t; S.pCat = ''; } else S.pCat = bt.dataset.k; PS.fit = true; renderPlaces(); };
+  // order: theme, then kind (most visited kind first), then visits
+  const kindTot = {}; for (const p of all) { const k = pKindOf(p); kindTot[k] = (kindTot[k] || 0) + (p.en || 0); }
+  const tIdx = Object.fromEntries(PTHEMES.map((t, i) => [t, i]));
+  all.sort((a, b) => (tIdx[pThemeOf(a)] - tIdx[pThemeOf(b)]) || (pKindOf(a) === pKindOf(b) ? 0 : (kindTot[pKindOf(b)] - kindTot[pKindOf(a)]) || (pKindOf(a) < pKindOf(b) ? -1 : 1)) || b.en - a.en);
+  const near = pSameNear(all);
+  const max = Math.max(1, ...all.map(p => p.en));
+  const shownOf = () => { const q = $('#pFilter').value.toLowerCase();
+    return all.filter(p => (!S.pTheme || pThemeOf(p) === S.pTheme) && (!S.pCat || pKindOf(p) === S.pCat) && (!q || (placeName(p.id) + ' ' + placeSub(p.id) + ' ' + (p.g?.display || '')).toLowerCase().includes(q))); };
+  const style = p => p.id === PS.sel ? {radius: 4 + 12 * Math.sqrt(p.en / max), weight: 3, color: '#fff', fillColor: '#ea580c', fillOpacity: 1}
+    : {radius: 3 + 12 * Math.sqrt(p.en / max), weight: 1, color: '#075e55', fillColor: '#14b8a6', fillOpacity: .55};
+  const drawMap = shown => {
+    pLayer.clearLayers(); PS.marks.clear();
+    for (const p of shown) { const m = L.circleMarker(p.ll, style(p)).bindTooltip(`${esc(placeName(p.id))} · ${p.en} visits`).on('click', () => select(p.id, true)).addTo(pLayer); PS.marks.set(p.id, m); }
+    PS.marks.get(PS.sel)?.bringToFront();
+    if (shown.length && (PS.fit || !pMap._fitted)) { pMap.fitBounds(L.latLngBounds(shown.map(p => p.ll)).pad(0.05), {maxZoom: 15}); pMap._fitted = true; }
+    if (!shown.length && !pMap._fitted) pMap.setView([30, 0], 2);
+    PS.fit = false;
+  };
+  const drawList = shown => {
+    let h = '', lastT = '', lastK = '', n = 0;
+    for (const p of shown) {
+      if (n++ >= 600 && p.id !== PS.sel) continue;
+      const t = pThemeOf(p), k = pKindOf(p);
+      if (!S.pTheme && t !== lastT) { h += `<li class="pth">${esc(PTHEME_L[t])}</li>`; lastK = ''; }
+      if (k !== lastK && t !== '-' && !S.pCat) h += `<li class="pkh">${ki(k)}${esc(kn(k))}</li>`;
+      lastT = t; lastK = k; h += pRowHtml(p, near.get(p.id));
+    }
+    if (shown.length > 600) h += `<li class="empty">${shown.length - 600} more: filter or choose a kind to see them</li>`;
+    $('#pList').innerHTML = h || '<li class="empty">No places match</li>';
+    const inp = $('#pList .plname');
+    if (inp) {
+      const save = async () => { const p = S.places.get(PS.sel), v = inp.value.trim(); if (!p || v === placeName(p.id) || (!v && !p.name)) return;
+        p.name = v || undefined; await dbPut('places', p); nameCatCache.clear(); computeEff(); toast(v ? `Renamed to ${v}` : 'Name removed'); PS.marks.get(p.id)?.setTooltipContent(`${esc(placeName(p.id))} · ${p.en} visits`); };
+      inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } if (e.key === 'Escape') { inp.value = placeName(PS.sel); inp.blur(); } };
+      inp.onchange = save;
+    }
+    const lq = $('#pList .plq'); if (lq) { lq.oninput = () => { PS.lq = lq.value; const p = S.places.get(PS.sel); const li = lq.closest('li'); li.outerHTML = pRowHtml(p, near.get(p.id)); drawList(shownOf()); const l2 = $('#pList .plq'); l2.focus(); l2.setSelectionRange(l2.value.length, l2.value.length); }; }
+  };
+  const select = (pid, fromMap) => {
+    const prev = PS.sel; PS.sel = pid; PS.linking = false; PS.lq = '';
+    for (const id of [prev, pid]) { const m = PS.marks.get(id), p = S.places.get(id); if (m && p) m.setStyle(style(p)); }
+    PS.marks.get(pid)?.bringToFront();
+    drawList(shownOf());
+    const li = $(`#pList li[data-pid="${CSS.escape(pid)}"]`); li?.scrollIntoView({block: 'nearest', behavior: fromMap ? 'smooth' : 'auto'});
+    const p = S.places.get(pid); if (!fromMap && p) pMap.setView(p.ll, Math.max(pMap.getZoom(), 15));
+  };
+  PS.select = select;
+  // your photos, one purple dot per group: a click selects the place you were at that day, nearest the photos
   phLayer.clearLayers();
   if (phOn) {
     if (!S.ppCl) { S.ppCl = []; for (const [d, pts] of Object.entries(S.pp)) for (const c of clusterPhotos(pts, d)) S.ppCl.push({d, ll: c.ll, n: c.pts.length}); }
     for (const c of S.ppCl) L.circleMarker(c.ll, {radius: 2.5 + Math.min(4, Math.sqrt(c.n) / 2), weight: .8, color: '#fff', opacity: .7, fillColor: '#a855f7', fillOpacity: .85})
-      .bindTooltip(`📷 ${c.n} photo${c.n > 1 ? 's' : ''} · ${esc(fmtDay(c.d, {day: 'numeric', month: 'short', year: 'numeric'}))}`).on('click', () => go('#/day/' + c.d)).addTo(phLayer);
+      .bindTooltip(`📷 ${c.n} photo${c.n > 1 ? 's' : ''} · ${esc(fmtDay(c.d, {day: 'numeric', month: 'short', year: 'numeric'}))}`)
+      .on('click', () => {
+        const p = all.filter(o => o.edays?.includes(c.d)).map(o => [o, hav(o.ll, c.ll)]).filter(([, m]) => m <= 1000).sort((a, b) => a[1] - b[1])[0]?.[0];
+        const html = `📷 ${c.n} photo${c.n > 1 ? 's' : ''} · ${esc(fmtDay(c.d, {day: 'numeric', month: 'short', year: 'numeric'}))}${p ? `<br><small>at ${esc(placeName(p.id))}</small>` : ''}<br><a href="#/day/${c.d}">Open the day →</a>`;
+        if (p && !shownOf().includes(p)) { S.pTheme = S.pCat = ''; $('#pFilter').value = ''; PS.sel = p.id; PS.linking = false; renderPlaces(); }
+        else if (p) select(p.id, true);
+        L.popup().setLatLng(c.ll).setContent(html).openOn(pMap);
+      })
+      .addTo(phLayer);
   }
-  pLayer.clearLayers();
-  const max = list[0]?.en || 1, b = [];
-  for (const p of list) {
-    L.circleMarker(p.ll, {radius: 3 + 12 * Math.sqrt(p.en / max), weight: 1, color: '#075e55', fillColor: '#14b8a6', fillOpacity: .55})
-      .bindTooltip(`${esc(placeName(p.id))} · ${p.en} visits`).on('click', () => openPlace(p.id)).addTo(pLayer);
-    b.push(p.ll);
-  }
-  if (b.length && !pMap._fitted) { pMap.fitBounds(L.latLngBounds(b).pad(0.05)); pMap._fitted = true; }
-  if (!b.length) pMap.setView([30, 0], 2);
-  const counts = {}; let none = 0;
-  for (const p of list) { const c = placeCat(p); if (c) counts[c] = (counts[c] || 0) + 1; else none++; }
-  const pc = $('#pCats');
-  pc.innerHTML = `<button data-c="" class="${!S.pCat ? 'on' : ''}">All</button>` + Object.entries(counts).sort((a, b) => b[1] - a[1])
-    .map(([c, n]) => `<button data-c="${esc(c)}" class="${S.pCat === c ? 'on' : ''}">${cat(c).i} ${esc(cat(c).l)} <small>${n}</small></button>`).join('')
-    + `<button data-c="-" class="${S.pCat === '-' ? 'on' : ''}">No category <small>${none}</small></button>`;
-  pc.onclick = e => { const bt = e.target.closest('button'); if (!bt) return; S.pCat = bt.dataset.c; renderPlaces(); };
-  const draw = () => {
-    const q = $('#pFilter').value.toLowerCase();
-    const shown = list.filter(p => !S.pCat || (S.pCat === '-' ? !placeCat(p) : placeCat(p) === S.pCat));
-    $('#pList').innerHTML = shown.filter(p => !q || (placeName(p.id) + ' ' + placeSub(p.id) + ' ' + (p.g?.display || '')).toLowerCase().includes(q)).slice(0, 500)
-      .map(p => `<li data-pid="${esc(p.id)}"><span>${placeIcon(p.id)} ${esc(placeName(p.id))}<br><small class="mute">${esc(placeSub(p.id))}${p.edays?.length ? ' · last ' + p.edays[p.edays.length - 1] : ''}</small></span><span class="mute">${p.en}</span></li>`).join('')
-      || '<li class="empty">No places yet</li>';
+  const redraw = () => { const s = shownOf(); drawMap(s); drawList(s); };
+  $('#pFilter').oninput = () => { PS.fit = true; redraw(); };
+  $('#pList').onclick = async e => {
+    const nr = e.target.closest('a.plnear'); if (nr) { e.preventDefault(); select(nr.dataset.pid); PS.linking = true; PS.lq = ''; drawList(shownOf()); return; }
+    if (e.target.closest('input')) return;
+    const li = e.target.closest('li[data-pid]'); if (!li) return;
+    const pid = li.dataset.pid, a = e.target.closest('button');
+    if (!a) return pid === PS.sel ? null : select(pid);
+    if (a.dataset.pa === 'open') return openPlace(pid);
+    if (a.dataset.pa === 'link') { PS.linking = !PS.linking; PS.lq = ''; drawList(shownOf()); return; }
+    if (a.dataset.linkto) { const o = S.places.get(a.dataset.linkto); a.disabled = true; await mergePlace(o.id, pid); toast(`${placeName(o.id)} linked to ${placeName(pid)}`); PS.linking = false; return renderPlaces(); }
+    if (a.dataset.unlink) { a.disabled = true; await mergePlace(a.dataset.unlink, null); toast(`${placeName(a.dataset.unlink)} unlinked`); return renderPlaces(); }
   };
-  $('#pFilter').oninput = draw;
-  $('#pList').onclick = e => { const li = e.target.closest('li[data-pid]'); if (!li) return; const p = S.places.get(li.dataset.pid); pMap.setView(p.ll, 15); openPlace(p.id); };
-  draw();
+  redraw();
+  if (PS.sel) { const li = $(`#pList li[data-pid="${CSS.escape(PS.sel)}"]`); li?.scrollIntoView({block: 'nearest'}); }
 }
 
 // ---------------------------------------------------------------- search
@@ -7119,6 +7216,10 @@ async function loadState() {
   S.summary = (await dbGet('meta', 'summary')) || {};
   S.settings = {geoAuto: false, ...((await dbGet('meta', 'settings')) || {})}; applyTheme();
   S.places = new Map((await dbAll('places')).map(p => [p.id, p]));
+  if (!S.settings.cats147) {     // once: places put under Shop, Sport or Second hand before these kinds existed
+    const fix = [...S.places.values()].filter(p => { const n = nameCat(p.name || p.g?.name); return (n === 'mall' && p.cat === 'shop') || (n === 'bath' && p.cat === 'sport') || (n === 'recycling' && (!p.cat || p.cat === 'secondhand' || p.cat === 'other')); });
+    for (const p of fix) { p.cat = nameCat(p.name || p.g?.name); await dbPut('places', p); } S.settings.cats147 = 1; await dbPut('meta', S.settings, 'settings');
+  }
   S.items = new Map((await dbAll('items')).map(i => [i.id, i]));
   for (const it of S.items.values()) if (it.box === 'work') { delete it.box; it.payer = 'work'; it.updated = Date.now(); await dbPut('items', it); }   // "for work" was a box
   for (const it of S.items.values()) if (it.kind === 'transaction' && it.bookDay && !it.pid && it.link === 'none' && !it.rt) { txReset(it); it.updated = Date.now(); await dbPut('items', it); }   // v130: unlinked before it went back to the day it was booked
