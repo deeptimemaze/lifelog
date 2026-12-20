@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 149, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 150, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -2878,6 +2878,7 @@ async function renderMonth(ym) {
   const outliers = other.map(i => { const st = S.txP.get(txCat(i).cat) || {p90: 0, med: 0}; return {i, a: amountOf(i), st}; })
     .filter(x => x.a >= 500 && x.a >= Math.max(x.st.p90 * 1.5, x.st.med * 4)).sort((x, y) => y.a - x.a).slice(0, 8);
   const concerts = items.filter(i => i.kind === 'concert');
+  const ytSes = dates.flatMap(d => ytSessions(d)), ytN = ytSes.reduce((t, x) => t + x.l.length, 0), ytDaysN = dates.filter(d => ytDays().has(d)).length, ytMin = ytSes.reduce((t, x) => t + ytMins(x), 0);
   const watched = items.filter(i => i.kind === 'watched'), wShows = [...watched.reduce((m, i) => m.set(i.title, (m.get(i.title) || 0) + 1), new Map())].sort((a, b) => b[1] - a[1]);
   const photos = items.filter(i => i.kind === 'photo').length + dates.reduce((t, d) => t + (S.ppSum?.[d]?.n || 0), 0);
   const wx = dates.map(d => S.wxDays?.[d]?.d).filter(Boolean);
@@ -2915,6 +2916,7 @@ async function renderMonth(ym) {
       ${concerts.length ? `<div><b>${concerts.length}</b><span>concert${concerts.length > 1 ? 's' : ''}</span></div>` : ''}
       ${photos ? `<div><b>${photos.toLocaleString(LANG)}</b><span>photos</span></div>` : ''}
       ${watched.length ? `<div><b>${watched.length}</b><span>watched · ${new Set(watched.map(i => i.day)).size} days</span></div>` : ''}
+      ${ytN ? `<div><b>${ytN.toLocaleString(LANG)}</b><span>YouTube videos · ${ytDaysN} days</span></div>` : ''}
       ${wx.length ? `<div><b>${Math.round(wx.reduce((t, w) => t + (w[0] + w[1]) / 2, 0) / wx.length)}°</b><span>average · ${wx.filter(w => w[2] >= 1).length} rainy${wx.some(w => w[3] >= 0.5) ? ` · ${wx.filter(w => w[3] >= 0.5).length} snowy` : ''} days</span></div>` : ''}
     </div>
     <div class="charts">
@@ -2928,6 +2930,7 @@ async function renderMonth(ym) {
     ${groMonthHtml(ym)}
     <div class="mgrid">
     ${card('Travel', trips.length || flights ? `${trips.length ? `<ol class="mlist">${trips.map(t => `<li><b>${esc(t.label)}</b> <span class="mute">· ${t.s === t.e ? dl(t.s) : `${dl(t.s)} – ${dl(t.e)} · ${t.days.length} days`} · up to ${fmtKm(t.dist)} from home</span></li>`).join('')}</ol>` : '<p class="mute">No trips away from home.</p>'}${flights ? `<p class="mute"><small>${flights} flight${flights > 1 ? 's' : ''}</small></p>` : ''}` : '')}
+    ${card('YouTube', ytN ? `<p>${ytN.toLocaleString(LANG)} videos on ${ytDaysN} day${ytDaysN > 1 ? 's' : ''} · about ${fmtDur(ytMin / Math.max(1, ytDaysN))} a day you watched <span class="mute"><small>(from when videos start)</small></span></p>${(ch => { const mx = ch[0]?.[1] || 1; return `<ol class="mlist ytbars">${ch.map(([c, n]) => `<li><i style="width:${Math.max(4, Math.round(110 * n / mx))}px"></i>${esc(c)} <span class="mute">${n}</span></li>`).join('')}</ol>`; })(ytChannels(ytSes.flatMap(x => x.l), 8))}` : '')}
     ${card('Watched', wShows.length ? `<ol class="mlist">${wShows.slice(0, 12).map(([t, n]) => { const ds = [...new Set(watched.filter(i => i.title === t).map(i => i.day))].sort(), film = watched.find(i => i.title === t && !i.meta?.Season && !i.meta?.Episode); return `<li>${film ? '🎬' : '📺'} <b>${esc(t)}</b> <span class="mute">· ${film ? (n > 1 ? n + ' times · ' : '') : n + ' episode' + (n > 1 ? 's' : '') + ' · '}${ds.length > 1 ? `${dl(ds[0])} – ${dl(ds.at(-1))}` : dl(ds[0])}</span></li>`; }).join('')}</ol>${wShows.length > 12 ? `<p class="mute"><small>and ${wShows.length - 12} more</small></p>` : ''}` : '')}
     ${card('Concerts', concerts.length ? `<ol class="mlist">${concerts.map(c => `<li><b>${esc(c.title)}</b> <span class="mute">· ${dl(c.day)}${c.pid ? ' · ' + esc(placeName(c.pid)) : ''}</span></li>`).join('')}</ol>` : '')}
     ${card('Lunches', lunches.length ? `<p>${lunches.length} lunches on ${workDays.length} working days${lunchSum ? `, ${fmtMoney(lunchSum)} in all, about ${fmtMoney(lunchSum / Math.max(1, lunches.filter(l => l.amount).length))} each` : ''}.</p>
@@ -3258,6 +3261,95 @@ function openDayMenu() {
   if (raw) mirror('mRaw', raw); if (snap) mirror('mSnap', snap);
   $('#mTheme', b).onchange = async e => { S.settings.dayThemes = e.target.checked; await dbPut('meta', S.settings, 'settings'); closeModal(); renderTheme(S.day, S.dayRec, (S.byDay.get(S.day) || []).filter(i => i.kind !== 'diary')); };
 }
+// ---------------------------------------------------------------- YouTube watch history
+// Tens of thousands of views don't belong among your items: they are kept by year (meta 'yt:YYYY'), each view
+// [local time 'YYYY-MM-DDTHH:MM', video id, title ('' for a removed video), channel, 1 for YouTube Music].
+// Shown as viewing sessions on the day, counted in the month, found by Search; synced as one encrypted file.
+const YT = {rows: null, byDay: null};
+const ytHm = m => `${pad(Math.floor(m / 60))}:${pad(Math.floor(m % 60))}`;
+const YT_GAP = 30;            // minutes between two views that start a new session
+async function ytLoad() {
+  S.ytInfo = (await dbGet('meta', 'ytInfo')) || null; YT.byDay = null; YT.rows = null;
+  if (!S.ytInfo) return;
+  const rows = []; for (const y of S.ytInfo.years) rows.push(...((await dbGet('meta', 'yt:' + y)) || []));
+  YT.rows = rows;
+}
+function ytDays() {
+  if (YT.byDay) return YT.byDay;
+  const m = new Map();
+  for (const r of YT.rows || []) { const d = r[0].slice(0, 10); if (!m.has(d)) m.set(d, []); m.get(d).push(r); }
+  for (const l of m.values()) l.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  return YT.byDay = m;
+}
+const ytKey = r => r[0] + '|' + (r[1] || r[2]);
+async function ytSave(rows, at) {
+  const by = {}; for (const r of rows) (by[r[0].slice(0, 4)] ||= []).push(r);
+  const years = Object.keys(by).sort();
+  for (const y of S.ytInfo?.years || []) if (!by[y]) await dbDel('meta', 'yt:' + y);
+  for (const y of years) await dbPut('meta', by[y], 'yt:' + y);
+  const ts = rows.map(r => r[0]).sort();
+  S.ytInfo = {years, n: rows.length, at, first: ts[0] || null, last: ts.at(-1) || null};
+  await dbPut('meta', S.ytInfo, 'ytInfo');
+  YT.rows = rows; YT.byDay = null;
+}
+// adds the views not seen before; returns how many were new
+async function ytMerge(views, at) {
+  if (!YT.rows) await ytLoad();
+  const have = new Set((YT.rows || []).map(ytKey)), rows = [...(YT.rows || [])]; let n = 0;
+  for (const r of views) { if (!r || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(r[0])) continue; const k = ytKey(r); if (have.has(k)) continue; have.add(k); rows.push(r); n++; }
+  if (n || !S.ytInfo) await ytSave(rows, at || Date.now());
+  return n;
+}
+async function importYouTube(views) {
+  const n = await ytMerge(views);
+  return `YouTube: ${n.toLocaleString(LANG)} new view${n === 1 ? '' : 's'} (${(S.ytInfo?.n || 0).toLocaleString(LANG)} in all)`;
+}
+const ytVid = u => (String(u || '').match(/[?&]v=([\w-]{6,})/) || [])[1] || '';
+const ytTitle = (t, u) => /^https?:\/\//.test(t) || t === u ? '' : t;
+// Google Takeout, JSON (watch-history.json): times in UTC
+function ytFromJson(arr) {
+  return arr.filter(o => o && o.time && o.titleUrl && /youtube/i.test(o.header || 'youtube') && !/^(Viewed|Visade)\b/.test(o.title || '') && !(o.details || []).some(d => /ads|annons/i.test(d.name || '')))
+    .map(o => { const t = String(o.title || '').replace(/^(Watched|Tittade på|Har tittat på)\s+/, '');
+      return [wallFromDate(new Date(o.time)), ytVid(o.titleUrl), ytTitle(t, o.titleUrl), o.subtitles?.[0]?.name || '', /music/i.test(o.header || '') ? 1 : 0]; });
+}
+// Google Takeout, HTML (visningshistorik.html / watch-history.html), Swedish or English; the zone is written after the time
+const YT_MON = {jan: 1, feb: 2, mar: 3, mars: 3, apr: 4, may: 5, maj: 5, jun: 6, juni: 6, jul: 7, juli: 7, aug: 8, sep: 9, sept: 9, oct: 10, okt: 10, nov: 11, dec: 12};
+const YT_TZ = {UTC: 0, GMT: 0, CET: 60, CEST: 120, WET: 0, WEST: 60, EET: 120, EEST: 180, BST: 60};
+function ytFromHtml(s) {
+  const out = [], un = t => { const e = document.createElement('textarea'); e.innerHTML = t; return e.value; };
+  for (const c of s.split('<div class="outer-cell').slice(1)) {
+    const head = (c.match(/mdl-typography--title">(.*?)<br>/) || [])[1] || '';
+    const body = (c.match(/mdl-typography--body-1">([\s\S]*?)<\/div>/) || [])[1] || '';
+    if (!/^(Tittade på|Watched|Har tittat på)/.test(body.trim()) || /annons|Google Ads/i.test(c.match(/caption">([\s\S]*?)<\/div>/)?.[1] || '')) continue;
+    let m = body.match(/(\d{1,2}) ([a-zé]+)\.? (\d{4}),? (\d\d?):(\d\d):(\d\d)\s*([AP]M)?\s*([A-Z]{2,5})?/i), y, mo, d, H, M, z, ap;
+    if (m) { [, d, mo, y, H, M, , ap, z] = m; }
+    else if ((m = body.match(/([A-Z][a-z]{2})\.? (\d{1,2}), (\d{4}),? (\d\d?):(\d\d):(\d\d)\s*([AP]M)?\s*([A-Z]{2,5})?/))) { [, mo, d, y, H, M, , ap, z] = m; }
+    else continue;
+    mo = YT_MON[mo.toLowerCase().replace('.', '')]; if (!mo) continue;
+    H = +H % 12 + (ap ? (/p/i.test(ap) ? 12 : 0) : (+H === 12 ? 12 : 0)); if (!ap) H = +m[4];
+    const off = z && z in YT_TZ ? YT_TZ[z] : null;
+    const t = off == null ? `${y}-${pad(mo)}-${pad(+d)}T${pad(H)}:${M}` : wallFromDate(new Date(Date.UTC(+y, mo - 1, +d, H, +M) - off * 60000));
+    const a = [...body.matchAll(/<a href="([^"]*)">([\s\S]*?)<\/a>/g)];
+    if (!a.length) continue;
+    out.push([t, ytVid(a[0][1]), ytTitle(un(a[0][2]), a[0][1]), a[1] ? un(a[1][2]) : '', /music/i.test(head) ? 1 : 0]);
+  }
+  return out;
+}
+const isYtHtml = (name, head) => /\.html?$/i.test(name) && /watch-history|visningshistorik|youtube/i.test(name);
+// a day's views in sessions: a new one after half an hour without a new video
+function ytSessions(date) {
+  const l = ytDays().get(date) || [], out = [];
+  for (const r of l) { const s = out.at(-1), m = minOfDay(r[0], date); if (s && m - s.m1 <= YT_GAP) { s.l.push(r); s.m1 = m; } else out.push({l: [r], m0: m, m1: m}); }
+  return out;
+}
+const ytMins = s => s.m1 - s.m0 + 5;     // the last video's length isn't known: five minutes is counted for it
+function ytChannels(rows, k) { const c = new Map(); for (const r of rows) if (r[3]) c.set(r[3], (c.get(r[3]) || 0) + 1); return [...c].sort((a, b) => b[1] - a[1]).slice(0, k); }
+function ytSessionHtml(s) {
+  const l = s.l, mus = l.every(r => r[4]), ch = ytChannels(l, 99), top = ch.slice(0, 3).map(x => x[0]);
+  return `<li class="item ytses"><span class="tm">${ytHm(s.m0)}</span><span class="ic">${mus ? '🎵' : '▶️'}</span><div class="bd"><b>${mus ? 'YouTube Music' : 'YouTube'}</b> <span class="mute">· ${l.length > 1 ? `${ytHm(s.m0)}–${ytHm(s.m1)} · ` : ''}${l.length} video${l.length > 1 ? 's' : ''}</span>
+    ${top.length ? `<div class="sub">${top.map(esc).join(', ')}${ch.length > 3 ? ` and ${ch.length - 3} more` : ''}</div>` : ''}
+    <details><summary><small>${l.length > 1 ? `All ${l.length}` : 'Show'}</small></summary><ol class="ytl">${l.map(r => `<li><span class="mute">${hm(r[0])}</span> ${r[2] ? (r[1] ? `<a href="https://www.youtube.com/watch?v=${esc(r[1])}" target="_blank" rel="noopener">${esc(r[2])}</a>` : esc(r[2])) : `<span class="mute">Removed video</span>`}${r[3] ? ` <small class="mute">· ${esc(r[3])}</small>` : ''}</li>`).join('')}</ol></details></div></li>`;
+}
 // a day's viewing: one group per show and season, in the order watched
 function watchGroups(date) {
   const ws = (S.byDay.get(date) || []).filter(i => i.kind === 'watched').sort((a, b) => (a.ord || 0) - (b.ord || 0)), g = new Map();
@@ -3453,6 +3545,7 @@ async function renderDay(date) {
   }
   for (const it of items) if (!attached.has(it)) entries.push({t: it.t, type: 'item', it});
   for (const list of watchGroups(date)) entries.push({t: date + 'T00:00', type: 'watch', list});
+  for (const ses of ytSessions(date)) entries.push({t: `${date}T${ytHm(ses.m0)}`, type: 'yt', ses});
   for (const c of pstays) if (!c.visit && !c.act) entries.push({t: c.t0.slice(0, 16), type: 'pstay', c});
   // photo stays in gaps become stops on the day's route: legs to and from the visits and trips around them
   const pnodes = [], plegs = [];
@@ -3527,6 +3620,7 @@ async function renderDay(date) {
       return `<li class="pstay" data-ps="${pstays.indexOf(c)}"><span class="tm">${hm(c.t0)}</span><span class="ic">📷</span><div class="bd"><b>${c.near ? esc(placeName(c.near)) : 'Photos taken here'}</b>
         <div class="sub">${hm(c.t0)}${c.t1.slice(0, 16) > c.t0.slice(0, 16) ? '–' + hm(c.t1) : ''} · ${n} photo${n > 1 ? 's' : ''}${c.near ? ' · ' + esc(placeSub(c.near) || 'a place you know') : ''} · from your photos, not in Google Timeline${cams ? ' · ' + esc(cams) : ''}</div></div></li>`;
     }
+    if (e.type === 'yt') return ytSessionHtml(e.ses);
     if (e.type === 'watch') {
       const l = e.list, a = l[0], film = !a.meta?.Season && !a.meta?.Episode, eps = l.map(i => i.meta?.Episode).filter(Boolean);
       const brief = eps.length <= 3 ? eps.map(esc).join(', ') : `${esc(eps[0])} → … → ${esc(eps.at(-1))}`;
@@ -6991,6 +7085,7 @@ function renderSearch() {
     else if (!S.sKind) res = [];
     res.sort((a, b) => a.t < b.t ? 1 : -1);
     const places = s && !s.startsWith('#') && !S.sKind ? [...S.places.values()].filter(p => !p.alias && (placeName(p.id) + ' ' + (p.g?.display || '') + ' ' + (cat(placeCat(p))?.l || '')).toLowerCase().includes(s)).sort((a, b) => b.en - a.en).slice(0, 20) : [];
+    const ytHits = s && s.length > 1 && !s.startsWith('#') && !S.sKind && YT.rows ? YT.rows.filter(r => (r[2] + ' ' + r[3]).toLowerCase().includes(s)).sort((a, b) => a[0] < b[0] ? 1 : -1) : [];
     let html = places.map(p => `<li data-pid="${esc(p.id)}"><span class="tm"></span><span class="ic">${placeIcon(p.id)}</span><div class="bd"><b>${esc(placeName(p.id))}</b><div class="sub">${p.en} visits · ${esc(placeSub(p.id))}</div></div></li>`).join('');
     let lastY = '';
     for (const i of res.slice(0, 400)) {
@@ -6998,10 +7093,11 @@ function renderSearch() {
       if (y !== lastY) { html += `<li class="dayhdr">${toDate(i.day).toLocaleDateString(LANG, {month: 'long', year: 'numeric', timeZone: 'UTC'})}</li>`; lastY = y; }
       html += `<li class="item" data-id="${i.id}"><span class="tm">${i.day.slice(8)}</span><span class="ic">${kind(i.kind).i}</span><div class="bd"><b>${esc(nm(i) || i.fname || kind(i.kind).l)}</b>${i.text ? `<div class="sub">${esc(i.text.slice(0, 160))}</div>` : ''}</div></li>`;
     }
+    if (ytHits.length) html += `<li class="dayhdr">YouTube · ${ytHits.length.toLocaleString(LANG)} view${ytHits.length > 1 ? 's' : ''}${ytHits.length > 100 ? ', the latest 100' : ''}</li>` + ytHits.slice(0, 100).map(r => `<li data-ytday="${r[0].slice(0, 10)}"><span class="tm">${r[0].slice(2, 10)}</span><span class="ic">${r[4] ? '🎵' : '▶️'}</span><div class="bd"><b>${esc(r[2] || 'Removed video')}</b><div class="sub">${esc(r[3])} · ${hm(r[0])}</div></div></li>`).join('');
     $('#sRes').innerHTML = html || (s || S.sKind ? '<li class="empty">No matches</li>' : '<li class="empty">Type to search everything you have added, plus place names. Use #tag for tags.</li>');
   };
   q.oninput = run;
-  $('#sRes').onclick = e => { const li = e.target.closest('li'); if (li?.dataset.id) openItem(li.dataset.id); else if (li?.dataset.pid) openPlace(li.dataset.pid); };
+  $('#sRes').onclick = e => { const li = e.target.closest('li'); if (li?.dataset.ytday) return go('#/day/' + li.dataset.ytday); if (li?.dataset.id) openItem(li.dataset.id); else if (li?.dataset.pid) openPlace(li.dataset.pid); };
   run();
   if (matchMedia('(min-width:800px)').matches) q.focus();
 }
@@ -7182,6 +7278,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
   parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"parkFix":${JSON.stringify(S.parkFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"stopFix":${JSON.stringify(S.stopFix || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
   if (S.archive?.recs) parts.push(`,"archive":${JSON.stringify(S.archive)}`);
+  if (YT.rows?.length) parts.push(`,"youtube":${JSON.stringify(YT.rows)}`);
   if (opt.pp && Object.keys(ppOwn()).length) parts.push(`,"photoPts":${JSON.stringify(ppOwn())}`);
   if (opt.wx && Object.keys(S.wxDays || {}).length) {
     onProg('Packing weather…');
@@ -7216,6 +7313,8 @@ async function importBackup(file, onProg) {
   if (d.format === 'lifelog-photopoints') return importPhotoPoints(d, onProg);
   if (d.format === 'lifelog-mailreceipts') return importMailReceipts(d);
   if (d.format === 'lifelog-archive') return importArchive(d);
+  if (d.format === 'lifelog-youtube') return importYouTube(d.views || []);
+  if (Array.isArray(d) && d.some(o => o?.titleUrl && o?.time)) return importYouTube(ytFromJson(d));
   if (d.format !== 'lifelog-backup') throw new Error('Not a Lifelog backup file');
   if ((d.v || 1) > BACKUP_V || (d.app || 0) > APP_V) throw new Error(`this backup was made by a newer version of Lifelog${d.app ? ' (v' + d.app + ')' : ''} than this one (v${APP_V}). Reload Lifelog to update it (on a phone: close the app fully and open it again), then restore again, so nothing in the backup is skipped`);
   if (d.days) { onProg('Restoring timeline…'); await dbClear('days'); await dbClear('trips'); await dbPutMany('days', d.days); await dbPutMany('trips', d.trips || []); await dbPut('meta', d.summary || {}, 'summary'); if (d.timelineInfo) await dbPut('meta', d.timelineInfo, 'timelineInfo'); }
@@ -7247,6 +7346,7 @@ async function importBackup(file, onProg) {
   if (d.noLunch) await dbPut('meta', {...S.noLunch, ...d.noLunch}, 'noLunch');
   if (d.parkFix) await dbPut('meta', {...S.parkFix, ...d.parkFix}, 'parkFix');
   if (d.mail) await dbPut('meta', {...S.mail, ...d.mail}, 'mail');
+  if (Array.isArray(d.youtube)) await ytMerge(d.youtube);
   if (rcptList(d.receipts).length) { const m = new Map(rcptList(await dbGet('meta', 'receipts')).map(r => [r.id, r])); for (const r of rcptList(d.receipts)) m.set(r.id, r); await dbPut('meta', Object.fromEntries(m), 'receipts'); }
   if (d.prodGroup) await dbPut('meta', {...((await dbGet('meta', 'prodGroup')) || {}), ...d.prodGroup}, 'prodGroup');
   if (d.archive?.recs && !S.archive?.recs) await dbPut('meta', d.archive, 'archive');   // the finance archive file, unless this device has one
@@ -7309,6 +7409,7 @@ async function loadState() {
   S.archive = (await dbGet('meta', 'archive')) || null;
   if (await applyArchive()) indexItems();
   if (await applyMail()) indexItems();
+  await ytLoad();
   linkCustoms();
   if (await shiftEasyPark()) { indexItems(); await applyShopRules(); }
 }

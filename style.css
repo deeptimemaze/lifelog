@@ -985,3 +985,8 @@ html.dark .att.inc{background:rgba(70,170,105,.14);border-color:rgba(110,200,140
 html select.sguess,html select.sguess:focus{border-style:dashed;border-color:var(--mute);font-style:italic;color:var(--mute)}
 html select.spayee{font-style:italic}
 html select.sguess option,html select.spayee option{font-style:normal;color:var(--ink)}
+#dFeed .ytses details{margin-top:.2em}
+.ytl{margin:.25em 0 0;padding:0 0 0 .2em;list-style:none;font-size:.85em;max-height:22em;overflow:auto}
+.ytl li{padding:.12em 0;border:none}
+.ytl a{color:inherit}
+.ytbars li i{display:inline-block;height:.55em;border-radius:3px;background:#d85a30;margin-right:.5em;vertical-align:middle}

@@ -269,6 +269,7 @@ async function syncNow(why) {
     changed += await step('getting edits from your other devices', syncPull);
     changed += await step('the Inbox', syncInbox);
     changed += await step('the timeline', () => syncTimeline());
+    changed += await step('YouTube', () => syncYouTube());
     await step('sending this device’s edits', syncPush);
     await step('the daily backup', () => syncSnapshot());
     if (!errs.length) SY.st.lastSync = Date.now();
@@ -419,6 +420,31 @@ async function syncSnapshot(force) {
   all.forEach((f, i) => { const m = f.name.slice(0, 7); if (i < 30) keep.add(f.name); else if (!months.has(m) && months.size < 12) { months.add(m); keep.add(f.name); } });
   for (const f of snaps) if (!keep.has(f.name)) await dbxDel(f.path_lower);
 }
+// YouTube views: one encrypted file with all of them; a device with views the file lacks sends a new one
+async function syncYouTube() {
+  if (!YT.rows && S.ytInfo) await ytLoad();
+  const local = S.ytInfo?.at || 0;
+  const files = (await dbxList('/youtube')).map(f => ({at: +(f.name.match(/^yt-(\d+)\.lls$/)?.[1] || 0), path: f.path_lower})).filter(f => f.at).sort((a, b) => b.at - a.at);
+  const remote = files[0]?.at || 0;
+  let changed = 0, at = local;
+  if (remote > local || (remote && remote !== SY.st.ytAt)) {
+    syncHud('Getting YouTube views…');
+    const d = await unseal(await dbxDown(files[0].path));
+    const before = S.ytInfo?.n || 0, n = await ytMerge(d.views || [], remote);
+    changed = n ? 1 : 0;
+    at = (S.ytInfo?.n || 0) > (d.views || []).length ? Date.now() : remote;      // this device has some the file lacks
+    if (S.ytInfo && S.ytInfo.at !== at) { S.ytInfo.at = at; await dbPut('meta', S.ytInfo, 'ytInfo'); }
+    SY.st.ytAt = remote; await sSave();
+    if (before === 0 && !n) return 0;
+  }
+  if (S.ytInfo && at > remote && SY.st.ytUp !== at) {
+    syncHud('Sending YouTube views…');
+    await dbxUp(`/youtube/yt-${at}.lls`, await seal({at, views: YT.rows}));
+    SY.st.ytUp = at; SY.st.ytAt = at; await sSave();
+    for (const f of files) await dbxDel(f.path);
+  }
+  return changed;
+}
 // the processed Google Timeline: whoever has the newest import shares it
 async function syncTimeline(force) {
   const info = await dbGet('meta', 'timelineInfo'), local = info?.at || 0;
@@ -509,12 +535,15 @@ async function importInboxFile(file) {
     if (/"format":\s*"lifelog-photopoints"/.test(head)) return importPhotoPoints(JSON.parse(await file.text()), () => {});
     if (/"format":\s*"lifelog-mailreceipts"/.test(head)) return importMailReceipts(JSON.parse(await file.text()));
     if (/"format":\s*"lifelog-archive"/.test(head)) return importArchive(JSON.parse(await file.text()));
+    if (/"format":\s*"lifelog-youtube"/.test(head)) return importYouTube(JSON.parse(await file.text()).views || []);
+    if (/^\s*\[/.test(head) && /"titleUrl"|"header":\s*"YouTube/.test(head)) return importYouTube(ytFromJson(JSON.parse(await file.text())));
     if (/"format":\s*"lifelog-backup"/.test(head)) return importBackup(file, () => {});
     if (hasTimeline() && isOldRecords(head)) throw new Error('an older location history: choose it on the Data page (Google Timeline) to see what it would fill in');
     if (hasTimeline() && /semanticSegments|timelineObjects|"startTime"|"visit"|"activity"/.test(head)) { const B = await buildTimeline(await file.text(), () => {}); return 'timeline: ' + await tlMergeApply(B, await tlMergePlan(B), () => {}); }
     if (/semanticSegments|timelineObjects|"locations"|"startTime"|"visit"|"activity"/.test(head)) { const d = await importTimelineText(await file.text(), () => {}); return `timeline: ${d.toLocaleString(LANG)} days`; }
     return null;
   }
+  if (isYtHtml(n, head)) { const v = ytFromHtml(await file.text()); if (v.length) return importYouTube(v); }
   const nflx = n.endsWith('.csv') && /^\uFEFF?"?Title"?,"?Date"?\s*$/m.test(head.split('\n')[0]);     // Netflix viewing history
   const bank = !nflx && BANK_FILE.test(n) ? await importBankFiles([file]) : null;
   if (bank) return bank;
