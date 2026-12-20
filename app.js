@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 152, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 153, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1364,13 +1364,13 @@ function lockScroll() {   // the day's summary on the phone is one screen: the p
 function daySegCount() { const n = $$('#dFeed > li').length; $('#dSegN').textContent = n ? ' · ' + n : ''; }
 function route() {
   const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube'].includes(v) ? v : 'overview';
+  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube', 'browsing'].includes(v) ? v : 'overview';
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
-  $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === (['coverage', 'shops', 'work', 'youtube', 'otd'].includes(view) ? 'insights' : view)));
+  $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === (['coverage', 'shops', 'work', 'youtube', 'browsing', 'otd'].includes(view) ? 'insights' : view)));
   if (view === 'overview') renderOverview();
   if (view === 'day') { setDayTab(); S.dayDone = renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || todayStr())).then(daySegCount); }
   lockScroll();
-  $('#navMore')?.classList.toggle('on', ['search', 'data', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube'].includes(view));
+  $('#navMore')?.classList.toggle('on', ['search', 'data', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube', 'browsing'].includes(view));
   if (view === 'month') S.monthDone = renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || todayStr()).slice(0, 7));
   if (view === 'places') renderPlaces();
   if (view === 'search') renderSearch();
@@ -1385,6 +1385,7 @@ function route() {
   if (view === 'work') renderWork(arg); else S.workDays = null;   // worked out again when you come back
   if (view === 'spend') renderSpend(arg);
   if (view === 'insights') renderInsights();
+  if (view === 'browsing') renderBrowsing(arg && /^\d{4}-\d\d$/.test(arg) ? arg : null);
   if (view === 'youtube') renderYouTube(arg && /^\d{4}$/.test(arg) ? arg : null);
   $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); if (view === 'groceries' && a.dataset.v === 'month') a.classList.add('on'); if ((view === 'otd' || view === 'trips') && a.dataset.v === 'overview') a.classList.add('on'); });
   window.scrollTo(0, 0);
@@ -2251,6 +2252,7 @@ function renderInsights() {
   el.innerHTML = `<h2>Insights</h2><p class="mute"><small>Pages that look across your years: what changed, what stayed the same.</small></p>
     <div class="insgrid">
       ${yi ? card('#/youtube', '▶️ YouTube', `${YT.rows.length.toLocaleString(LANG)} videos since ${yi.years[0].y}`, yi.shifts[0] ? (x => esc(`${x.y}: ${x.text}`))(yi.shifts.slice().sort((a, b) => b.size - a.size)[0]) : '') : ''}
+      ${WEB.rows?.length ? (wi => card('#/browsing', '🌐 Browsing', `${WEB.rows.length.toLocaleString(LANG)} pages since ${esc(MONL(wi.months[0].m))}`, wi.shifts[0] ? (x => esc(`${MONL(x.m)}: ${x.text}`))(wi.shifts.slice().sort((a, b) => b.size - a.size)[0]) : ''))(webInsights()) : ''}
       ${card('#/work', '💼 Work and lunch', 'Hours at work, lunches out, and trend shifts by month and year', '')}
       ${card('#/shops', '💿 Thrift and records', 'Second hand and record shops: visits and what you bought', '')}
       ${card('#/otd', '📅 On this day', 'The same date in earlier years', '')}
@@ -2282,11 +2284,11 @@ function ytTopicOf() {
   const f = new Map(); for (const r of YT.rows) f.set(r, per.get(r) || chTop.get(r[3]) || 'other');
   return YT.topicOf = f;
 }
-function ytWords(rows, all, allN) {
+function ytWords(rows, all, allN, min = 12) {
   const c = new Map(); let n = 0;
   for (const r of rows) for (const w of new Set((r[2].toLowerCase().match(/[a-zåäöéü]{4,}/g) || []).filter(w => !YT_STOP.has(w)))) { c.set(w, (c.get(w) || 0) + 1); n++; }
   if (!all) return {c, n};
-  return [...c].filter(([w, k]) => k >= 12).map(([w, k]) => [w, (k / n) / (((all.get(w) || 0) - k + 5) / Math.max(1, allN - n)) * Math.log(k + 1)]).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  return [...c].filter(([w, k]) => k >= min).map(([w, k]) => [w, (k / n) / (((all.get(w) || 0) - k + 5) / Math.max(1, allN - n)) * Math.log(k + 1)]).sort((a, b) => b[1] - a[1]).map(x => x[0]);
 }
 function ytInsights() {
   if (YT.ins) return YT.ins;
@@ -2360,6 +2362,105 @@ function renderYouTube(arg) {
       ${newCh.length ? `<p class="mute"><small>New to you this year: ${newCh.map(([c, n]) => `${esc(c)} (${n})`).join(', ')}</small></p>` : ''}</div>
     <div class="card"><h3>Words of ${Y.y}</h3><p>${Y.words.map(esc).join(', ') || '–'}</p></div>
     <div class="card"><h3>When you watched</h3>${hourHead}${hourRow(Y)}</div>`;
+}
+// ---- Browsing over the months. Topics come from general site names (nothing of yours in here).
+const WEB_TOPICS = [
+  ['mail', 'Mail', '#378ADD', /^mail\.google\.|outlook\.|(^|\.)kivra\.|mail\.yahoo/],
+  ['search', 'Searching', '#888780', /^google\.[a-z.]+$|(^|\.)bing\.com$|duckduckgo/],
+  ['music', 'Music and records', '#7F77DD', /discogs|setlist|bandcamp|whosampled|(^|\.)hhv\.|(^|\.)ra\.co$|last\.fm|musicbrainz|allmusic|spotify|tidal|soundcloud|juno\.co|boomkat|rateyourmusic|songkick|genius\.com|recordmania|bengans|waxtrax|lighthouserecords|soundiiz|hifiklubben|referenceaudio/],
+  ['ref', 'Wikipedia and reference', '#1D9E75', /wikipedia|wikidata|wiktionary|korsord|krysslexikon|kryssakuten|synonymer|translate\.|ordbok|britannica|archive\.org|color-name|kalender|digitaltmuseum/],
+  ['news', 'News', '#D85A30', /(^|\.)svt\.se|expressen|(^|\.)dn\.se|(^|\.)svd\.se|aftonbladet|(^|\.)vlt\.se|dagensps|(^|\.)gp\.se|(^|\.)di\.se|omni\.se|mitti\.se|sverigesradio|bbc\.|nytimes|theguardian|reuters/],
+  ['shop', 'Shopping', '#BA7517', /amazon\.|webhallen|(^|\.)ica\.se|willys|systembolaget|tradera|blocket|ikea|prisjakt|clasohlson|elgiganten|apotek|paypal|klarna|postnord|fedex|dhl\.|(^|\.)ups\.com|nordiskagalleriet|dyrgripen|hembiobutiken/],
+  ['social', 'Social and video', '#D4537E', /instagram|facebook|youtube|reddit|twitter|(^|\.)x\.com$|threads\.net|tiktok|flickr|vimeo/],
+  ['people', 'People and family history', '#854F0B', /ancestry|ratsit|eniro|hitta\.se|merinfo|myheritage|familysearch|arkivdigital|riksarkivet|(^|\.)raa\.se|geni\.com/],
+  ['maps', 'Maps and places', '#639922', /esri|arcgis|(^|\.)maps\.|lantmateriet|marinetraffic|openstreetmap|firms\./],
+  ['travel', 'Travel and events', '#0F6E56', /booking\.com|bahn\.|(^|\.)sj\.se|(^|\.)sas\.se|airbnb|scandichotels|hotels\.com|flygresor|skyscanner|norwegian|ryanair|billetto|tickster|livenation|ticketmaster/],
+  ['ai', 'AI tools', '#5DCAA5', /chatgpt|openai|gemini\.google|claude\.ai|anthropic|midjourney|perplexity/],
+  ['tech', 'Tech and tools', '#5F5E5A', /github|dropbox|adobe|docs\.google|drive\.google|apple\.com|microsoft|stackoverflow/]];
+const webTopicOf = h => { for (const t of WEB_TOPICS) if (t[3].test(h)) return t[0]; return 'other'; };
+const WEB_KEEP_SUB = /^(mail|maps|translate|docs|drive|gemini|sora|open|music|news|shop)\./;
+const webSiteName = h => { h = h.replace(/^(sv|en|de|fr|m|mobile|www\d*)\./, ''); if (WEB_KEEP_SUB.test(h)) return h; const p = h.split('.'), k = p.length >= 3 && /^(co|com|org|net)$/.test(p.at(-2)) ? 3 : 2; return p.slice(-k).join('.'); };
+const MONL = m => toDate(m + '-15').toLocaleDateString(LANG, {month: 'short', year: '2-digit', timeZone: 'UTC'});
+function webInsights() {
+  if (WEB.ins) return WEB.ins;
+  const rows = WEB.rows, byM = new Map(), firstSite = new Map(), siteN = new Map();
+  for (const r of rows) { const m = r[0].slice(0, 7); if (!byM.has(m)) byM.set(m, []); byM.get(m).push(r); }
+  const ms = [...byM.keys()].sort();
+  for (const m of ms) for (const r of byM.get(m)) { const s = webSiteName(r[1]); if (!firstSite.has(s)) firstSite.set(s, m); siteN.set(s, (siteN.get(s) || 0) + 1); }
+  const allW = ytWords(rows.filter(r => r[3]).map(r => [0, 0, r[3]]));
+  const months = ms.map(m => {
+    const l = byM.get(m), days = new Map(), topics = {}, hours = Array(24).fill(0), bySite = new Map(), topSites = {}; let q = 0, wk = 0, nw = 0;
+    for (const r of l) {
+      const d = r[0].slice(0, 10); days.set(d, (days.get(d) || 0) + 1); const t = webTopicOf(r[1]), s = webSiteName(r[1]);
+      topics[t] = (topics[t] || 0) + 1; hours[+r[0].slice(11, 13)]++; if (r[3]) q++;
+      const wd = new Date(d + 'T12:00Z').getUTCDay(); if (wd === 0 || wd === 6) wk++;
+      bySite.set(s, (bySite.get(s) || 0) + 1); ((topSites[t] ||= new Map()).set(s, (topSites[t].get(s) || 0) + 1)); if (firstSite.get(s) === m) nw++;
+    }
+    const dv = [...days.values()].sort((a, b) => a - b);
+    return {m, l, n: l.length, days: days.size, median: dv[dv.length >> 1] || 0, perDay: l.length / Math.max(1, days.size), q: q / l.length, wk: wk / l.length, newShare: nw / l.length,
+      topics: Object.fromEntries(Object.entries(topics).map(([k, v]) => [k, v / l.length])), topSites: Object.fromEntries(Object.entries(topSites).map(([k, mp]) => [k, [...mp].sort((a, b) => b[1] - a[1]).slice(0, 2).map(x => x[0])])),
+      hours: hours.map(k => k / l.length), sites: [...bySite].sort((a, b) => b[1] - a[1]),
+      newSites: [...bySite].filter(([s]) => firstSite.get(s) === m && m !== ms[0]).sort((a, b) => b[1] - a[1]).slice(0, 8),
+      words: ytWords(l.filter(r => r[3]).map(r => [0, 0, r[3]]), allW.c, allW.n, 4).slice(0, 10)};
+  });
+  // shifts: a month with ten days or more against the mean of up to three such months before it
+  const full = months.filter(o => o.days >= 10), shifts = [], pct = x => Math.round(x * 100) + '%', TL = Object.fromEntries(WEB_TOPICS.map(t => [t[0], t[1]]));
+  for (let i = 2; i < full.length; i++) {
+    const b = full[i], prev = full.slice(Math.max(0, i - 3), i), avg = f => prev.reduce((t, o) => t + f(o), 0) / prev.length;
+    for (const t of WEB_TOPICS.map(t => t[0]).filter(t => t !== 'search')) { const x = avg(o => o.topics[t] || 0), z = b.topics[t] || 0; if (Math.abs(z - x) >= .06 && (z >= 1.8 * x || x >= 1.8 * z)) shifts.push({m: b.m, size: Math.abs(z - x), text: `${TL[t]} ${z > x ? 'up' : 'down'} from ${pct(x)} to ${pct(z)}${z > x && b.topSites[t]?.length ? ` (${b.topSites[t].join(', ')})` : ''}`}); }
+    const x = avg(o => o.perDay); if (Math.abs(b.perDay / x - 1) >= .35) shifts.push({m: b.m, size: Math.abs(b.perDay / x - 1) / 8, text: `Pages a day ${b.perDay > x ? 'up' : 'down'} from ${Math.round(x)} to ${Math.round(b.perDay)}`});
+  }
+  const same = [], band = (f, w) => { const v = full.map(f); return v.length >= 3 && Math.max(...v) - Math.min(...v) <= w ? [Math.min(...v), Math.max(...v)] : null; };
+  const peak = o => { let best = 0; for (let h = 1; h < 24; h++) if (o.hours[h] > o.hours[best]) best = h; return best; };
+  const pk = full.map(peak); if (pk.length >= 3 && Math.max(...pk) - Math.min(...pk) <= 3) same.push(`the busiest hour is between ${pad(Math.min(...pk))} and ${pad(Math.max(...pk) + 1)} every month`);
+  let b; if ((b = band(o => o.topics.search || 0, .25))) same.push(`Google searches are ${pct(b[0])}–${pct(b[1])} of your pages every month`);
+  if ((b = band(o => o.wk, .15))) same.push(`weekends carry ${pct(b[0])}–${pct(b[1])}`);
+  const tot = {}; for (const r of rows) { const t = webTopicOf(r[1]); tot[t] = (tot[t] || 0) + 1; }
+  return WEB.ins = {months, full, shifts, same, sites: [...siteN].filter(([s]) => !/^google\.[a-z.]+$/.test(s)).sort((a, b) => b[1] - a[1]), tot: Object.fromEntries(Object.entries(tot).map(([k, v]) => [k, v / rows.length]))};
+}
+function renderBrowsing(arg) {
+  const el = $('#v-browsing');
+  if (!WEB.rows?.length) { el.innerHTML = `<h2>Browsing</h2><p class="mute">No browsing history yet. Put Chrome's history from a Google Takeout (Chrome → History.json) in the Dropbox Inbox.</p>`; return; }
+  const I = webInsights(), M = arg && I.months.find(o => o.m === arg), pct = x => Math.round(x * 100) + '%';
+  const tBar = o => `<div class="ytst">${WEB_TOPICS.map(t => (o.topics[t[0]] || 0) >= .005 ? `<i style="width:${(o.topics[t[0]] * 100).toFixed(1)}%;background:${t[2]}" title="${esc(t[1])} ${pct(o.topics[t[0]])}"></i>` : '').join('')}<i class="oth" style="flex:1" title="Other ${pct(o.topics.other || 0)}"></i></div>`;
+  const legend = `<div class="ytkey">${WEB_TOPICS.map(t => `<span><i style="background:${t[2]}"></i>${esc(t[1])}</span>`).join('')}<span><i class="oth"></i>Other</span></div>`;
+  const mx = Math.max(...I.months.flatMap(x => x.hours));
+  const hourRow = o => `<div class="ythr"><a href="#/browsing/${o.m}">${esc(MONL(o.m))}</a>${o.hours.map((h, i) => `<i style="opacity:${(0.06 + .94 * h / mx).toFixed(2)}" title="${pad(i)}:00 · ${pct(h)}"></i>`).join('')}</div>`;
+  const hourHead = `<div class="ythr ythd"><span></span>${[...Array(24)].map((_, i) => `<span>${i % 6 === 0 ? i : ''}</span>`).join('')}</div>`;
+  const nav = `<div class="wknav"><a href="#/browsing" class="${M ? '' : 'on'}">All months</a>${I.months.map(o => `<a href="#/browsing/${o.m}" class="${M === o ? 'on' : ''}">${esc(MONL(o.m))}</a>`).join('')}</div>`;
+  const qOn = webQ(), siteRows = (list, k) => { const top = list[0]?.[1] || 1; return list.slice(0, k).map(([s, n]) => `<div class="grow"><span>${esc(s)}</span><div class="gbar"><i style="width:${(n / top * 100).toFixed(1)}%;background:#D85A30"></i></div><span class="r">${n.toLocaleString(LANG)}</span></div>`).join(''); };
+  const since = S.webInfo.first.slice(0, 10), buys = [...S.items.values()].filter(i => i.kind === 'transaction' && (i.day || i.t.slice(0, 10)) >= since && (!M || (i.day || i.t).startsWith(M.m))).map(i => [i, webBuy(i)]).filter(x => x[1]).sort((a, b) => a[1].t1 < b[1].t1 ? 1 : -1);
+  const buyCard = buys.length ? `<div class="card"><h3>Bought online</h3><p class="mute"><small>Purchases found on a site you visited that day or up to two days before.</small></p><ol class="wkshifts">${buys.slice(0, 30).map(([i, b]) => `<li><a href="#/day/${b.t1.slice(0, 10)}"><b>${esc(shortDay(b.t1.slice(0, 10)))}</b></a><span>${esc(nm(i))} ${esc(i.meta?.Amount || '')} · ${esc(b.host)}${b.title ? ` · “${esc(b.title)}”` : ''}</span></li>`).join('')}</ol></div>` : '';
+  if (!M) {
+    const sh = I.shifts.slice().sort((a, b) => a.m < b.m ? -1 : a.m > b.m ? 1 : b.size - a.size), ms = [...new Set(sh.map(s => s.m))];
+    const all = I.months.reduce((t, o) => t + o.n, 0), days = I.months.reduce((t, o) => t + o.days, 0), med = (v => v[v.length >> 1])([...webDays().values()].map(l => l.length).sort((a, b) => a - b));
+    el.innerHTML = `<h2>Browsing</h2>
+      <p class="mute"><small>${all.toLocaleString(LANG)} pages from ${esc(fmtDay(since, {day: 'numeric', month: 'short', year: 'numeric'}))} to ${esc(fmtDay(S.webInfo.last.slice(0, 10), {day: 'numeric', month: 'short', year: 'numeric'}))}, from Chrome. Topics come from the sites' names; ${pct(I.tot.other || 0)} of pages fit none of them. Google keeps about a year of Chrome history: a new Takeout every year adds to it.</small></p>
+      ${nav}
+      <div class="gtiles"><div><b>${all.toLocaleString(LANG)}</b><span>pages on ${days} days</span></div><div><b>${med}</b><span>pages on a typical day</span></div><div><b>${pct(I.tot.search || 0)}</b><span>Google searches</span></div><div><b>${pct(I.months.reduce((t, o) => t + o.wk * o.n, 0) / all)}</b><span>on weekends</span></div></div>
+      <div class="card"><h3>Topics by month</h3>${I.months.map(o => `<div class="ytyr"><a href="#/browsing/${o.m}">${esc(MONL(o.m))}</a>${tBar(o)}<span class="mute">${o.n.toLocaleString(LANG)}</span></div>`).join('')}${legend}</div>
+      <div class="card"><h3>Shifts</h3><p class="mute"><small>Each month against the three before it. Months with fewer than ten days of browsing don't count.</small></p>
+        ${ms.length ? `<ol class="wkshifts">${ms.map(m => `<li><a href="#/browsing/${m}"><b>${esc(MONL(m))}</b></a><span>${sh.filter(s => s.m === m).map(s => esc(s.text)).join(' · ')}</span></li>`).join('')}</ol>` : '<p class="mute">No large shifts.</p>'}
+        ${I.same.length ? `<p><b>What hasn't changed:</b> ${I.same.map(esc).join('; ')}.</p>` : ''}</div>
+      ${qOn ? `<div class="card"><h3>What you searched for</h3><p class="mute"><small>Words in your Google searches that month far more than in other months.</small></p>${I.months.map(o => `<div class="ytw"><a href="#/browsing/${o.m}">${esc(MONL(o.m))}</a><span>${o.words.slice(0, 8).map(esc).join(', ') || '–'}</span></div>`).join('')}</div>` : ''}
+      <div class="card"><h3>Sites</h3>${siteRows(I.sites, 12)}<p class="mute"><small>${I.sites.length.toLocaleString(LANG)} sites in all; Google searches are counted on their own above.</small></p>
+        <div class="ytw"><span class="mute">New</span><span>Share of each month's pages on sites new to you that month: ${I.months.slice(1).map(o => `${esc(MONL(o.m))} ${pct(o.newShare)}`).join(' · ')}</span></div></div>
+      ${buyCard}
+      <div class="card"><h3>When you browse</h3><p class="mute"><small>Share of each month's pages by hour of day; darker is more.</small></p>${hourHead}${I.months.map(hourRow).join('')}</div>`;
+    return;
+  }
+  const avg = {}; for (const t of WEB_TOPICS) avg[t[0]] = I.tot[t[0]] || 0;
+  const msh = I.shifts.filter(s => s.m === M.m), dayN = new Map(); for (const r of M.l) dayN.set(r[0].slice(0, 10), (dayN.get(r[0].slice(0, 10)) || 0) + 1);
+  const [yy, mm] = M.m.split('-').map(Number), nd = new Date(Date.UTC(yy, mm, 0)).getUTCDate(), dmax = Math.max(1, ...dayN.values());
+  el.innerHTML = `<h2>Browsing in ${esc(toDate(M.m + '-15').toLocaleDateString(LANG, {month: 'long', year: 'numeric', timeZone: 'UTC'}))}</h2>${nav}
+    <div class="gtiles"><div><b>${M.n.toLocaleString(LANG)}</b><span>pages on ${M.days} days</span></div><div><b>${M.median}</b><span>on a typical day</span></div><div><b>${pct(M.q)}</b><span>Google searches</span></div><div><b>${pct(M.newShare)}</b><span>on sites new to you</span></div></div>
+    ${msh.length ? `<div class="card"><h3>Shifts</h3><p>${msh.map(s => esc(s.text)).join(' · ')}</p></div>` : ''}
+    <div class="card"><h3>Day by day</h3><div class="wkbars">${[...Array(nd)].map((_, i) => { const d = `${M.m}-${pad(i + 1)}`, n = dayN.get(d) || 0; return `<div title="${d} · ${n}"><a href="#/day/${d}" style="display:contents"><i style="height:${(n / dmax * 100).toFixed(1)}%"></i></a><small>${(i + 1) % 5 === 0 || !i ? i + 1 : ''}</small></div>`; }).join('')}</div></div>
+    <div class="card"><h3>Topics</h3>${tBar(M)}${WEB_TOPICS.filter(t => (M.topics[t[0]] || 0) >= .01).map(t => `<div class="grow"><span>${esc(t[1])}</span><div class="gbar"><i style="width:${(M.topics[t[0]] * 100).toFixed(1)}%;background:${t[2]}"></i></div><span class="r">${pct(M.topics[t[0]])} <small class="mute">· usually ${pct(avg[t[0]])}</small></span></div>`).join('')}</div>
+    <div class="card"><h3>Sites</h3>${siteRows(M.sites.filter(([s]) => !/^google\.[a-z.]+$/.test(s)), 10)}${M.newSites.length ? `<p class="mute"><small>New to you this month: ${M.newSites.map(([s, n]) => `${esc(s)} (${n})`).join(', ')}</small></p>` : ''}</div>
+    ${qOn && M.words.length ? `<div class="card"><h3>What you searched for</h3><p>${M.words.map(esc).join(', ')}</p></div>` : ''}
+    ${buyCard}
+    <div class="card"><h3>When you browsed</h3>${hourHead}${hourRow(M)}</div>`;
 }
 async function renderTrips() {
   const el = $('#v-trips'), by = new Map();
@@ -3478,14 +3579,17 @@ function ytSessionHtml(s) {
 const WEB = {rows: null, byDay: null, idx: null, buy: null};
 const WEB_GAP = 30;
 const WEB_OWN = /(^|\.)deeptimemaze\.github\.io$/i;
-const WEB_SKIP = /(^|\.)(handelsbanken|swedbank|seb|nordea|danskebank|lansforsakringar|skandia|skandiabanken|icabanken|sparbanken\w*|sbab|avanza|nordnet|marginalen|resursbank|santander|americanexpress|collector|bankid|1177|kry|mindoktor|doktor24|vardguiden|journalen|mittvaccin|minavardkontakter|folktandvarden|praktikertjanst)\.[a-z]+$|^(login|logon|signin|auth|sso|id|accounts?)\./i;
+const WEB_SKIP = /(^|\.)(handelsbanken|swedbank|seb|nordea|danskebank|lansforsakringar|skandia|skandiabanken|icabanken|sparbanken\w*|sbab|avanza|nordnet|marginalen|resursbank|santander|americanexpress|collector|bankid|1177|kry|mindoktor|doktor24|vardguiden|journalen|mittvaccin|minavardkontakter|folktandvarden|praktikertjanst|skatteverket|pensionsmyndigheten|forsakringskassan|csn|kronofogden|polisen|migrationsverket|arbetsformedlingen|transportstyrelsen|bolagsverket|minpension)\.[a-z]+$|^(login|logon|signin|auth|sso|id|accounts?|myaccount|passwords?|password-manager|security)\./i;
 const WEB_SKIP_T = /^(sign in|sign-in|log ?in|logga in|inloggning)\b|bankid/i;
 async function webLoad() {
-  S.webInfo = (await dbGet('meta', 'webInfo')) || null; WEB.rows = WEB.byDay = WEB.idx = WEB.buy = null;
+  S.webInfo = (await dbGet('meta', 'webInfo')) || null; WEB.rows = WEB.byDay = WEB.idx = WEB.buy = WEB.ins = null;
   if (!S.webInfo) return;
   const rows = []; for (const y of S.webInfo.years) rows.push(...((await dbGet('meta', 'web:' + y)) || []));
-  WEB.rows = rows;
+  const keep = rows.filter(webOk);
+  if (keep.length < rows.length) await webSave(keep, Date.now());    // the filter grew: drop them here, and send a cleaned file
+  else WEB.rows = rows;
 }
+const webOk = r => !WEB_SKIP.test(r[1]) && !WEB_OWN.test(r[1]) && !WEB_SKIP_T.test(r[2] || '');
 function webDays() {
   if (WEB.byDay) return WEB.byDay;
   const m = new Map();
@@ -3502,12 +3606,12 @@ async function webSave(rows, at) {
   const ts = rows.map(r => r[0]).sort();
   S.webInfo = {years, n: rows.length, at, first: ts[0] || null, last: ts.at(-1) || null};
   await dbPut('meta', S.webInfo, 'webInfo');
-  WEB.rows = rows; WEB.byDay = WEB.idx = WEB.buy = null;
+  WEB.rows = rows; WEB.byDay = WEB.idx = WEB.buy = WEB.ins = null;
 }
 async function webMerge(visits, at) {
   if (!WEB.rows) await webLoad();
   const have = new Set((WEB.rows || []).map(webKey)), rows = [...(WEB.rows || [])]; let n = 0;
-  for (const r of visits) { if (!r || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(r[0]) || !r[1]) continue; const k = webKey(r); if (have.has(k)) continue; have.add(k); rows.push(r); n++; }
+  for (const r of visits) { if (!r || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(r[0]) || !r[1] || !webOk(r)) continue; const k = webKey(r); if (have.has(k)) continue; have.add(k); rows.push(r); n++; }
   if (n || !S.webInfo) await webSave(rows, at || Date.now());
   return n;
 }
@@ -3549,7 +3653,7 @@ function webSessionHtml(s, buys) {
     <details><summary><small>${l.length > 1 ? `All ${l.length}` : 'Show'}</small></summary><ol class="ytl">${list.map(r => `<li><span class="mute">${hm(r[0])}</span> ${webLine(r)} <small class="mute">· <a href="https://${esc(r[1])}/" target="_blank" rel="noopener">${esc(r[1])}</a></small></li>`).join('')}</ol></details></div></li>`;
 }
 // ---- an online purchase and the visit to the shop's site before it: that day or up to two days before
-const WEB_NOT_PRODUCT = /checkout|kassa|kundvagn|varukorg|\bcart\b|basket|\border|beställ|commande|panier|warenkorb|bestellung|payment|betala|betalning|sign in|logga in|log in|\bkonto\b|account|bekräftelse|confirm|thank|tack för|tackar|purchase|collection|wishlist|önskelista|^merch\b|\bfeed\b|discover|search|sökresultat|results/i;
+const WEB_NOT_PRODUCT = /checkout|kassa|kundvagn|varukorg|\bcart\b|basket|\border|beställ|commande|panier|warenkorb|bestellung|payment|betala|betalning|sign in|logga in|log in|\bkonto\b|account|bekräftelse|confirm|thank|tack för|tackar|purchase|leverans|adress|address|shipping|frakt|collection|wishlist|önskelista|^merch\b|\bfeed\b|discover|search|sökresultat|results/i;
 const webLabel = h => { const p = h.split('.'); return p.length >= 3 && /^(co|com|org|net)$/.test(p.at(-2)) ? p.at(-3) : p.length >= 2 ? p.at(-2) : h; };
 const webNorm = s => (s || '').toLowerCase().replace(/^(paypal|klarna|zettle_?|izettle|sumup|pp)\s*\*\s*/, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\b(ab|se|com|www|ltd|inc|gmbh|sweden|nordic)\b/g, '').replace(/[^a-z0-9]/g, '');
 function webIdx() {
