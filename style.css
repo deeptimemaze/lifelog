@@ -981,3 +981,4 @@ html.dark .att.inc{background:rgba(70,170,105,.14);border-color:rgba(110,200,140
 #pList .plinks>div{display:flex;justify-content:space-between;align-items:center;gap:.5em;padding:.15em 0}
 #pList .plinks input{width:100%;margin:0 0 .3em}
 #pList .btns{margin-top:.35em}
+#dFeed .watch details{margin-top:.2em}.wlist{margin:.2em 0 0 1.2em;padding:0;font-size:.85em;color:var(--mute)}

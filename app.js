@@ -19,7 +19,7 @@ const KINDS = {
   note:{i:'📝',l:'Note'}, photo:{i:'📷',l:'Photo'}, video:{i:'🎬',l:'Video'},
   receipt:{i:'🧾',l:'Receipt'}, ticket:{i:'🎫',l:'Ticket'}, email:{i:'✉️',l:'Email'},
   event:{i:'📅',l:'Event'}, document:{i:'📄',l:'Document'}, link:{i:'🔗',l:'Link'},
-  data:{i:'◆',l:'Data'}, parking:{i:'🅿️',l:'Parking'}, diary:{i:'📔',l:'Diary'}, transaction:{i:'💳',l:'Transaction'}, concert:{i:'🎤',l:'Concert'}, income:{i:'💰',l:'Income'},
+  data:{i:'◆',l:'Data'}, parking:{i:'🅿️',l:'Parking'}, diary:{i:'📔',l:'Diary'}, transaction:{i:'💳',l:'Transaction'}, concert:{i:'🎤',l:'Concert'}, watched:{i:'📺',l:'Watched'}, income:{i:'💰',l:'Income'},
 };
 const kind = k => KINDS[k] || {i:'◆', l:k||'Item'};
 const PTYPE = {HOME:'Home',INFERRED_HOME:'Home',WORK:'Work',INFERRED_WORK:'Work',
@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 147, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 148, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1107,6 +1107,36 @@ function rowToItem(o) {
     kind: kKind ? String(o[kKind]).toLowerCase() : 'data', meta};
 }
 
+// Netflix viewing history (NetflixViewingHistory.csv: Title, Date; newest first). "Show: Season 1: Episode" is an
+// episode, a title without a season part a film. Dates come as 2016-12-30, 12/30/16 or 30/12/2016.
+const hashStr = t => { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };   // FNV-1a
+const isNetflix = rows => rows.length && Object.keys(rows[0]).length <= 3 && 'Title' in rows[0] && 'Date' in rows[0] && !('Artist' in rows[0]);
+const NF_SEASON = /^(season|s[aä]song(en)?|series|serie|del|part|volume|vol\.|chapter|kapitel|book|bok|limited series|miniserie|collection|samling)\b/i;
+function nfDate(v) {
+  v = String(v || '').trim(); let m;
+  if ((m = v.match(/^(\d{4})-(\d\d?)-(\d\d?)/))) return `${m[1]}-${pad(+m[2])}-${pad(+m[3])}`;
+  if ((m = v.match(/^(\d\d?)[/.](\d\d?)[/.](\d{2,4})$/))) { let [a, b, y] = [+m[1], +m[2], +m[3]]; if (y < 100) y += 2000; const [mo, d] = a > 12 ? [b, a] : [a, b]; return `${y}-${pad(mo)}-${pad(d)}`; }
+  return null;
+}
+function nfParse(title) {
+  const unq = x => x.replace(/^["“”]+|["“”]+$/g, '');
+  const ps = String(title || '').split(': ').map(x => unq(x.trim()));
+  if (ps.length >= 3 && NF_SEASON.test(ps[1])) return {show: ps[0], season: ps[1], ep: unq(ps.slice(2).join(': '))};
+  if (ps.length >= 3) return {show: ps[0], season: '', ep: unq(ps.slice(1).join(': '))};
+  if (ps.length === 2 && NF_SEASON.test(ps[1])) return {show: ps[0], season: ps[1], ep: ''};
+  return {show: unq(String(title || '').trim()), season: '', ep: ''};
+}
+function netflixToCands(rows) {
+  const out = [], seen = new Map(), n = rows.length;
+  rows.forEach((r, i) => {
+    const day = nfDate(r.Date), t = String(r.Title || '').trim(); if (!day || !t) return;
+    const k = day + '|' + t, c = (seen.get(k) || 0) + 1; seen.set(k, c);     // the same episode twice that day: two views
+    const x = nfParse(t);
+    out.push({id: 'nf-' + day + '-' + hashStr(t) + (c > 1 ? '-' + c : ''), kind: 'watched', t: day + 'T00:00', allDay: true, sure: true, title: x.show, ord: n - i,
+      meta: {Service: 'Netflix', ...(x.season ? {Season: x.season} : {}), ...(x.ep ? {Episode: x.ep} : {}), Title: t}});
+  });
+  return out;
+}
 // setlist.fm export (Date, Artist, Venue, City, Country, Tour, Songs, Setlist ID, URL):
 // one concert per night and venue; the act with the longest set is the headliner
 const isSetlistFm = rows => rows.length && ['Artist', 'Venue', 'Setlist ID'].every(k => k in rows[0]);
@@ -1191,6 +1221,7 @@ async function analyzeFiles(files, ctxDay) {
         let rows = /\.json$/i.test(f.name) ? JSON.parse(txt) : parseCsv(txt);
         if (!Array.isArray(rows)) rows = rows.items || rows.data || rows.records || Object.values(rows).find(Array.isArray) || [];
         if (isSetlistFm(rows)) { out.push(...setlistToCands(rows)); continue; }
+        if (isNetflix(rows)) { out.push(...netflixToCands(rows)); continue; }
         for (const r of rows) { const it = rowToItem(r); out.push({...it, sure: !!it.t, t: it.t || fallback(f), title: it.title || f.name}); }
       } else {
         const t = timeFromName(f.name);
@@ -1219,6 +1250,7 @@ async function saveCandidates(cands, keepOriginal, onProg) {
     onProg && onProg(++i, cands.length);
     const it = {id: c.id || uid(), kind: c.kind, t: c.t, t2: c.t2 || null, allDay: !!c.allDay, title: c.title || '', text: c.text || '', tags: c.tags || [], url: c.url || '',
       ll: c.ll || null, llSrc: c.ll ? 'file' : null, meta: c.meta || {}, created: Date.now(), src: 'import'};
+    if (c.ord != null) it.ord = c.ord;
     const old = S.items.get(it.id);
     if (old && (old.pid || old.link === 'none')) Object.assign(it, {pid: old.pid, link: old.link, linkWhy: old.linkWhy, t: old.t, allDay: old.allDay, ll: old.ll, llSrc: old.llSrc, created: old.created});
     if (old?.rt) Object.assign(it, {rt: old.rt, rcpt: old.rcpt, t: old.pid ? old.t : old.rt, allDay: false});
@@ -2838,6 +2870,7 @@ async function renderMonth(ym) {
   const outliers = other.map(i => { const st = S.txP.get(txCat(i).cat) || {p90: 0, med: 0}; return {i, a: amountOf(i), st}; })
     .filter(x => x.a >= 500 && x.a >= Math.max(x.st.p90 * 1.5, x.st.med * 4)).sort((x, y) => y.a - x.a).slice(0, 8);
   const concerts = items.filter(i => i.kind === 'concert');
+  const watched = items.filter(i => i.kind === 'watched'), wShows = [...watched.reduce((m, i) => m.set(i.title, (m.get(i.title) || 0) + 1), new Map())].sort((a, b) => b[1] - a[1]);
   const photos = items.filter(i => i.kind === 'photo').length + dates.reduce((t, d) => t + (S.ppSum?.[d]?.n || 0), 0);
   const wx = dates.map(d => S.wxDays?.[d]?.d).filter(Boolean);
   const spend = other.reduce((t, i) => t + amountOf(i), 0), billSum = bills.reduce((t, i) => t + amountOf(i), 0), npSum = noplace.reduce((t, i) => t + amountOf(i), 0) + cars.reduce((t, i) => t + amountOf(i), 0);
@@ -2873,6 +2906,7 @@ async function renderMonth(ym) {
       ${openTx.length ? `<div><b>${openTx.length}</b><span>purchase${openTx.length > 1 ? 's' : ''} not on map · <a href="#" data-placetour="${ym}">place them ›</a></span></div>` : ''}
       ${concerts.length ? `<div><b>${concerts.length}</b><span>concert${concerts.length > 1 ? 's' : ''}</span></div>` : ''}
       ${photos ? `<div><b>${photos.toLocaleString(LANG)}</b><span>photos</span></div>` : ''}
+      ${watched.length ? `<div><b>${watched.length}</b><span>watched · ${new Set(watched.map(i => i.day)).size} days</span></div>` : ''}
       ${wx.length ? `<div><b>${Math.round(wx.reduce((t, w) => t + (w[0] + w[1]) / 2, 0) / wx.length)}°</b><span>average · ${wx.filter(w => w[2] >= 1).length} rainy${wx.some(w => w[3] >= 0.5) ? ` · ${wx.filter(w => w[3] >= 0.5).length} snowy` : ''} days</span></div>` : ''}
     </div>
     <div class="charts">
@@ -2886,6 +2920,7 @@ async function renderMonth(ym) {
     ${groMonthHtml(ym)}
     <div class="mgrid">
     ${card('Travel', trips.length || flights ? `${trips.length ? `<ol class="mlist">${trips.map(t => `<li><b>${esc(t.label)}</b> <span class="mute">· ${t.s === t.e ? dl(t.s) : `${dl(t.s)} – ${dl(t.e)} · ${t.days.length} days`} · up to ${fmtKm(t.dist)} from home</span></li>`).join('')}</ol>` : '<p class="mute">No trips away from home.</p>'}${flights ? `<p class="mute"><small>${flights} flight${flights > 1 ? 's' : ''}</small></p>` : ''}` : '')}
+    ${card('Watched', wShows.length ? `<ol class="mlist">${wShows.slice(0, 12).map(([t, n]) => { const ds = [...new Set(watched.filter(i => i.title === t).map(i => i.day))].sort(), film = watched.find(i => i.title === t && !i.meta?.Season && !i.meta?.Episode); return `<li>${film ? '🎬' : '📺'} <b>${esc(t)}</b> <span class="mute">· ${film ? (n > 1 ? n + ' times · ' : '') : n + ' episode' + (n > 1 ? 's' : '') + ' · '}${ds.length > 1 ? `${dl(ds[0])} – ${dl(ds.at(-1))}` : dl(ds[0])}</span></li>`; }).join('')}</ol>${wShows.length > 12 ? `<p class="mute"><small>and ${wShows.length - 12} more</small></p>` : ''}` : '')}
     ${card('Concerts', concerts.length ? `<ol class="mlist">${concerts.map(c => `<li><b>${esc(c.title)}</b> <span class="mute">· ${dl(c.day)}${c.pid ? ' · ' + esc(placeName(c.pid)) : ''}</span></li>`).join('')}</ol>` : '')}
     ${card('Lunches', lunches.length ? `<p>${lunches.length} lunches on ${workDays.length} working days${lunchSum ? `, ${fmtMoney(lunchSum)} in all, about ${fmtMoney(lunchSum / Math.max(1, lunches.filter(l => l.amount).length))} each` : ''}.</p>
       <table class="mtable">${[...lunchBy.values()].sort((a, b) => b.n - a.n).map(o => `<tr><td>${o.pid ? placeIcon(o.pid) : '💳'} ${esc(o.name)}</td>${barTd(o.n, lunchMax)}<td>${o.n}×</td><td>${o.sum ? fmtMoney(o.sum) : ''}</td></tr>`).join('')}</table>
@@ -3215,6 +3250,12 @@ function openDayMenu() {
   if (raw) mirror('mRaw', raw); if (snap) mirror('mSnap', snap);
   $('#mTheme', b).onchange = async e => { S.settings.dayThemes = e.target.checked; await dbPut('meta', S.settings, 'settings'); closeModal(); renderTheme(S.day, S.dayRec, (S.byDay.get(S.day) || []).filter(i => i.kind !== 'diary')); };
 }
+// a day's viewing: one group per show and season, in the order watched
+function watchGroups(date) {
+  const ws = (S.byDay.get(date) || []).filter(i => i.kind === 'watched').sort((a, b) => (a.ord || 0) - (b.ord || 0)), g = new Map();
+  for (const i of ws) { const k = i.title + '|' + (i.meta?.Season || ''); if (!g.has(k)) g.set(k, []); g.get(k).push(i); }
+  return [...g.values()];
+}
 async function renderDay(date) {
   endPlacing();
   S.day = date; workNear.clear(); renderTour(date);
@@ -3229,7 +3270,7 @@ async function renderDay(date) {
   if (rec.a.length > 1 || rec.a.some(a => minsBetween(a.s, a.e) >= STOP_TRIP)) { if (!S.pat) await ensurePatterns(); rec = withStops(date, rec); }   // shown only, never saved
   if (S.day !== date) return;
   S.dayRec = rec;
-  const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary' && i.kind !== 'income' && !S.offDay?.has(i.id));
+  const items = (S.byDay.get(date) || []).filter(i => i.kind !== 'diary' && i.kind !== 'income' && i.kind !== 'watched' && !S.offDay?.has(i.id));
   renderTheme(date, rec, items);
   const nBills = (S.byDay.get(date) || []).filter(i => S.recurring?.has(i.id)).length;
   $('#dMonth').innerHTML = `<a href="#/month/${date.slice(0, 7)}">📅 ${esc(new Date(date + 'T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'}))}${nBills ? ` · ${nBills} bill${nBills > 1 ? 's' : ''} paid` : ''}</a>`;
@@ -3403,6 +3444,7 @@ async function renderDay(date) {
     const c = pstays.find(c => !c.visit && !c.act && c.pts.some(x => x[6] === it.id)); if (c) { (c.items ||= []).push(it); attached.add(it); }
   }
   for (const it of items) if (!attached.has(it)) entries.push({t: it.t, type: 'item', it});
+  for (const list of watchGroups(date)) entries.push({t: date + 'T00:00', type: 'watch', list});
   for (const c of pstays) if (!c.visit && !c.act) entries.push({t: c.t0.slice(0, 16), type: 'pstay', c});
   // photo stays in gaps become stops on the day's route: legs to and from the visits and trips around them
   const pnodes = [], plegs = [];
@@ -3476,6 +3518,13 @@ async function renderDay(date) {
         <div class="strip">${fk.map(i => `<img data-id="${i.id}" data-thumb="${esc(i.thumb || '')}" alt="" loading="lazy" title="${esc(i.title || '')}">`).join('')}</div></div></li>`;
       return `<li class="pstay" data-ps="${pstays.indexOf(c)}"><span class="tm">${hm(c.t0)}</span><span class="ic">📷</span><div class="bd"><b>${c.near ? esc(placeName(c.near)) : 'Photos taken here'}</b>
         <div class="sub">${hm(c.t0)}${c.t1.slice(0, 16) > c.t0.slice(0, 16) ? '–' + hm(c.t1) : ''} · ${n} photo${n > 1 ? 's' : ''}${c.near ? ' · ' + esc(placeSub(c.near) || 'a place you know') : ''} · from your photos, not in Google Timeline${cams ? ' · ' + esc(cams) : ''}</div></div></li>`;
+    }
+    if (e.type === 'watch') {
+      const l = e.list, a = l[0], film = !a.meta?.Season && !a.meta?.Episode, eps = l.map(i => i.meta?.Episode).filter(Boolean);
+      const brief = eps.length <= 3 ? eps.map(esc).join(', ') : `${esc(eps[0])} → … → ${esc(eps.at(-1))}`;
+      return `<li class="item watch" data-id="${a.id}"><span class="tm"></span><span class="ic">${film ? '🎬' : '📺'}</span><div class="bd"><b>${esc(a.title)}</b>${a.meta?.Season ? ` <span class="mute">· ${esc(a.meta.Season.toLowerCase())}</span>` : ''}${eps.length > 1 ? ` <span class="mute">· ${eps.length} episodes</span>` : ''}
+        <div class="sub">${esc(a.meta?.Service || 'Watched')}${film ? (l.length > 1 ? ` · film · watched ${l.length} times` : ' · film') : eps.length ? ' · ' + brief : ''}</div>
+        ${eps.length > 3 ? `<details><summary><small>All ${eps.length}</small></summary><ol class="wlist">${eps.map(x => `<li>${esc(x)}</li>`).join('')}</ol></details>` : ''}</div></li>`;
     }
     if (e.type === 'photos') {
       return `<li class="item" data-photos="${idx}"><span class="tm">${hm(e.t)}</span><span class="ic">📷</span><div class="bd"><span class="sub">${e.list.length} photo${e.list.length > 1 ? 's' : ''}</span>

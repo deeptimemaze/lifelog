@@ -515,7 +515,8 @@ async function importInboxFile(file) {
     if (/semanticSegments|timelineObjects|"locations"|"startTime"|"visit"|"activity"/.test(head)) { const d = await importTimelineText(await file.text(), () => {}); return `timeline: ${d.toLocaleString(LANG)} days`; }
     return null;
   }
-  const bank = BANK_FILE.test(n) ? await importBankFiles([file]) : null;
+  const nflx = n.endsWith('.csv') && /^\uFEFF?"?Title"?,"?Date"?\s*$/m.test(head.split('\n')[0]);     // Netflix viewing history
+  const bank = !nflx && BANK_FILE.test(n) ? await importBankFiles([file]) : null;
   if (bank) return bank;
   if (guessKind(n, '') === 'photo') return importInboxPhoto(file);
   if (!/\.(csv|ics|eml)$/.test(n)) return null;      // the Inbox takes data, not loose documents
