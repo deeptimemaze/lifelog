@@ -270,6 +270,7 @@ async function syncNow(why) {
     changed += await step('the Inbox', syncInbox);
     changed += await step('the timeline', () => syncTimeline());
     changed += await step('YouTube', () => syncYouTube());
+    changed += await step('browsing', () => syncWeb());
     await step('sending this device’s edits', syncPush);
     await step('the daily backup', () => syncSnapshot());
     if (!errs.length) SY.st.lastSync = Date.now();
@@ -445,6 +446,31 @@ async function syncYouTube() {
   }
   return changed;
 }
+// Chrome browsing: like the YouTube views, one encrypted file with all visits
+async function syncWeb() {
+  if (!WEB.rows && S.webInfo) await webLoad();
+  const local = S.webInfo?.at || 0;
+  const files = (await dbxList('/web')).map(f => ({at: +(f.name.match(/^web-(\d+)\.lls$/)?.[1] || 0), path: f.path_lower})).filter(f => f.at).sort((a, b) => b.at - a.at);
+  const remote = files[0]?.at || 0;
+  let changed = 0, at = local;
+  if (remote > local || (remote && remote !== SY.st.webAt)) {
+    syncHud('Getting browsing history…');
+    const d = await unseal(await dbxDown(files[0].path));
+    const before = S.webInfo?.n || 0, n = await webMerge(d.visits || [], remote);
+    changed = n ? 1 : 0;
+    at = (S.webInfo?.n || 0) > (d.visits || []).length ? Date.now() : remote;
+    if (S.webInfo && S.webInfo.at !== at) { S.webInfo.at = at; await dbPut('meta', S.webInfo, 'webInfo'); }
+    SY.st.webAt = remote; await sSave();
+    if (before === 0 && !n) return 0;
+  }
+  if (S.webInfo && at > remote && SY.st.webUp !== at) {
+    syncHud('Sending browsing history…');
+    await dbxUp(`/web/web-${at}.lls`, await seal({at, visits: WEB.rows}));
+    SY.st.webUp = at; SY.st.webAt = at; await sSave();
+    for (const f of files) await dbxDel(f.path);
+  }
+  return changed;
+}
 // the processed Google Timeline: whoever has the newest import shares it
 async function syncTimeline(force) {
   const info = await dbGet('meta', 'timelineInfo'), local = info?.at || 0;
@@ -535,6 +561,8 @@ async function importInboxFile(file) {
     if (/"format":\s*"lifelog-photopoints"/.test(head)) return importPhotoPoints(JSON.parse(await file.text()), () => {});
     if (/"format":\s*"lifelog-mailreceipts"/.test(head)) return importMailReceipts(JSON.parse(await file.text()));
     if (/"format":\s*"lifelog-archive"/.test(head)) return importArchive(JSON.parse(await file.text()));
+    if (/"format":\s*"lifelog-web"/.test(head)) return importWeb(JSON.parse(await file.text()).visits || []);
+    if (/"Browser History"\s*:/.test(head)) return importWeb(webFromChrome(JSON.parse(await file.text())));
     if (/"format":\s*"lifelog-youtube"/.test(head)) return importYouTube(JSON.parse(await file.text()).views || []);
     if (/^\s*\[/.test(head) && /"titleUrl"|"header":\s*"YouTube/.test(head)) return importYouTube(ytFromJson(JSON.parse(await file.text())));
     if (/"format":\s*"lifelog-backup"/.test(head)) return importBackup(file, () => {});

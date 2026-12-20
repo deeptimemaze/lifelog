@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 151, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 152, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -3371,6 +3371,7 @@ function openDayMenu() {
       ${raw ? `<label><input type="checkbox" id="mRaw" ${raw.checked ? 'checked' : ''}> Show raw GPS (with drift)</label>` : ''}
       ${snap ? `<label><input type="checkbox" id="mSnap" ${snap.checked ? 'checked' : ''}> Snap trips to roads</label>` : ''}
       <label><input type="checkbox" id="mTheme" ${S.settings.dayThemes !== false ? 'checked' : ''}> Themed days (weather, place and what you did)</label>
+      ${WEB.rows?.length ? `<label><input type="checkbox" id="mWebQ" ${webQ() ? 'checked' : ''}> Show Google searches in browsing</label>` : ''}
     </div>`);
   const b = $('#mBody');
   $('#mPick', b).onchange = e => { if (e.target.value) { closeModal(); go('#/day/' + e.target.value); } };
@@ -3378,6 +3379,7 @@ function openDayMenu() {
   $$('button[data-a]', b).forEach(x => x.onclick = () => { closeModal(); $('#' + x.dataset.a).click(); });
   const mirror = (id, el) => { const m = $('#' + id, b); if (m) m.onchange = () => { el.checked = m.checked; el.dispatchEvent(new Event('change')); closeModal(); }; };
   if (raw) mirror('mRaw', raw); if (snap) mirror('mSnap', snap);
+  if ($('#mWebQ', b)) $('#mWebQ', b).onchange = async e => { S.settings.webSearch = e.target.checked; await dbPut('meta', S.settings, 'settings'); closeModal(); renderDay(S.day); };
   $('#mTheme', b).onchange = async e => { S.settings.dayThemes = e.target.checked; await dbPut('meta', S.settings, 'settings'); closeModal(); renderTheme(S.day, S.dayRec, (S.byDay.get(S.day) || []).filter(i => i.kind !== 'diary')); };
 }
 // ---------------------------------------------------------------- YouTube watch history
@@ -3468,6 +3470,121 @@ function ytSessionHtml(s) {
   return `<li class="item ytses"><span class="tm">${ytHm(s.m0)}</span><span class="ic">${mus ? '🎵' : '▶️'}</span><div class="bd"><b>${mus ? 'YouTube Music' : 'YouTube'}</b> <span class="mute">· ${l.length > 1 ? `${ytHm(s.m0)}–${ytHm(s.m1)} · ` : ''}${l.length} video${l.length > 1 ? 's' : ''}</span>
     ${top.length ? `<div class="sub">${top.map(esc).join(', ')}${ch.length > 3 ? ` and ${ch.length - 3} more` : ''}</div>` : ''}
     <details><summary><small>${l.length > 1 ? `All ${l.length}` : 'Show'}</small></summary><ol class="ytl">${l.map(r => `<li><span class="mute">${hm(r[0])}</span> ${r[2] ? (r[1] ? `<a href="https://www.youtube.com/watch?v=${esc(r[1])}" target="_blank" rel="noopener">${esc(r[2])}</a>` : esc(r[2])) : `<span class="mute">Removed video</span>`}${r[3] ? ` <small class="mute">· ${esc(r[3])}</small>` : ''}</li>`).join('')}</ol></details></div></li>`;
+}
+// ---------------------------------------------------------------- Chrome browsing history
+// Kept like the YouTube views: by year (meta 'web:YYYY'), each visit [local 'YYYY-MM-DDTHH:MM', site, page title, Google search].
+// Only the site and the page title are kept, never the full address, so no tokens or other sites' search terms.
+// Left out when read: your own apps, local pages, banking, healthcare and sign-in pages.
+const WEB = {rows: null, byDay: null, idx: null, buy: null};
+const WEB_GAP = 30;
+const WEB_OWN = /(^|\.)deeptimemaze\.github\.io$/i;
+const WEB_SKIP = /(^|\.)(handelsbanken|swedbank|seb|nordea|danskebank|lansforsakringar|skandia|skandiabanken|icabanken|sparbanken\w*|sbab|avanza|nordnet|marginalen|resursbank|santander|americanexpress|collector|bankid|1177|kry|mindoktor|doktor24|vardguiden|journalen|mittvaccin|minavardkontakter|folktandvarden|praktikertjanst)\.[a-z]+$|^(login|logon|signin|auth|sso|id|accounts?)\./i;
+const WEB_SKIP_T = /^(sign in|sign-in|log ?in|logga in|inloggning)\b|bankid/i;
+async function webLoad() {
+  S.webInfo = (await dbGet('meta', 'webInfo')) || null; WEB.rows = WEB.byDay = WEB.idx = WEB.buy = null;
+  if (!S.webInfo) return;
+  const rows = []; for (const y of S.webInfo.years) rows.push(...((await dbGet('meta', 'web:' + y)) || []));
+  WEB.rows = rows;
+}
+function webDays() {
+  if (WEB.byDay) return WEB.byDay;
+  const m = new Map();
+  for (const r of WEB.rows || []) { const d = r[0].slice(0, 10); if (!m.has(d)) m.set(d, []); m.get(d).push(r); }
+  for (const l of m.values()) l.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  return WEB.byDay = m;
+}
+const webKey = r => r[0] + '|' + r[1] + '|' + (r[3] || r[2]);
+async function webSave(rows, at) {
+  const by = {}; for (const r of rows) (by[r[0].slice(0, 4)] ||= []).push(r);
+  const years = Object.keys(by).sort();
+  for (const y of S.webInfo?.years || []) if (!by[y]) await dbDel('meta', 'web:' + y);
+  for (const y of years) await dbPut('meta', by[y], 'web:' + y);
+  const ts = rows.map(r => r[0]).sort();
+  S.webInfo = {years, n: rows.length, at, first: ts[0] || null, last: ts.at(-1) || null};
+  await dbPut('meta', S.webInfo, 'webInfo');
+  WEB.rows = rows; WEB.byDay = WEB.idx = WEB.buy = null;
+}
+async function webMerge(visits, at) {
+  if (!WEB.rows) await webLoad();
+  const have = new Set((WEB.rows || []).map(webKey)), rows = [...(WEB.rows || [])]; let n = 0;
+  for (const r of visits) { if (!r || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(r[0]) || !r[1]) continue; const k = webKey(r); if (have.has(k)) continue; have.add(k); rows.push(r); n++; }
+  if (n || !S.webInfo) await webSave(rows, at || Date.now());
+  return n;
+}
+async function importWeb(visits) {
+  const n = await webMerge(visits);
+  return `Browsing: ${n.toLocaleString(LANG)} new page visit${n === 1 ? '' : 's'} (${(S.webInfo?.n || 0).toLocaleString(LANG)} in all)`;
+}
+// Google Takeout → Chrome → History.json (Historik.json): {"Browser History": [{time_usec, url, title}, …]}
+function webFromChrome(d) {
+  const out = [];
+  for (const e of d?.['Browser History'] || []) {
+    let u; try { u = new URL(e.url); } catch { continue; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (!host.includes('.') || /^(127\.|10\.|192\.168\.|\[)/.test(host) || /\.(localhost|test|local)$/.test(host) || WEB_OWN.test(host) || WEB_SKIP.test(host)) continue;
+    let title = String(e.title || '').trim().slice(0, 160); if (/^https?:\/\//.test(title)) title = '';
+    if (WEB_SKIP_T.test(title)) continue;
+    const q = /^google\.[a-z.]+$/.test(host) && u.pathname === '/search' ? (u.searchParams.get('q') || '').trim().slice(0, 120) : '';
+    const t = +e.time_usec; if (!t) continue;
+    out.push([wallFromDate(new Date(t / 1000)), host, title, q]);
+  }
+  return out;
+}
+const webQ = () => S.settings.webSearch !== false;      // Google searches shown, unless turned off in the day menu
+const webLine = r => r[3] ? (webQ() ? '🔍 ' + esc(r[3]) : '<span class="mute">Google search</span>') : esc(r[2] || r[1]);
+function webSessions(date) {
+  const l = webDays().get(date) || [], out = [];
+  for (const r of l) { const s = out.at(-1), m = minOfDay(r[0], date); if (s && m - s.m1 <= WEB_GAP) { s.l.push(r); s.m1 = m; } else out.push({l: [r], m0: m, m1: m}); }
+  return out;
+}
+function webSites(rows, k) { const c = new Map(); for (const r of rows) c.set(r[1], (c.get(r[1]) || 0) + 1); return [...c].sort((a, b) => b[1] - a[1]).slice(0, k); }
+function webSessionHtml(s, buys) {
+  const l = s.l, st = webSites(l, 99), q = webQ() ? [...new Set(l.map(r => r[3]).filter(Boolean))] : [];
+  const list = l.filter((r, i) => !i || r[1] !== l[i - 1][1] || (r[3] || r[2]) !== (l[i - 1][3] || l[i - 1][2]));
+  return `<li class="item ytses webses"><span class="tm">${ytHm(s.m0)}</span><span class="ic">🌐</span><div class="bd"><b>Browsing</b> <span class="mute">· ${l.length > 1 ? `${ytHm(s.m0)}–${ytHm(s.m1)} · ` : ''}${l.length} page${l.length > 1 ? 's' : ''}</span>
+    <div class="sub">${st.slice(0, 3).map(x => esc(x[0])).join(', ')}${st.length > 3 ? ` and ${st.length - 3} more` : ''}</div>
+    ${q.length ? `<div class="sub">🔍 ${q.slice(0, 5).map(esc).join(' · ')}${q.length > 5 ? ` · and ${q.length - 5} more` : ''}</div>` : ''}
+    ${buys?.length ? `<div class="sub">${buys.map(it => `<a href="#" class="webbuy" data-id="${it.id}">💳 ${esc(nm(it))} ${esc(it.meta?.Amount || '')}</a>`).join(' · ')}</div>` : ''}
+    <details><summary><small>${l.length > 1 ? `All ${l.length}` : 'Show'}</small></summary><ol class="ytl">${list.map(r => `<li><span class="mute">${hm(r[0])}</span> ${webLine(r)} <small class="mute">· <a href="https://${esc(r[1])}/" target="_blank" rel="noopener">${esc(r[1])}</a></small></li>`).join('')}</ol></details></div></li>`;
+}
+// ---- an online purchase and the visit to the shop's site before it: that day or up to two days before
+const WEB_NOT_PRODUCT = /checkout|kassa|kundvagn|varukorg|\bcart\b|basket|\border|beställ|commande|panier|warenkorb|bestellung|payment|betala|betalning|sign in|logga in|log in|\bkonto\b|account|bekräftelse|confirm|thank|tack för|tackar|purchase|collection|wishlist|önskelista|^merch\b|\bfeed\b|discover|search|sökresultat|results/i;
+const webLabel = h => { const p = h.split('.'); return p.length >= 3 && /^(co|com|org|net)$/.test(p.at(-2)) ? p.at(-3) : p.length >= 2 ? p.at(-2) : h; };
+const webNorm = s => (s || '').toLowerCase().replace(/^(paypal|klarna|zettle_?|izettle|sumup|pp)\s*\*\s*/, '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\b(ab|se|com|www|ltd|inc|gmbh|sweden|nordic)\b/g, '').replace(/[^a-z0-9]/g, '');
+function webIdx() {
+  if (WEB.idx) return WEB.idx;
+  const m = new Map(); for (const r of WEB.rows || []) { const k = webLabel(r[1]); if (!m.has(k)) m.set(k, []); m.get(k).push(r); }
+  for (const l of m.values()) l.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  return WEB.idx = m;
+}
+function webBuy(it) {
+  if (!WEB.rows?.length || it?.kind !== 'transaction') return null;
+  WEB.buy ||= new Map(); if (WEB.buy.has(it.id)) return WEB.buy.get(it.id);
+  let res = null; const mk = S.money?.get(it.id), cat = txCat(it).cat, p = webNorm(nm(it) || it.title);
+  if (p.length >= 3 && (mk === 'noplace' || ONLINE_TX.test(nm(it) || '')) && !['subscriptions', 'housing', 'insurance', 'fees'].includes(cat) && mk !== 'bill' && mk !== 'transfer') {
+    const day = it.day || it.t.slice(0, 10), lo = addDays(day, -2), tm = it.t?.slice(11, 16), hi = !it.allDay && tm && tm !== '00:00' ? it.t.slice(0, 16) : day + 'T23:59';
+    let best = null, lab = null;
+    for (const [k, rows] of webIdx()) {
+      if (k.length < 3 || !(p.includes(k) || (p.length >= 4 && k.includes(p.slice(0, 6))))) continue;
+      for (let i = rows.length - 1; i >= 0; i--) { const x = rows[i]; if (x[0] > hi) continue; if (x[0] < lo) break; if (!best || x[0] > best[0]) { best = x; lab = k; } break; }
+    }
+    if (best) {
+      const rows = webIdx().get(lab), stretch = [best];
+      for (let i = rows.indexOf(best) - 1; i >= 0; i--) { const x = rows[i]; if (x[0].slice(0, 10) !== best[0].slice(0, 10) || minOfDay(stretch[0][0], best[0].slice(0, 10)) - minOfDay(x[0], best[0].slice(0, 10)) > WEB_GAP) break; stretch.unshift(x); }
+      // the page looked at: the last one on the site in the window that isn't a cart, checkout, list or the shop's own front page
+      const site = new RegExp(`([|:–-]|\\bon)\\s*${lab}(\\.[a-z]+)?\\s*$`, 'i'), from = rows.indexOf(best);
+      let prod = null; for (let i = from; i >= 0 && rows[i][0] >= lo; i--) { const x = rows[i]; if (x[2] && !x[3] && !WEB_NOT_PRODUCT.test(x[2]) && webNorm(x[2]) !== lab && !site.test(x[2])) { prod = x; break; } }
+      res = {host: prod?.[1] || best[1], t0: stretch[0][0], t1: best[0], n: stretch.length, title: prod?.[2] || ''};
+    }
+  }
+  WEB.buy.set(it.id, res); return res;
+}
+const webNote = it => { const b = webBuy(it); return b ? ` · 🌐 ${esc(b.host)} ${hm(b.t1)}` : ''; };
+function webBuyHtml(it) {
+  const b = webBuy(it); if (!b) return '';
+  const d = b.t1.slice(0, 10), other = d !== (it.day || it.t.slice(0, 10));
+  return `<div class="linkbox">🌐 <b>Bought on the site</b> <span class="mute"><small>· ${esc(b.host)}${other ? ' ' + esc(shortDay(d)) : ''} ${hm(b.t0)}${b.t0 !== b.t1 ? '–' + hm(b.t1) : ''} · ${b.n} page${b.n > 1 ? 's' : ''}${b.title ? ` · “${esc(b.title)}”` : ''} · <a href="#/day/${d}" class="webday" onclick="closeModal()">that day</a></small></span></div>`;
 }
 // a day's viewing: one group per show and season, in the order watched
 function watchGroups(date) {
@@ -3665,6 +3782,10 @@ async function renderDay(date) {
   for (const it of items) if (!attached.has(it)) entries.push({t: it.t, type: 'item', it});
   for (const list of watchGroups(date)) entries.push({t: date + 'T00:00', type: 'watch', list});
   for (const ses of ytSessions(date)) entries.push({t: `${date}T${ytHm(ses.m0)}`, type: 'yt', ses});
+  if (WEB.rows?.length) {   // purchases bought during a session are named in it
+    const near = [0, 1, 2].flatMap(k => S.byDay.get(addDays(date, k)) || []).filter(i => i.kind === 'transaction'), bought = near.map(i => [i, webBuy(i)]).filter(([, b]) => b && b.t1.slice(0, 10) === date);
+    for (const ses of webSessions(date)) entries.push({t: `${date}T${ytHm(ses.m0)}`, type: 'web', ses, buys: bought.filter(([, b]) => { const m = minOfDay(b.t1, date); return m >= ses.m0 && m <= ses.m1; }).map(x => x[0])});
+  }
   for (const c of pstays) if (!c.visit && !c.act) entries.push({t: c.t0.slice(0, 16), type: 'pstay', c});
   // photo stays in gaps become stops on the day's route: legs to and from the visits and trips around them
   const pnodes = [], plegs = [];
@@ -3740,6 +3861,7 @@ async function renderDay(date) {
         <div class="sub">${hm(c.t0)}${c.t1.slice(0, 16) > c.t0.slice(0, 16) ? '–' + hm(c.t1) : ''} · ${n} photo${n > 1 ? 's' : ''}${c.near ? ' · ' + esc(placeSub(c.near) || 'a place you know') : ''} · from your photos, not in Google Timeline${cams ? ' · ' + esc(cams) : ''}</div></div></li>`;
     }
     if (e.type === 'yt') return ytSessionHtml(e.ses);
+    if (e.type === 'web') return webSessionHtml(e.ses, e.buys);
     if (e.type === 'watch') {
       const l = e.list, a = l[0], film = !a.meta?.Season && !a.meta?.Episode, eps = l.map(i => i.meta?.Episode).filter(Boolean);
       const brief = eps.length <= 3 ? eps.map(esc).join(', ') : `${esc(eps[0])} → … → ${esc(eps.at(-1))}`;
@@ -3757,7 +3879,7 @@ async function renderDay(date) {
     const io = it.kind === 'transaction' && S.inspByTx?.get(it.id);
     const tg = io ? `<div class="mute"><small>🔧 for your car inspection on <a href="#/day/${io.date}">${esc(inspWhen(io))}</a>${io.r?.moved ? ` (first booked for ${esc(inspDay(io.r.moved.from))}, moved ${esc(inspDay(io.r.moved.on))})` : ''}</small></div>` : it.kind === 'transaction' ? txGeoHtml(it, rec) : '';
     return `<li class="item${tg.includes('txgeo open') ? ' txopen' : ''}" data-id="${it.id}"><span class="tm">${it.allDay ? '' : hm(it.t)}</span><span class="ic">${K.i}</span><div class="bd"><b>${esc(nm(it) || it.fname || K.l)}</b>
-      <div class="sub">${esc(K.l)}${S.rcptByTx.has(it.id) ? ' · 🧾 ' + rcptBrief(S.rcptByTx.get(it.id)) : ''}${mailNote(it)}${custNote(it)}${it.kind === 'transaction' ? epNote(it) : ''}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
+      <div class="sub">${esc(K.l)}${S.rcptByTx.has(it.id) ? ' · 🧾 ' + rcptBrief(S.rcptByTx.get(it.id)) : ''}${mailNote(it)}${custNote(it)}${it.kind === 'transaction' ? epNote(it) + webNote(it) : ''}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
       ${it.text ? `<p>${esc(it.text.length > 280 ? it.text.slice(0, 280) + '…' : it.text)}</p>` : ''}${tg}</div></li>`;
   }).join('');
   // paid without a place: one line, opened on a click
@@ -3767,7 +3889,7 @@ async function renderDay(date) {
   { const np = (S.byDay.get(date) || []).filter(i => S.money?.get(i.id) === 'noplace' || S.money?.get(i.id) === 'transfer');
     if (np.length) { const cnt = np.filter(i => S.money.get(i.id) === 'noplace'), tot = cnt.reduce((t, i) => t + amountOf(i), 0);
       feed.insertAdjacentHTML('beforeend', `<li class="npline"><details><summary>🌐 ${cnt.length ? `${cnt.length} off the timeline · ${fmtMoney(tot)}` : ''}${np.length > cnt.length ? `${cnt.length ? ' · ' : ''}card bill, not counted` : ''}</summary>
-        <div class="attached">${np.map(it => `<span class="att${S.money.get(it.id) === 'transfer' ? ' off' : ''}" data-id="${it.id}">💳 ${esc(nm(it))} <b>${esc(it.meta?.Amount || '')}</b>${custNote(it)}</span>`).join('')}</div></details></li>`); } }
+        <div class="attached">${np.map(it => `<span class="att${S.money.get(it.id) === 'transfer' ? ' off' : ''}" data-id="${it.id}">💳 ${esc(nm(it))} <b>${esc(it.meta?.Amount || '')}</b>${custNote(it)}${webNote(it)}</span>`).join('')}</div></details></li>`); } }
   { const inc = (S.byDay.get(date) || []).filter(i => i.kind === 'income');
     if (inc.length) feed.insertAdjacentHTML('beforeend', `<li class="npline incline"><div class="attached">${inc.map(it => `<span class="att inc" data-id="${esc(it.id)}">💰 ${esc(it.meta?.Kind || 'Income')}${it.title && it.title !== it.meta?.Kind ? ' · ' + esc(it.title) : ''} <b>+${fmtMoney(amountOf(it))}</b></span>`).join('')}</div></li>`); }
   { const tx = workDayTx(date), w = tx.filter(isWorkTx);
@@ -4069,6 +4191,7 @@ function wireDay() {
     }, 600);
   });
   $('#dFeed').onclick = e => {
+    const wb = e.target.closest('a.webbuy'); if (wb) { e.preventDefault(); e.stopPropagation(); return openItem(wb.dataset.id); }
     const sb = e.target.closest('button[data-stopyes], button[data-stopno]');
     if (sb) { e.stopPropagation(); return setStop(sb.dataset.stopyes || sb.dataset.stopno, !!sb.dataset.stopyes); }
     const nb = e.target.closest('button[data-gno]'); if (nb) { e.stopPropagation(); return notHere(nb.dataset.gno); }
@@ -4198,6 +4321,7 @@ async function openItem(id) {
     ${S.rcptByTx.has(it.id) ? receiptHtml(S.rcptByTx.get(it.id)) : ''}
     <dl class="meta">${metaRows}${it.fname ? `<dt>File</dt><dd>${esc(it.fname)}${it.size ? ' · ' + (it.size / 1e6).toFixed(1) + ' MB' : ''}${!it.blob && it.kind !== 'photo' ? ' (not stored)' : ''}</dd>` : ''}
       ${it.ll && !it.pid ? `<dt>Location</dt><dd>${it.ll[0].toFixed(5)}, ${it.ll[1].toFixed(5)} <span class="mute">(${it.llSrc === 'timeline' ? 'from your timeline' : it.llSrc === 'manual' ? 'set by you' : 'from file'})</span></dd>` : ''}</dl>
+    ${webBuyHtml(it)}
     ${dupHtml}
     ${ta ? '' : linkHtml}
     ${geoHtml}
@@ -7204,6 +7328,7 @@ function renderSearch() {
     else if (!S.sKind) res = [];
     res.sort((a, b) => a.t < b.t ? 1 : -1);
     const places = s && !s.startsWith('#') && !S.sKind ? [...S.places.values()].filter(p => !p.alias && (placeName(p.id) + ' ' + (p.g?.display || '') + ' ' + (cat(placeCat(p))?.l || '')).toLowerCase().includes(s)).sort((a, b) => b.en - a.en).slice(0, 20) : [];
+    const webHits = s && s.length > 1 && !s.startsWith('#') && !S.sKind && WEB.rows ? WEB.rows.filter(r => (r[3] ? (webQ() ? r[3] : '') : r[2]).toLowerCase().includes(s)).sort((a, b) => a[0] < b[0] ? 1 : -1) : [];
     const ytHits = s && s.length > 1 && !s.startsWith('#') && !S.sKind && YT.rows ? YT.rows.filter(r => (r[2] + ' ' + r[3]).toLowerCase().includes(s)).sort((a, b) => a[0] < b[0] ? 1 : -1) : [];
     let html = places.map(p => `<li data-pid="${esc(p.id)}"><span class="tm"></span><span class="ic">${placeIcon(p.id)}</span><div class="bd"><b>${esc(placeName(p.id))}</b><div class="sub">${p.en} visits · ${esc(placeSub(p.id))}</div></div></li>`).join('');
     let lastY = '';
@@ -7213,6 +7338,7 @@ function renderSearch() {
       html += `<li class="item" data-id="${i.id}"><span class="tm">${i.day.slice(8)}</span><span class="ic">${kind(i.kind).i}</span><div class="bd"><b>${esc(nm(i) || i.fname || kind(i.kind).l)}</b>${i.text ? `<div class="sub">${esc(i.text.slice(0, 160))}</div>` : ''}</div></li>`;
     }
     if (ytHits.length) html += `<li class="dayhdr">YouTube · ${ytHits.length.toLocaleString(LANG)} view${ytHits.length > 1 ? 's' : ''}${ytHits.length > 100 ? ', the latest 100' : ''}</li>` + ytHits.slice(0, 100).map(r => `<li data-ytday="${r[0].slice(0, 10)}"><span class="tm">${r[0].slice(2, 10)}</span><span class="ic">${r[4] ? '🎵' : '▶️'}</span><div class="bd"><b>${esc(r[2] || 'Removed video')}</b><div class="sub">${esc(r[3])} · ${hm(r[0])}</div></div></li>`).join('');
+    if (webHits.length) html += `<li class="dayhdr">Browsing · ${webHits.length.toLocaleString(LANG)} page${webHits.length > 1 ? 's' : ''}${webHits.length > 100 ? ', the latest 100' : ''}</li>` + webHits.slice(0, 100).map(r => `<li data-ytday="${r[0].slice(0, 10)}"><span class="tm">${r[0].slice(2, 10)}</span><span class="ic">🌐</span><div class="bd"><b>${webLine(r)}</b><div class="sub">${esc(r[1])} · ${hm(r[0])}</div></div></li>`).join('');
     $('#sRes').innerHTML = html || (s || S.sKind ? '<li class="empty">No matches</li>' : '<li class="empty">Type to search everything you have added, plus place names. Use #tag for tags.</li>');
   };
   q.oninput = run;
@@ -7398,6 +7524,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"parkFix":${JSON.stringify(S.parkFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"stopFix":${JSON.stringify(S.stopFix || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
   if (S.archive?.recs) parts.push(`,"archive":${JSON.stringify(S.archive)}`);
   if (YT.rows?.length) parts.push(`,"youtube":${JSON.stringify(YT.rows)}`);
+  if (WEB.rows?.length) parts.push(`,"web":${JSON.stringify(WEB.rows)}`);
   if (opt.pp && Object.keys(ppOwn()).length) parts.push(`,"photoPts":${JSON.stringify(ppOwn())}`);
   if (opt.wx && Object.keys(S.wxDays || {}).length) {
     onProg('Packing weather…');
@@ -7433,6 +7560,8 @@ async function importBackup(file, onProg) {
   if (d.format === 'lifelog-mailreceipts') return importMailReceipts(d);
   if (d.format === 'lifelog-archive') return importArchive(d);
   if (d.format === 'lifelog-youtube') return importYouTube(d.views || []);
+  if (d.format === 'lifelog-web') return importWeb(d.visits || []);
+  if (Array.isArray(d['Browser History'])) return importWeb(webFromChrome(d));
   if (Array.isArray(d) && d.some(o => o?.titleUrl && o?.time)) return importYouTube(ytFromJson(d));
   if (d.format !== 'lifelog-backup') throw new Error('Not a Lifelog backup file');
   if ((d.v || 1) > BACKUP_V || (d.app || 0) > APP_V) throw new Error(`this backup was made by a newer version of Lifelog${d.app ? ' (v' + d.app + ')' : ''} than this one (v${APP_V}). Reload Lifelog to update it (on a phone: close the app fully and open it again), then restore again, so nothing in the backup is skipped`);
@@ -7466,6 +7595,7 @@ async function importBackup(file, onProg) {
   if (d.parkFix) await dbPut('meta', {...S.parkFix, ...d.parkFix}, 'parkFix');
   if (d.mail) await dbPut('meta', {...S.mail, ...d.mail}, 'mail');
   if (Array.isArray(d.youtube)) await ytMerge(d.youtube);
+  if (Array.isArray(d.web)) await webMerge(d.web);
   if (rcptList(d.receipts).length) { const m = new Map(rcptList(await dbGet('meta', 'receipts')).map(r => [r.id, r])); for (const r of rcptList(d.receipts)) m.set(r.id, r); await dbPut('meta', Object.fromEntries(m), 'receipts'); }
   if (d.prodGroup) await dbPut('meta', {...((await dbGet('meta', 'prodGroup')) || {}), ...d.prodGroup}, 'prodGroup');
   if (d.archive?.recs && !S.archive?.recs) await dbPut('meta', d.archive, 'archive');   // the finance archive file, unless this device has one
@@ -7529,6 +7659,7 @@ async function loadState() {
   if (await applyArchive()) indexItems();
   if (await applyMail()) indexItems();
   await ytLoad();
+  await webLoad();
   linkCustoms();
   if (await shiftEasyPark()) { indexItems(); await applyShopRules(); }
 }
