@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 148, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 149, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -2694,7 +2694,15 @@ function moneySection(ym, {transfers, back = [], tx, dups = []}) {
 }
 
 // what a purchase would be without its own choice: the payee's, else worked out
-function baseLabel(i) { const pf = payFix(i), c = pf && chosenBox(pf, i), a = c || autoBox(i); return (c ? 'As the payee: ' : 'Lifelog’s guess: ') + BOXES[a[0]].l + ' · ' + a[1]; }
+// the subcategory first; whose answer it is shows in the box's look (dashed: Lifelog's guess, italic: the payee's), and in words when the list is open
+function baseOf(i) { const pf = payFix(i), c = pf && chosenBox(pf, i), a = c || autoBox(i); return {t: (a[1] && a[1] !== BOXES[a[0]].l ? a[1] + ' · ' : '') + BOXES[a[0]].l, by: c ? 'payee' : 'auto'}; }
+const BY_NOTE = {auto: 'Lifelog’s guess', payee: 'as you set for the payee'};
+const baseLabel = i => baseOf(i).t;
+const baseCls = (i, cur) => cur ? '' : ` class="${baseOf(i).by === 'payee' ? 'spayee' : 'sguess'}" data-bynote="${BY_NOTE[baseOf(i).by]}"`;
+// an open list says in words whose answer the top line is; closed, the box's look says it
+document.addEventListener('focusin', e => { const sl = e.target; if (!(sl instanceof HTMLSelectElement) || !sl.dataset.bynote) return; const o = sl.options[0]; if (o && !o.dataset.t) { o.dataset.t = o.text; o.text += ' (' + sl.dataset.bynote + ')'; } });
+document.addEventListener('focusout', e => { const sl = e.target; if (!(sl instanceof HTMLSelectElement) || !sl.dataset.bynote) return; const o = sl.options[0]; if (o?.dataset.t) { o.text = o.dataset.t; delete o.dataset.t; } });
+document.addEventListener('change', e => { const sl = e.target; if (!(sl instanceof HTMLSelectElement) || !sl.dataset.bynote) return; const o = sl.options[0]; if (o?.dataset.t) { o.text = o.dataset.t; delete o.dataset.t; } if (sl.value) sl.classList.remove('sguess', 'spayee'); });
 // ---- Purchases: search everything you have paid for, and put a purchase, or everything from one payee, in its box
 const whoOptions = (cur, auto) => `<option value="">${esc(auto)}</option>` + Object.entries(WHO_L).map(([v, l]) => `<option value="${esc(v)}"${cur === v ? ' selected' : ''}>${l}</option>`).join('');
 const payerOptions = (cur, auto) => `<option value="">${esc(auto)}</option>` + Object.entries(PAYER_L).map(([v, l]) => `<option value="${v}"${cur === v ? ' selected' : ''}>${v === 'work' ? 'My employer (for work, not counted)' : l}</option>`).join('');
@@ -2754,12 +2762,12 @@ async function renderSpend(arg) {
     const other = [...raws.values()].filter(r => r.t !== nm(g.l[0]));
     return `<div class="sppay spname"><label>Name</label><input data-spname="${esc(g.k)}" value="${esc(nm(g.l[0]))}"><button data-spnamesave="${esc(g.k)}">Rename</button>${own ? `<button data-spnameauto="${esc(g.k)}">Back to ${auto ? 'automatic' : 'as imported'}</button>` : ''}
       ${other.length ? `<small class="mute">${own ? 'Your name' : 'Named automatically'} for ${other.map(r => `“${esc(r.t)}” (${r.n})`).join(', ')}</small>` : ''}</div>
-      <div class="sppay"><label>Everything from this payee</label><select data-sppay="${esc(g.k)}" title="What it was">${boxOptions(pf, 'What it was: Lifelog guesses one by one')}</select>
+      <div class="sppay"><label>Everything from this payee</label><select data-sppay="${esc(g.k)}" title="What it was"${pf ? '' : ' class="sguess" data-bynote="Lifelog guesses each one"'}>${boxOptions(pf, 'Each one on its own')}</select>
         <select data-sppayw="${esc(g.k)}" title="Who it was for">${whoOptions(S.whoFix?.[g.k] || '', 'For: Lifelog guesses')}</select>
         <select data-sppayp="${esc(g.k)}" title="Who pays in the end">${payerOptions(S.payerFix?.[g.k] || '', 'Paid by: me, unless Lifelog sees otherwise')}</select></div>
       <table class="mtable small sptab">${[...g.l].sort((a, b) => a.day < b.day ? 1 : -1).map(i => { const r = spendBox(i);
         return `<tr><td><a href="#" data-open="${esc(i.id)}">${esc(fmtDay(i.day, {day: 'numeric', month: 'short', year: 'numeric'}))}</a> <span class="mute"><small>${nm(i) !== i.title ? esc(i.title) + ' · ' : ''}${esc(catText(i))}</small></span>${(x => x.length ? `<br><small class="spitems">${S.mailBy?.get(i.id)?.kind === 'order' ? '📦 ' : ''}${esc(x.slice(0, 3).map(y => y[0]).join(' · ').slice(0, 160))}${x.length > 3 ? ` +${x.length - 3}` : ''}</small>` : '')(ONLINE_SHOP.test(i.title || '') || S.mailBy?.has(i.id) ? itemsOf(i) : [])}</td><td>${isNeg(i) ? '−' : ''}${fmtMoney(amountOf(i))}</td>
-          <td>${r || isWorkTx(i) ? `<select data-spit="${esc(i.id)}" title="What it was"${isWorkTx(i) ? ' disabled' : ''}>${boxOptions(i.box || '', isWorkTx(i) ? 'For work: not counted' : baseLabel(i))}</select>` : '<span class="mute"><small>not counted</small></span>'}</td>
+          <td>${r || isWorkTx(i) ? `<select data-spit="${esc(i.id)}" title="What it was"${isWorkTx(i) ? ' disabled' : baseCls(i, i.box)}>${boxOptions(i.box || '', isWorkTx(i) ? 'For work: not counted' : baseLabel(i))}</select>` : '<span class="mute"><small>not counted</small></span>'}</td>
           <td>${r || isWorkTx(i) ? `<select data-spwho="${esc(i.id)}" title="Who it was for">${(w => whoOptions(w.by === 'you' ? w.v : '', (w.by === 'payee' ? 'As the payee: ' : 'For: ') + WHO_L[w.v]))(whoOf(i))}</select>
             <select data-sppayer="${esc(i.id)}" title="Who pays in the end">${(p => payerOptions(p.by === 'you' ? p.v : '', (p.by === 'payee' ? 'As the payee: ' : 'Paid by: ') + PAYER_L[p.v]))(payerOf(i))}</select>` : ''}</td></tr>`; }).join('')}</table>`; };
   S.spMax = 150;
@@ -3953,7 +3961,7 @@ async function openItem(id) {
         <small class="mute">${work ? 'For work: kept on the day, left out of your spending, listed under “Not counted · for work” on the month page. ' : P.v === 'other' ? 'Counted under “Paid for others”; when they pay you back, that comes in as money back and evens it out. ' : ''}${by({...P, q: 'payer', next: nextOf('payer')}, P.by === 'auto' && isOwed(it) ? 'from your category “Utlägg”' : '')}</small></div>
       <div class="sortq${work ? ' sortoff' : ''}"><div class="sortl">Who it was for</div>${seg('who', W.v, WHO_L)}
         <small class="mute">${work ? 'Not asked while your employer pays.' : by({...W, q: 'who', next: nextOf('who')}, W.mail ? `from the ${MAIL_SRC[S.mailBy.get(it.id).src]} receipt in your email, bought on ${esc(W.v)}’s account` : W.by === 'auto' && W.v !== 'me' ? 'from your category' : '')}</small></div>
-      <div class="sortq${work ? ' sortoff' : ''}"><div class="sortl">What it was</div><select data-swhat${work ? ' disabled' : ''}>${boxOptions(it.box || '', work ? 'For work: not counted' : whatBy === 'you' ? baseLabel(it) : (whatBy === 'payee' ? 'As the payee: ' : 'Lifelog’s guess: ') + (B.b ? BOXES[B.b].l + ' · ' + B.s : ''))}</select>
+      <div class="sortq${work ? ' sortoff' : ''}"><div class="sortl">What it was</div><select data-swhat${work ? ' disabled' : baseCls(it, it.box)}>${boxOptions(it.box || '', work ? 'For work: not counted' : baseLabel(it))}</select>
         <small class="mute">${work ? 'Not counted, so in no box.' : by({by: whatBy, q: 'what', next: nextOf('what')}, whatBy === 'auto' ? whyBox(it) : '')}${it.tags?.length ? ` · Your Swedish category: ${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}${it.meta?.Category && it.meta.Category !== it.tags[0] ? ' · ' + esc(it.meta.Category) : ''}` : ''}</small></div>
       ${billHtml}</div>`; })();
   modal(`
