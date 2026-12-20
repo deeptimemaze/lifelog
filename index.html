@@ -26,11 +26,12 @@ document.documentElement.classList.toggle('dark',dk);document.querySelector('met
     <a href="#/month" data-v="month">Month</a>
     <a href="#/places" data-v="places">Places</a>
     <a href="#/spend" data-v="spend">Purchases</a>
+    <a href="#/insights" data-v="insights">Insights</a>
     <a href="#/search" data-v="search">Search</a>
     <a href="#/data" data-v="data">Data</a>
     <a href="#" id="navMore" class="navmore">More</a>
   </nav>
-  <div id="moreMenu" class="moremenu" hidden><a href="#/spend">Purchases</a><a href="#/search">Search</a><a href="#/data">Data</a><a href="#/coverage">Coverage</a><a href="#/shops">Thrift and records</a><a href="#/work">Work and lunch</a></div>
+  <div id="moreMenu" class="moremenu" hidden><a href="#/insights"><b>Insights</b></a><a href="#/spend">Purchases</a><a href="#/search">Search</a><a href="#/data">Data</a><a href="#/coverage">Coverage</a><a href="#/shops">Thrift and records</a><a href="#/work">Work and lunch</a><a href="#/youtube">YouTube</a></div>
   <span class="hud"><span id="hud"></span><span id="syncHud"></span></span>
 </header>
 
@@ -94,6 +95,8 @@ document.documentElement.classList.toggle('dark',dk);document.querySelector('met
   <section id="v-coverage" class="view"></section>
   <section id="v-shops" class="view"></section>
   <section id="v-work" class="view"></section>
+  <section id="v-insights" class="view"></section>
+  <section id="v-youtube" class="view"></section>
 </main>
 
 <div id="modal" hidden><div class="mbox"><button class="icon mclose" aria-label="Close">×</button><div id="mBody"></div></div></div>

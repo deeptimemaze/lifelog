@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 150, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 151, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1364,13 +1364,13 @@ function lockScroll() {   // the day's summary on the phone is one screen: the p
 function daySegCount() { const n = $$('#dFeed > li').length; $('#dSegN').textContent = n ? ' · ' + n : ''; }
 function route() {
   const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage', 'shops', 'work'].includes(v) ? v : 'overview';
+  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube'].includes(v) ? v : 'overview';
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
-  $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === (view === 'coverage' ? 'data' : view === 'shops' ? 'spend' : view)));
+  $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === (['coverage', 'shops', 'work', 'youtube', 'otd'].includes(view) ? 'insights' : view)));
   if (view === 'overview') renderOverview();
   if (view === 'day') { setDayTab(); S.dayDone = renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || todayStr())).then(daySegCount); }
   lockScroll();
-  $('#navMore')?.classList.toggle('on', view === 'search' || view === 'data' || view === 'spend' || view === 'coverage' || view === 'shops' || view === 'work');
+  $('#navMore')?.classList.toggle('on', ['search', 'data', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube'].includes(view));
   if (view === 'month') S.monthDone = renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || todayStr()).slice(0, 7));
   if (view === 'places') renderPlaces();
   if (view === 'search') renderSearch();
@@ -1384,6 +1384,8 @@ function route() {
   if (view === 'shops') renderShops();
   if (view === 'work') renderWork(arg); else S.workDays = null;   // worked out again when you come back
   if (view === 'spend') renderSpend(arg);
+  if (view === 'insights') renderInsights();
+  if (view === 'youtube') renderYouTube(arg && /^\d{4}$/.test(arg) ? arg : null);
   $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); if (view === 'groceries' && a.dataset.v === 'month') a.classList.add('on'); if ((view === 'otd' || view === 'trips') && a.dataset.v === 'overview') a.classList.add('on'); });
   window.scrollTo(0, 0);
 }
@@ -2241,6 +2243,123 @@ async function renderWork(arg) {
     ${lunch}
     ${mode === 'year' ? shiftCard : ''}`;
   el.onclick = e => { const p = e.target.closest('[data-wkp]'); if (p) { e.preventDefault(); openPlace(p.dataset.wkp); } };
+}
+// ---------------------------------------------------------------- Insights: every analysis page in one place
+function renderInsights() {
+  const el = $('#v-insights'), yi = YT.rows?.length ? ytInsights() : null;
+  const card = (href, h, sub, body) => `<a class="card inscard" href="${href}"><h3>${h}</h3><p>${sub}</p>${body ? `<p class="mute"><small>${body}</small></p>` : ''}</a>`;
+  el.innerHTML = `<h2>Insights</h2><p class="mute"><small>Pages that look across your years: what changed, what stayed the same.</small></p>
+    <div class="insgrid">
+      ${yi ? card('#/youtube', '▶️ YouTube', `${YT.rows.length.toLocaleString(LANG)} videos since ${yi.years[0].y}`, yi.shifts[0] ? (x => esc(`${x.y}: ${x.text}`))(yi.shifts.slice().sort((a, b) => b.size - a.size)[0]) : '') : ''}
+      ${card('#/work', '💼 Work and lunch', 'Hours at work, lunches out, and trend shifts by month and year', '')}
+      ${card('#/shops', '💿 Thrift and records', 'Second hand and record shops: visits and what you bought', '')}
+      ${card('#/otd', '📅 On this day', 'The same date in earlier years', '')}
+      ${card('#/coverage', '🧭 Coverage', 'How complete each kind of data is, year by year, and the blind spots', '')}
+    </div>`;
+}
+// ---- YouTube over the years. Topics come from general words in titles and channel names (no names of yours in here);
+// a channel mostly about one topic counts its other videos there too.
+const YT_TOPICS = [
+  ['war', 'War in Ukraine', '#A32D2D', /ukrain|russia|putin|kyiv|kiev|zelensk|kremlin|front ?line|\bdrones?\b|bakhmut|crimea|wagner|\bnato\b|invasion|troops|soldiers?\b|military|missiles?\b|звезда|россия/i],
+  ['news', 'News and politics', '#D85A30', /\bnews\b|\bcnn\b|\bbbc\b|\bnbc\b|msnbc|\bfox\b|trump|biden|harris|election|congress|senate|republican|democrat|\bgop\b|white house|politic|president|supreme court|impeach|\bmaga\b|tariff/i],
+  ['space', 'Space and science', '#1D9E75', /\bspace\b|nasa|galax|planet|black hole|telescope|physics|quantum|science|universe|comet|asteroid|\bmars\b|\bmoon\b|cosmic|astronom|spacex|rocket|james webb|dark matter|evolution|biology|chemistry/i],
+  ['music', 'Music and hi-fi', '#7F77DD', /synth|modular|eurorack|vinyl|turntable|hi-?fi|audiophil|speakers?\b|amplifier|\brecords?\b|album|concert|\bdj\b|techno|electro|cassette|headphone|\bsong\b|music|\bband\b|guitar|drum|remix|\blive at\b/i],
+  ['tech', 'Tech and making', '#BA7517', /\btech\b|computer|\bpc\b|iphone|apple|laptop|\bgpu\b|\bcpu\b|repair|restor|\bdiy\b|\bbuild|tools?\b|3d print|workshop|camera|\blens\b|gadget|\bai\b|chatgpt|software|electronics|solder/i],
+  ['travel', 'Travel and places', '#378ADD', /travel|japan|tokyo|china|walk(ing)? tour|abandoned|\bcity\b|village|street interview|india|africa|north korea|soviet/i],
+  ['history', 'History', '#854F0B', /history|historic|ancient|medieval|\bwwii?\b|world war|\bnazi|empire|\broman\b|archaeolog/i],
+  ['fun', 'Comedy and film', '#D4537E', /comedy|stand-?up|\bsnl\b|saturday night|late show|kimmel|colbert|funny|prank|movie|trailer|\bfilm\b/i],
+  ['cars', 'Cars and roads', '#5E5E5E', /\bcars?\b|truck|tesla|\bev\b|engine|vehicle|driving|dashcam|crash/i],
+  ['food', 'Food', '#639922', /\bfood\b|cook|recipe|restaurant|\bchef\b|kitchen|eating/i]];
+const YT_STOP = new Set(('this that with from what have your will they their about when just more than into been were there here which would after over only like these those them then some does make made best most very first time years year video videos episode part full official review shorts short live news world people really could should every still back know take down going new ever things thing much doing look watch inside life most need dont youre theyre heres whats cant wont how why who where official music trailer reaction '
+  + 'och att det som för med den till har inte ett var jag från eller kan när hur vad alla').split(' '));
+function ytTopicOf() {
+  if (YT.topicOf) return YT.topicOf;
+  const raw = r => { const s = r[2] + ' | ' + r[3]; for (const t of YT_TOPICS) if (t[3].test(s)) return t[0]; return null; };
+  const per = new Map(), by = new Map();
+  for (const r of YT.rows) { const t = raw(r); per.set(r, t); if (!r[3]) continue; let c = by.get(r[3]); if (!c) by.set(r[3], c = new Map()); c.set(t || '', (c.get(t || '') || 0) + 1); }
+  const chTop = new Map();
+  for (const [ch, c] of by) { let best = null, n = 0, tot = 0; for (const [t, k] of c) { tot += k; if (t && k > n) { best = t; n = k; } } if (best && n >= .3 * tot) chTop.set(ch, best); }
+  const f = new Map(); for (const r of YT.rows) f.set(r, per.get(r) || chTop.get(r[3]) || 'other');
+  return YT.topicOf = f;
+}
+function ytWords(rows, all, allN) {
+  const c = new Map(); let n = 0;
+  for (const r of rows) for (const w of new Set((r[2].toLowerCase().match(/[a-zåäöéü]{4,}/g) || []).filter(w => !YT_STOP.has(w)))) { c.set(w, (c.get(w) || 0) + 1); n++; }
+  if (!all) return {c, n};
+  return [...c].filter(([w, k]) => k >= 12).map(([w, k]) => [w, (k / n) / (((all.get(w) || 0) - k + 5) / Math.max(1, allN - n)) * Math.log(k + 1)]).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+}
+function ytInsights() {
+  if (YT.ins) return YT.ins;
+  const tOf = ytTopicOf(), rows = YT.rows, ys = [...new Set(rows.map(r => r[0].slice(0, 4)))].sort();
+  const firstY = new Map(), yrsOf = new Map(), chN = new Map();
+  for (const r of rows) { if (!r[3]) continue; const y = r[0].slice(0, 4); if (!firstY.has(r[3]) || y < firstY.get(r[3])) firstY.set(r[3], y); (yrsOf.get(r[3]) || yrsOf.set(r[3], new Set()).get(r[3])).add(y); chN.set(r[3], (chN.get(r[3]) || 0) + 1); }
+  const allW = ytWords(rows), byY = new Map(ys.map(y => [y, []])); for (const r of rows) byY.get(r[0].slice(0, 4)).push(r);
+  const years = ys.map(y => {
+    const l = byY.get(y), days = new Map(); for (const r of l) days.set(r[0].slice(0, 10), (days.get(r[0].slice(0, 10)) || 0) + 1);
+    const hours = Array(24).fill(0), topics = {}; let eve = 0, wkend = 0, nw = 0, withCh = 0;
+    for (const r of l) { const h = +r[0].slice(11, 13); hours[h]++; if (h >= 18) eve++; const wd = new Date(r[0].slice(0, 10) + 'T12:00Z').getUTCDay(); if (wd === 0 || wd === 6) wkend++; const t = tOf.get(r); topics[t] = (topics[t] || 0) + 1; if (r[3]) { withCh++; if (firstY.get(r[3]) === y) nw++; } }
+    const dv = [...days.values()].sort((a, b) => a - b), ch = ytChannels(l, 10);
+    return {y, l, n: l.length, days: days.size, median: dv[dv.length >> 1] || 0, perDay: l.length / Math.max(1, days.size), hours: hours.map(k => k / l.length), eve: eve / l.length, wkend: wkend / l.length,
+      topics: Object.fromEntries(Object.entries(topics).map(([k, v]) => [k, v / l.length])), ch, newShare: withCh ? nw / withCh : 0, words: ytWords(l, allW.c, allW.n).slice(0, 12), months: [...Array(12)].map((_, i) => l.filter(r => +r[0].slice(5, 7) === i + 1).length)};
+  });
+  // a full year is one with views in at least 10 months: partial years at the ends don't count in shifts
+  const full = years.filter(o => o.months.filter(Boolean).length >= 10), shifts = [], pct = x => Math.round(x * 100) + '%', TL = Object.fromEntries(YT_TOPICS.map(t => [t[0], t[1]]));
+  for (let i = 1; i < full.length; i++) {
+    const a = full[i - 1], b = full[i];
+    for (const t of YT_TOPICS.map(t => t[0])) { const x = a.topics[t] || 0, z = b.topics[t] || 0; if (Math.abs(z - x) >= .07 && (z >= 1.6 * x || x >= 1.6 * z)) shifts.push({y: b.y, size: Math.abs(z - x), text: `${TL[t][0].toLowerCase() + TL[t].slice(1)} ${z > x ? 'up' : 'down'} from ${pct(x)} to ${pct(z)} of what you watched`}); }
+    if (Math.abs(b.perDay / a.perDay - 1) >= .2) shifts.push({y: b.y, size: Math.abs(b.perDay / a.perDay - 1) / 3, text: `videos a day ${b.perDay > a.perDay ? 'up' : 'down'} from ${Math.round(a.perDay)} to ${Math.round(b.perDay)}`});
+    if (Math.abs(b.eve - a.eve) >= .08) shifts.push({y: b.y, size: Math.abs(b.eve - a.eve), text: `evening viewing ${b.eve > a.eve ? 'up' : 'down'} from ${pct(a.eve)} to ${pct(b.eve)}`});
+    if (i > 1 && Math.abs(b.newShare - a.newShare) >= .12) shifts.push({y: b.y, size: Math.abs(b.newShare - a.newShare) / 2, text: `views of channels new to you ${b.newShare > a.newShare ? 'up' : 'down'} from ${pct(a.newShare)} to ${pct(b.newShare)}`});
+  }
+  // what stayed the same: a measure whose full years all lie within a narrow band
+  const same = [], band = (f, w) => { const v = full.map(f); return v.length >= 3 && Math.max(...v) - Math.min(...v) <= w ? [Math.min(...v), Math.max(...v)] : null; };
+  let b;
+  if ((b = band(o => o.eve, .1))) same.push(`evenings, 18–24, carry ${pct(b[0])}–${pct(b[1])} of your viewing every year`);
+  if ((b = band(o => o.wkend, .08))) same.push(`weekends carry ${pct(b[0])}–${pct(b[1])}`);
+  const tail = full.slice(-Math.max(3, full.length - 2)); { const v = tail.map(o => o.median); if (Math.max(...v) - Math.min(...v) <= 6) same.push(`a typical day has ${Math.min(...v)}–${Math.max(...v)} videos, every year since ${tail[0].y}`); }
+  const along = [...yrsOf].filter(([, s]) => s.size >= Math.max(3, ys.length - 1)).map(([c]) => c).sort((a, c) => chN.get(c) - chN.get(a));
+  return YT.ins = {years, full, shifts, same, along, chN, firstY};
+}
+function renderYouTube(arg) {
+  const el = $('#v-youtube');
+  if (!YT.rows?.length) { el.innerHTML = `<h2>YouTube</h2><p class="mute">No YouTube history yet. Put the watch history from a Google Takeout (YouTube → history → watch history, HTML or JSON) in the Dropbox Inbox, or choose it on the Data page.</p>`; return; }
+  const I = ytInsights(), Y = arg && I.years.find(o => o.y === arg), pct = x => Math.round(x * 100) + '%';
+  const tBar = o => `<div class="ytst">${YT_TOPICS.map(t => (o.topics[t[0]] || 0) >= .005 ? `<i style="width:${(o.topics[t[0]] * 100).toFixed(1)}%;background:${t[2]}" title="${esc(t[1])} ${pct(o.topics[t[0]])}"></i>` : '').join('')}<i class="oth" style="flex:1" title="Other topics ${pct(o.topics.other || 0)}"></i></div>`;
+  const legend = `<div class="ytkey">${YT_TOPICS.map(t => `<span><i style="background:${t[2]}"></i>${esc(t[1])}</span>`).join('')}<span><i class="oth"></i>Other topics</span></div>`;
+  const hourRow = o => { const mx = Math.max(...I.years.flatMap(x => x.hours)); return `<div class="ythr"><a href="#/youtube/${o.y}">${o.y}</a>${o.hours.map((h, i) => `<i style="opacity:${(0.06 + .94 * h / mx).toFixed(2)}" title="${pad(i)}:00 · ${pct(h)}"></i>`).join('')}</div>`; };
+  const hourHead = `<div class="ythr ythd"><span></span>${[...Array(24)].map((_, i) => `<span>${i % 6 === 0 ? i : ''}</span>`).join('')}</div>`;
+  const nav = `<div class="wknav"><a href="#/youtube" class="${Y ? '' : 'on'}">All years</a>${I.years.map(o => `<a href="#/youtube/${o.y}" class="${Y === o ? 'on' : ''}">${o.y}</a>`).join('')}</div>`;
+  if (!Y) {
+    const sh = I.shifts.slice().sort((a, b) => a.y < b.y ? -1 : a.y > b.y ? 1 : b.size - a.size), byYs = [...new Set(sh.map(s => s.y))];
+    const favs = I.years.map(o => [o.y, o.ch[0]?.[0]]).filter(x => x[1]);
+    el.innerHTML = `<h2>YouTube over the years</h2>
+      <p class="mute"><small>${YT.rows.length.toLocaleString(LANG)} videos from ${esc(fmtDay(S.ytInfo.first.slice(0, 10), {day: 'numeric', month: 'short', year: 'numeric'}))} to ${esc(fmtDay(S.ytInfo.last.slice(0, 10), {day: 'numeric', month: 'short', year: 'numeric'}))}, from your Google Takeout. Topics come from words in titles and channel names; about ${pct(YT.rows.filter(r => ytTopicOf().get(r) === 'other').length / YT.rows.length)} fit none of them.</small></p>
+      ${nav}
+      <div class="card"><h3>Topics by year</h3>${I.years.map(o => `<div class="ytyr"><a href="#/youtube/${o.y}">${o.y}</a>${tBar(o)}<span class="mute">${o.n.toLocaleString(LANG)}</span></div>`).join('')}${legend}</div>
+      <div class="card"><h3>Shifts</h3><p class="mute"><small>Each full year against the year before. ${I.full.length < I.years.length ? `${I.years.filter(o => !I.full.includes(o)).map(o => o.y).join(' and ')} ${I.years.length - I.full.length > 1 ? 'are' : 'is'} left out: fewer than ten months.` : ''}</small></p>
+        ${byYs.length ? `<ol class="wkshifts">${byYs.map(y => `<li><a href="#/youtube/${y}"><b>${y}</b></a><span>${sh.filter(s => s.y === y).map(s => esc(s.text)).join(' · ')}</span></li>`).join('')}</ol>` : '<p class="mute">No large shifts.</p>'}
+        ${I.same.length ? `<p><b>What hasn't changed:</b> ${I.same.map(esc).join('; ')}.</p>` : ''}</div>
+      <div class="card"><h3>Words of the year</h3><p class="mute"><small>Words in titles that year far more than in other years.</small></p>${I.years.map(o => `<div class="ytw"><a href="#/youtube/${o.y}">${o.y}</a><span>${o.words.slice(0, 8).map(esc).join(', ') || '–'}</span></div>`).join('')}</div>
+      <div class="card"><h3>Channels</h3>
+        <p><b>${I.along.length}</b> channel${I.along.length === 1 ? '' : 's'} you watched in ${I.years.length - 1} or all ${I.years.length} years${I.along.length ? ': ' + I.along.slice(0, 12).map(esc).join(', ') + (I.along.length > 12 ? '…' : '') : ''}.</p>
+        <div class="ytw"><span class="mute">New</span><span>Share of each year's views from channels new to you that year: ${I.years.slice(1).map(o => `${o.y} ${pct(o.newShare)}`).join(' · ')}</span></div>
+        <div class="ytw"><span class="mute">Top</span><span>${favs.map(([y, c]) => `${y} ${esc(c)}`).join(' · ')}</span></div></div>
+      <div class="card"><h3>When you watch</h3><p class="mute"><small>Share of each year's videos by hour of day; darker is more.</small></p>${hourHead}${I.years.map(hourRow).join('')}
+        <div class="gtiles">${I.years.map(o => `<div><b>${Math.round(o.perDay)}</b><span>${o.y}: videos a day you watched · ${pct(o.eve)} evenings · ${pct(o.wkend)} weekends</span></div>`).join('')}</div></div>`;
+    return;
+  }
+  const avg = {}; for (const t of YT_TOPICS) avg[t[0]] = I.years.reduce((s, o) => s + (o.topics[t[0]] || 0), 0) / I.years.length;
+  const newCh = [...new Set(Y.l.map(r => r[3]).filter(c => c && I.firstY.get(c) === Y.y))].map(c => [c, Y.l.filter(r => r[3] === c).length]).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const mmax = Math.max(1, ...Y.months), cmax = Y.ch[0]?.[1] || 1, ysh = I.shifts.filter(s => s.y === Y.y);
+  el.innerHTML = `<h2>YouTube in ${Y.y}</h2>${nav}
+    <div class="gtiles"><div><b>${Y.n.toLocaleString(LANG)}</b><span>videos on ${Y.days} days</span></div><div><b>${Y.median}</b><span>on a typical day</span></div><div><b>${pct(Y.eve)}</b><span>in the evening</span></div><div><b>${pct(Y.newShare)}</b><span>from channels new to you</span></div></div>
+    ${ysh.length ? `<div class="card"><h3>Shifts from ${+Y.y - 1}</h3><p>${ysh.map(s => esc(s.text)).join(' · ')}</p></div>` : ''}
+    <div class="card"><h3>Month by month</h3><div class="wkbars">${Y.months.map((n, i) => `<div title="${MON[i]} ${n}"><i style="height:${(n / mmax * 100).toFixed(1)}%"></i><small>${MON[i].slice(0, 1)}</small></div>`).join('')}</div></div>
+    <div class="card"><h3>Topics</h3>${tBar(Y)}${YT_TOPICS.filter(t => (Y.topics[t[0]] || 0) >= .01).map(t => `<div class="grow"><span>${esc(t[1])}</span><div class="gbar"><i style="width:${(Y.topics[t[0]] * 100).toFixed(1)}%;background:${t[2]}"></i></div><span class="r">${pct(Y.topics[t[0]])} <small class="mute">· usually ${pct(avg[t[0]])}</small></span></div>`).join('')}</div>
+    <div class="card"><h3>Channels</h3>${Y.ch.map(([c, n]) => `<div class="grow"><span>${esc(c)}</span><div class="gbar"><i style="width:${(n / cmax * 100).toFixed(1)}%;background:#D85A30"></i></div><span class="r">${n}</span></div>`).join('')}
+      ${newCh.length ? `<p class="mute"><small>New to you this year: ${newCh.map(([c, n]) => `${esc(c)} (${n})`).join(', ')}</small></p>` : ''}</div>
+    <div class="card"><h3>Words of ${Y.y}</h3><p>${Y.words.map(esc).join(', ') || '–'}</p></div>
+    <div class="card"><h3>When you watched</h3>${hourHead}${hourRow(Y)}</div>`;
 }
 async function renderTrips() {
   const el = $('#v-trips'), by = new Map();
@@ -3269,7 +3388,7 @@ const YT = {rows: null, byDay: null};
 const ytHm = m => `${pad(Math.floor(m / 60))}:${pad(Math.floor(m % 60))}`;
 const YT_GAP = 30;            // minutes between two views that start a new session
 async function ytLoad() {
-  S.ytInfo = (await dbGet('meta', 'ytInfo')) || null; YT.byDay = null; YT.rows = null;
+  S.ytInfo = (await dbGet('meta', 'ytInfo')) || null; YT.byDay = null; YT.rows = null; YT.ins = YT.topicOf = null;
   if (!S.ytInfo) return;
   const rows = []; for (const y of S.ytInfo.years) rows.push(...((await dbGet('meta', 'yt:' + y)) || []));
   YT.rows = rows;
@@ -3290,7 +3409,7 @@ async function ytSave(rows, at) {
   const ts = rows.map(r => r[0]).sort();
   S.ytInfo = {years, n: rows.length, at, first: ts[0] || null, last: ts.at(-1) || null};
   await dbPut('meta', S.ytInfo, 'ytInfo');
-  YT.rows = rows; YT.byDay = null;
+  YT.rows = rows; YT.byDay = null; YT.ins = YT.topicOf = null;
 }
 // adds the views not seen before; returns how many were new
 async function ytMerge(views, at) {
