@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 158, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 159, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1365,13 +1365,13 @@ function lockScroll() {   // the day's summary on the phone is one screen: the p
 function daySegCount() { const n = $$('#dFeed > li').length; $('#dSegN').textContent = n ? ' · ' + n : ''; }
 function route() {
   const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube', 'browsing', 'photos'].includes(v) ? v : 'overview';
+  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube', 'browsing', 'photos', 'placeshops'].includes(v) ? v : 'overview';
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
   $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === (['coverage', 'shops', 'work', 'youtube', 'browsing', 'otd'].includes(view) ? 'insights' : view)));
   if (view === 'overview') renderOverview();
   if (view === 'day') { setDayTab(); S.dayDone = renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || todayStr())).then(daySegCount); }
   lockScroll();
-  $('#navMore')?.classList.toggle('on', ['search', 'data', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube', 'browsing', 'photos'].includes(view));
+  $('#navMore')?.classList.toggle('on', ['search', 'data', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube', 'browsing', 'photos', 'placeshops'].includes(view));
   if (view === 'month') S.monthDone = renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || todayStr()).slice(0, 7));
   if (view === 'places') renderPlaces();
   if (view === 'search') renderSearch();
@@ -1388,8 +1388,9 @@ function route() {
   if (view === 'insights') renderInsights();
   if (view === 'browsing') renderBrowsing(arg && /^\d{4}(-\d\d)?$/.test(arg) ? arg : null);
   if (view === 'photos') renderPhotos(); else PH.sel.clear();
+  if (view === 'placeshops') renderPlaceShops();
   if (view === 'youtube') renderYouTube(arg && /^\d{4}$/.test(arg) ? arg : null);
-  $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); if (view === 'groceries' && a.dataset.v === 'month') a.classList.add('on'); if ((view === 'otd' || view === 'trips') && a.dataset.v === 'overview') a.classList.add('on'); });
+  $$('#top nav a').forEach(a => { if ((view === 'cleanup' || view === 'placeshops') && a.dataset.v === 'places') a.classList.add('on'); if (view === 'groceries' && a.dataset.v === 'month') a.classList.add('on'); if ((view === 'otd' || view === 'trips') && a.dataset.v === 'overview') a.classList.add('on'); });
   window.scrollTo(0, 0);
 }
 const go = h => { if (location.hash === h) route(); else location.hash = h; };
@@ -2429,6 +2430,131 @@ function phMoveTime(its) {
       if (its.some(i => !phOwn(i))) flickrPts();
       closeModal(); toast(`Moved ${its.length} by ${m > 0 ? '+' : '−'}${Math.floor(Math.abs(m) / 60)} h ${Math.abs(m) % 60} min`); renderPhotos(true); };
   });
+}
+
+// ---------------------------------------------------------------- Place your shops: one decision per shop places all its purchases
+// Payments have a date but no time, so a purchase links only when a visit that day has the shop's name. Here the days you paid a shop
+// are compared with the places you were on them: a place you were at far more often than usual on those days is most likely the shop.
+const SQ = {tab: 'todo', more: 0, data: null, busy: false};
+const sqKey = it => geoKeyFor(it.title) || shopKey(it.title);
+const sqAddr = (name, key) => /\d/.test(name) && !shopKey(name).split(' ').some(w => w.length >= 3 && key.split(' ').includes(w));
+const sqPerson = g => /^[A-ZÅÄÖ][a-zåäöé]+ (?:[A-ZÅÄÖ][a-zåäöé]+ )?[A-ZÅÄÖ][a-zåäöé]+$/.test(g.title.trim()) && g.n >= 3 && g.round >= .8 && !g.shopCat;   // a name, round sums, never a shop's category
+async function sqBuild(onProg) {
+  const groups = new Map();
+  for (const it of S.items.values()) {
+    const st = txMapState(it, null); if (!['open', 'notrack', 'placed', 'none'].includes(st) || (st === 'none' && !S.shopGeo?.[sqKey(it)]?.none)) continue;
+    if (S.offDay?.has(it.id)) continue;
+    const k = sqKey(it); if (!k) continue;
+    const g = groups.get(k) || groups.set(k, {k, title: nm(it), n: 0, open: 0, kr: 0, days: new Set(), y0: it.day, y1: it.day}).get(k);
+    g.n++; g.kr += amountOf(it); g.rn = (g.rn || 0) + (amountOf(it) % 10 === 0 ? 1 : 0); g.round = g.rn / g.n;
+    if (/livsmedel|restaurang|lunch|café|kläder|bil|apotek|hem|elektronik|musik|bok|sport|kultur/i.test(it.meta?.Category || '')) g.shopCat = true; if (st === 'open') { g.open++; g.days.add(it.day); } if (it.day < g.y0) g.y0 = it.day; if (it.day > g.y1) g.y1 = it.day;
+  }
+  // where you were on each of those days, and how often each place turns up on days in general
+  const days = [...new Set([...groups.values()].flatMap(g => [...g.days]))], at = new Map(), base = new Map();
+  let i = 0;
+  for (const d of days) { const rec = await dbGet('days', d); if (++i % 400 === 0) onProg?.(i, days.length);
+    const ps = rec ? [...new Set(dayVisitsOf(rec).map(v => rootOf(v.pid)))].filter(p => { const c = placeCatOwn(S.places.get(p)); return c !== 'home' && c !== 'work'; }) : [];
+    at.set(d, ps); for (const p of ps) base.set(p, (base.get(p) || 0) + 1); }
+  const N = Math.max(1, days.length);
+  for (const g of groups.values()) {
+    const c = new Map(); for (const d of g.days) for (const p of at.get(d) || []) c.set(p, (c.get(p) || 0) + 1);
+    const m = g.days.size;
+    g.cands = [...c].map(([p, x]) => ({p, x, share: x / m, lift: (x / m) / ((base.get(p) || 1) / N)})).filter(o => o.x >= Math.max(2, m * .15) && o.lift > 2.5).sort((a, b) => b.lift * b.x - a.lift * a.x).slice(0, 4);
+    g.named = [...S.places.values()].filter(q => !q.alias && q.ll && rootOf(q.id) === q.id && shopKey(placeName(q.id)).startsWith(g.k.split(' ')[0]) && g.k.split(' ')[0].length >= 3).map(q => q.id);
+  }
+  return [...groups.values()];
+}
+function sqState(g) { const s = S.shopGeo?.[g.k]; return s?.none ? 'none' : s?.many ? 'many' : s?.ll ? 'done' : 'todo'; }
+async function renderPlaceShops(refresh) {
+  const el = $('#v-placeshops');
+  if (!SQ.data || refresh) { if (SQ.busy) return; SQ.busy = true; el.innerHTML = '<h2>Place your shops</h2><p class="mute">Comparing the days you paid each shop with where you were…</p>';
+    try { SQ.data = await sqBuild((a, b) => { const p = $('#v-placeshops p'); if (p) p.textContent = `Comparing the days you paid each shop with where you were… ${Math.round(a / b * 100)} %`; }); } finally { SQ.busy = false; } }
+  const all = SQ.data, cnt = {todo: 0, many: 0, none: 0, done: 0}; for (const g of all) cnt[sqState(g)]++;
+  const tot = all.filter(g => sqState(g) === 'todo').reduce((t, g) => t + g.n, 0);
+  const list = all.filter(g => sqState(g) === SQ.tab).sort((a, b) => b.n - a.n), lim = 20 + SQ.more;
+  const tab = (k, l) => `<a class="${SQ.tab === k ? 'on' : ''}" data-tab="${k}">${l} ${cnt[k].toLocaleString(LANG)}</a>`;
+  const yrs = g => g.y0.slice(0, 4) === g.y1.slice(0, 4) ? g.y0.slice(0, 4) : g.y0.slice(0, 4) + '–' + g.y1.slice(0, 4);
+  const top = new Map(); for (const x of all) if (x.cands[0]) (top.get(x.cands[0].p) || top.set(x.cands[0].p, []).get(x.cands[0].p)).push(x.title);   // one address the best match for several shops: a shopping centre
+  const card = g => {
+    const c = g.cands[0], cn = c && placeName(c.p), others = c ? (top.get(c.p) || []).filter(t => t !== g.title) : [], addr = c && !others.length && sqAddr(cn, g.k), many = g.named.length >= 2 && g.named.some(a => g.named.some(b => hav(S.places.get(a).ll, S.places.get(b).ll) > 1500));
+    const st = sqState(g), s = S.shopGeo?.[g.k];
+    let ev, btns;
+    if (st === 'done') { ev = `Placed${s.name ? ' at ' + esc(s.name) : ''}. Its purchases are linked to your visits there, or shown at that spot on days without one.`; btns = `<button data-act="map">Move…</button><button data-act="many">Several branches…</button><button data-act="none">Not a place</button>`; }
+    else if (st === 'none') { ev = 'Marked as not a place: online, a bill or a person.'; btns = `<button data-act="undo">It is a place</button>`; }
+    else if (st === 'many') { ev = `Several branches${s.branches?.length ? ': ' + s.branches.map(p => esc(placeName(p))).join(', ') : ''}. Each purchase goes to the branch you were at, or passed, that day.`; btns = `<button class="primary" data-act="many">Branches…</button><button data-act="undo">One place after all</button>`; }
+    else if (c) { ev = `On ${Math.round(c.share * 100)} % of the days you paid ${esc(g.title)} you were at <b>${esc(cn)}</b>, ${c.lift >= 10 ? Math.round(c.lift) : c.lift.toFixed(1)}× more often than usual.${addr ? ' Google only knows it by its address.' : others.length && sqAddr(cn, g.k) ? ` It's also where you paid ${others.slice(0, 3).map(esc).join(', ')}${others.length > 3 ? ' and more' : ''}: probably a shopping centre, so it keeps its name.` : ''}${g.cands.length > 1 ? ` <span class="mute">Also: ${g.cands.slice(1).map(o => esc(placeName(o.p)) + ' ' + Math.round(o.share * 100) + ' %').join(', ')}.</span>` : ''}`;
+      btns = `<button class="primary" data-act="take" data-p="${esc(c.p)}" data-ren="${addr ? 1 : ''}">${addr ? `Rename to ${esc(g.title)} and place here` : `It's ${esc(cn)}`}</button><button data-act="map">Another place…</button>${many ? '<button data-act="many">Several branches…</button>' : ''}<button data-act="none">Not a place</button>`; }
+    else if (sqPerson(g)) { ev = 'Looks like payments to a person, with no pattern in where you were.'; btns = `<button class="primary" data-act="none">Not a place</button><button data-act="map">Place on map…</button>`; }
+    else { ev = !g.open ? 'All on days without a timeline. Place the shop once and every purchase goes to that spot.' : many ? `You've been at ${g.named.length} places with this name. If they're branches, each purchase can go to the one you were at that day.` : 'No visit stands out on those days: Google may never have seen you stop. Place the shop once and every purchase goes to that spot.';
+      btns = `<button class="primary" data-act="${many ? 'many' : 'map'}">${many ? 'Several branches…' : 'Place on map…'}</button>${many ? '<button data-act="map">One place…</button>' : ''}<button data-act="none">Not a place</button>`; }
+    const pts = [...g.cands.map(o => o.p), ...(st === 'todo' && !c ? g.named : [])].filter((p, i, a) => a.indexOf(p) === i && S.places.get(p)?.ll).slice(0, 8);
+    return `<div class="sqC" data-k="${esc(g.k)}"><div><div class="sqT"><b>${esc(g.title)}</b> <span class="mute">· ${g.n.toLocaleString(LANG)} purchase${g.n > 1 ? 's' : ''} · ${yrs(g)} · ${Math.round(g.kr).toLocaleString(LANG)} kr</span></div>
+      <p class="sqE">${ev}</p><div class="btns">${btns}</div></div><div class="sqM" data-pts="${esc(JSON.stringify(pts.map(p => [S.places.get(p).ll, placeName(p), p === c?.p ? 1 : 0])))}"></div></div>`; };
+  el.innerHTML = `<h2>Place your shops</h2>
+    <p class="mute"><small>${tot.toLocaleString(LANG)} purchases still without a place, from ${cnt.todo.toLocaleString(LANG)} shops. One decision places all of a shop's purchases: they're linked to your visits there, and stops in your GPS track near it become visits. Biggest first.</small></p>
+    <div class="wknav">${tab('todo', 'To place')}${tab('many', 'Several branches')}${tab('none', 'Not a place')}${tab('done', 'Placed')}<span class="phSp"></span><a data-act="refresh">Refresh</a></div>
+    ${list.slice(0, lim).map(card).join('') || '<p class="mute">Nothing here.</p>'}
+    ${list.length > lim ? `<p><button data-act="more">Show more (${list.length - lim} left)</button></p>` : ''}`;
+  // small maps, drawn as they come into view
+  const io = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { io.unobserve(e.target); const pts = JSON.parse(e.target.dataset.pts || '[]');
+    if (!pts.length) { e.target.innerHTML = '<span class="mute"><small>no place to show</small></span>'; continue; }
+    const acc = getComputedStyle(document.documentElement).getPropertyValue('--acc').trim() || '#2563eb';
+    const m = L.map(e.target, {zoomControl: false, attributionControl: false, dragging: true, scrollWheelZoom: false}); tiles().addTo(m);
+    for (const [ll, n, hit] of pts) L.circleMarker(ll, {radius: hit ? 8 : 5, color: hit ? acc : '#888', weight: 2, fillOpacity: hit ? .8 : .4}).bindTooltip(esc(n)).addTo(m);
+    pts.length > 1 ? m.fitBounds(pts.map(x => x[0]), {padding: [18, 18], maxZoom: 15}) : m.setView(pts[0][0], 15); } }, {rootMargin: '300px'});
+  $$('.sqM', el).forEach(x => io.observe(x));
+  el.onclick = async e => {
+    const t = e.target.closest('[data-tab]'); if (t) { SQ.tab = t.dataset.tab; SQ.more = 0; return renderPlaceShops(); }
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    if (b.dataset.act === 'refresh') return renderPlaceShops(true);
+    if (b.dataset.act === 'more') { SQ.more += 20; return renderPlaceShops(); }
+    const g = SQ.data.find(x => x.k === b.closest('[data-k]')?.dataset.k); if (!g) return;
+    const its = () => [...S.items.values()].filter(o => o.kind === 'transaction' && sqKey(o) === g.k);
+    const saveMeta = async () => { geoKeyCache.clear(); await dbPut('meta', S.shopGeo, 'shopGeo'); indexItems(); };
+    switch (b.dataset.act) {
+      case 'take': { const p = S.places.get(b.dataset.p); if (!p?.ll) return;
+        if (b.dataset.ren) { p.name = g.title; await dbPut('places', p); nameCatCache.clear(); computeEff(); }
+        b.disabled = true; b.textContent = 'Placing…';
+        const [msg] = await saveShopGeo({title: g.title, key: g.k, pick: p.ll}); const n = await applyGeo(o => geoKeyFor(o.title) === g.k);
+        toast(`${b.dataset.ren ? `Renamed to ${g.title} · ` : ''}${msg}${n ? ` · ${n} purchase${n > 1 ? 's' : ''} linked to visits` : ''}`, 6000); return renderPlaceShops(); }
+      case 'map': return openGeoPicker({title: g.title, key: g.k, n: g.n, near: g.cands.map(o => S.places.get(o.p)?.ll).filter(Boolean)});
+      case 'none': S.shopGeo[g.k] = {none: true}; await saveMeta(); toast(`${g.title}: not a place`); return renderPlaceShops();
+      case 'undo': { const r = S.shopGeo[g.k]; if (r?.many) await sqBranchUndo(g); delete S.shopGeo[g.k]; await saveMeta(); return renderPlaceShops(); }
+      case 'many': return sqBranches(g);
+    }
+  };
+}
+// a chain: you tick its branches once; each purchase then goes to the branch you were at that day, or the one your track passed closest
+function sqBranches(g) {
+  const cur = new Set(S.shopGeo?.[g.k]?.branches || []), opts = [...new Set([...g.cands.map(o => o.p), ...g.named, ...cur])].filter(p => S.places.get(p)?.ll);
+  modal(`<h2>Branches of “${esc(g.title)}”</h2><p class="mute"><small>Tick the places that are ${esc(g.title)}. Each purchase goes to the branch you visited that day; with no visit, to one your GPS track passed within ${SQ_PASS} m. A branch missing here: find it on the map with “Place on map” for a single purchase.</small></p>
+    <div class="sqBr">${opts.map(p => `<label class="chk"><input type="checkbox" value="${esc(p)}" ${cur.has(p) || (!cur.size && shopKey(placeName(p)).startsWith(g.k.split(' ')[0])) ? 'checked' : ''}> ${esc(placeName(p))} <span class="mute"><small>${esc(S.places.get(p).g?.street || '')} · ${(S.places.get(p).days?.length || 0)} days</small></span></label>`).join('') || '<p class="mute">No places with this name yet.</p>'}</div>
+    <div class="btns"><button class="primary" id="sbGo">Save and place purchases</button><button id="sbNo">Cancel</button></div>`, b => {
+    $('#sbNo', b).onclick = closeModal;
+    $('#sbGo', b).onclick = async () => { const br = $$('input:checked', b).map(x => x.value); if (!br.length) return toast('Tick at least one branch');
+      $('#sbGo', b).disabled = true; $('#sbGo', b).textContent = 'Placing…';
+      if (S.shopGeo[g.k]?.ll) await unplaceGeo(o => o.llSrc !== 'manual' && geoKeyFor(o.title) === g.k);
+      S.shopGeo[g.k] = {many: true, branches: br, name: ''}; geoKeyCache.clear(); await dbPut('meta', S.shopGeo, 'shopGeo');
+      const r = await sqBranchApply(g); indexItems(); closeModal(); toast(`${g.title}: ${r.link} linked to a branch visit${r.pass ? ` · ${r.pass} placed at a branch your track passed` : ''}${r.left ? ` · ${r.left} left` : ''}`, 7000); renderPlaceShops(); };
+  });
+}
+const SQ_PASS = 300;
+async function sqBranchApply(g) {
+  const br = (S.shopGeo[g.k]?.branches || []).map(p => S.places.get(p)).filter(p => p?.ll), r = {link: 0, pass: 0, left: 0};
+  for (const it of [...S.items.values()].filter(o => o.kind === 'transaction' && sqKey(o) === g.k && !o.pid && o.link !== 'none' && !(o.llSrc === 'manual' && o.ll))) {
+    const rec = await dbGet('days', it.day); if (!rec) { r.left++; continue; }
+    const vis = dayVisitsOf(rec), v = vis.find(v => br.some(p => rootOf(v.pid) === rootOf(p.id) || (S.places.get(v.pid)?.ll && hav(S.places.get(v.pid).ll, p.ll) <= GEO_R)));
+    if (v) { linkItem(it, rootOf(v.pid), 'geo', vis); it.linkWhy = `a branch of ${g.title} you were at that day`; it.updated = Date.now(); await dbPut('items', it); r.link++; continue; }
+    let best = null; for (const p of br) for (const q of rec.p || []) { const d = hav([q[0], q[1]], p.ll); if (d <= SQ_PASS && (!best || d < best.d)) best = {p, d}; }
+    if (best) { it.ll = best.p.ll; it.llSrc = 'manual'; it.brOf = g.k; it.updated = Date.now(); await dbPut('items', it); r.pass++; } else r.left++;
+  }
+  if (r.pass) await applyGeo(o => o.brOf === g.k);
+  return r;
+}
+async function sqBranchUndo(g) {   // back to one place: the purchases placed from the branches lose that spot
+  await unplaceGeo(o => o.brOf === g.k);
+  for (const it of S.items.values()) if (it.brOf === g.k) { if (it.llSrc === 'manual') { it.ll = null; it.llSrc = null; } delete it.brOf; await dbPut('items', it); }
+  for (const it of S.items.values()) if (it.kind === 'transaction' && sqKey(it) === g.k && it.link === 'geo' && /a branch of/.test(it.linkWhy || '')) { unlinkItem(it); delete it.link; await dbPut('items', it); }
 }
 
 function renderYouTube(arg) {
@@ -7468,7 +7594,7 @@ function renderPlaces() {
   if (PS.sel && !all.some(p => p.id === PS.sel)) PS.sel = null;
   const sugg = mergeSuggestions().length, nph = S.phantomIds?.size || 0;
   const hasPh = Object.keys(S.pp || {}).length > 0, phOn = hasPh && S.settings.ppMap;
-  $('#pTools').innerHTML = `<a href="#/cleanup"><button>🧹 Clean up places${sugg || nph ? ` (${[nph ? nph + ' at the wrong spot' : '', sugg ? sugg + ' suggestions' : ''].filter(Boolean).join(', ')})` : ''}</button></a>`
+  $('#pTools').innerHTML = `<a href="#/placeshops"><button>🏪 Place your shops</button></a><a href="#/cleanup"><button>🧹 Clean up places${sugg || nph ? ` (${[nph ? nph + ' at the wrong spot' : '', sugg ? sugg + ' suggestions' : ''].filter(Boolean).join(', ')})` : ''}</button></a>`
     + (hasPh ? ` <button id="pPh" class="${phOn ? 'on' : ''}" title="Show where your photos were taken: one purple dot for each group of photos taken close together">📷 Photos${phOn ? ' · on' : ''}</button>` : '');
   if (hasPh) $('#pPh').onclick = async () => { S.settings.ppMap = !S.settings.ppMap; await dbPut('meta', S.settings, 'settings'); renderPlaces(); };
   // themes, then the kinds of the chosen theme

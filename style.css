@@ -1030,3 +1030,11 @@ a.inscard h3{margin:0 0 .3em}a.inscard p{margin:.2em 0}
 .phBar{position:sticky;bottom:.6em;margin-top:1em;display:flex;flex-wrap:wrap;gap:.4em;align-items:center;padding:.6em .8em;border:1px solid var(--line);border-radius:12px;background:var(--panel);box-shadow:0 4px 16px rgba(0,0,0,.12)}
 #v-photos .lnk{background:none;border:0;color:var(--acc);padding:0 .2em;cursor:pointer;box-shadow:none}
 @media (min-width:901px){#top nav{flex-shrink:0}#top .hud{flex-shrink:1;min-width:0;overflow:hidden;text-overflow:ellipsis}}
+/* Place your shops */
+.sqC{display:grid;grid-template-columns:minmax(0,1fr) 190px;gap:1em;padding:.8em 1em;margin:.6em 0;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.sqT{font-size:1.02em}
+.sqE{margin:.35em 0 .6em;font-size:.9em;line-height:1.5}
+.sqC .btns{display:flex;flex-wrap:wrap;gap:.4em;margin:0}
+.sqM{min-height:120px;border-radius:8px;overflow:hidden;background:var(--bg);display:flex;align-items:center;justify-content:center}
+.sqBr{display:flex;flex-direction:column;gap:.3em;max-height:50vh;overflow:auto;margin:.6em 0}
+@media (max-width:640px){.sqC{grid-template-columns:1fr}.sqM{min-height:140px}}
