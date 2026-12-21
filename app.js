@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 155, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 156, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -1209,7 +1209,7 @@ async function analyzeFiles(files, ctxDay) {
         let ex = null; try { ex = await exifr.parse(f, {tiff: true, exif: true, gps: true}); } catch {}
         const dt = ex && (ex.DateTimeOriginal || ex.CreateDate || ex.ModifyDate);
         const t = dt instanceof Date && !isNaN(dt) ? wallFromDate(dt) : timeFromName(f.name);
-        out.push({file: f, kind: 'photo', t: t || fallback(f), sure: !!t, title: '', ll: ex && isFinite(ex.latitude) ? [ex.latitude, ex.longitude] : null,
+        out.push({file: f, kind: 'photo', t: t || fallback(f), sure: !!t, from: dt instanceof Date && !isNaN(dt) ? 'photo' : t ? 'name' : 'file', title: '', ll: ex && isFinite(ex.latitude) ? [ex.latitude, ex.longitude] : null,
           meta: ex ? Object.fromEntries([['Camera', [ex.Make, ex.Model].filter(Boolean).join(' ')]].filter(x => x[1])) : {}});
       } else if (k === 'email') {
         const e = parseEml(await f.text());
@@ -1251,6 +1251,7 @@ async function saveCandidates(cands, keepOriginal, onProg) {
     const it = {id: c.id || uid(), kind: c.kind, t: c.t, t2: c.t2 || null, allDay: !!c.allDay, title: c.title || '', text: c.text || '', tags: c.tags || [], url: c.url || '',
       ll: c.ll || null, llSrc: c.ll ? 'file' : null, meta: c.meta || {}, created: Date.now(), src: 'import'};
     if (c.ord != null) it.ord = c.ord;
+    if (c.from) it.dateFrom = c.from;   // where the time came from: the photo itself, its file name, or only the file's date
     const old = S.items.get(it.id);
     if (old && (old.pid || old.link === 'none')) Object.assign(it, {pid: old.pid, link: old.link, linkWhy: old.linkWhy, t: old.t, allDay: old.allDay, ll: old.ll, llSrc: old.llSrc, created: old.created});
     if (old?.rt) Object.assign(it, {rt: old.rt, rcpt: old.rcpt, t: old.pid ? old.t : old.rt, allDay: false});
@@ -1364,13 +1365,13 @@ function lockScroll() {   // the day's summary on the phone is one screen: the p
 function daySegCount() { const n = $$('#dFeed > li').length; $('#dSegN').textContent = n ? ' · ' + n : ''; }
 function route() {
   const [v, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube', 'browsing'].includes(v) ? v : 'overview';
+  const view = ['overview', 'day', 'month', 'places', 'search', 'data', 'review', 'cleanup', 'groceries', 'otd', 'trips', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube', 'browsing', 'photos'].includes(v) ? v : 'overview';
   $$('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + view));
   $$('#top nav a').forEach(a => a.classList.toggle('on', a.dataset.v === (['coverage', 'shops', 'work', 'youtube', 'browsing', 'otd'].includes(view) ? 'insights' : view)));
   if (view === 'overview') renderOverview();
   if (view === 'day') { setDayTab(); S.dayDone = renderDay(arg && /^\d{4}-\d\d-\d\d$/.test(arg) ? arg : (S.day || todayStr())).then(daySegCount); }
   lockScroll();
-  $('#navMore')?.classList.toggle('on', ['search', 'data', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube', 'browsing'].includes(view));
+  $('#navMore')?.classList.toggle('on', ['search', 'data', 'spend', 'coverage', 'shops', 'work', 'insights', 'youtube', 'browsing', 'photos'].includes(view));
   if (view === 'month') S.monthDone = renderMonth(arg && /^\d{4}-\d\d$/.test(arg) ? arg : (S.day || todayStr()).slice(0, 7));
   if (view === 'places') renderPlaces();
   if (view === 'search') renderSearch();
@@ -1386,6 +1387,7 @@ function route() {
   if (view === 'spend') renderSpend(arg);
   if (view === 'insights') renderInsights();
   if (view === 'browsing') renderBrowsing(arg && /^\d{4}(-\d\d)?$/.test(arg) ? arg : null);
+  if (view === 'photos') renderPhotos(); else PH.sel.clear();
   if (view === 'youtube') renderYouTube(arg && /^\d{4}$/.test(arg) ? arg : null);
   $$('#top nav a').forEach(a => { if (view === 'cleanup' && a.dataset.v === 'places') a.classList.add('on'); if (view === 'groceries' && a.dataset.v === 'month') a.classList.add('on'); if ((view === 'otd' || view === 'trips') && a.dataset.v === 'overview') a.classList.add('on'); });
   window.scrollTo(0, 0);
@@ -2323,6 +2325,112 @@ function ytInsights() {
   const along = [...yrsOf].filter(([, s]) => s.size >= Math.max(3, ys.length - 1)).map(([c]) => c).sort((a, c) => chN.get(c) - chN.get(a));
   return YT.ins = {years, full, shifts, same, along, chN, firstY};
 }
+// ---------------------------------------------------------------- Photos: every photo and video you added, to check and fix many at once
+const PH = {src: 'all', y: null, chk: null, sel: new Set(), selMode: false, more: 0, clock: new Map(), clockDone: false, clockRun: false};
+const phAll = () => [...S.items.values()].filter(i => i.kind === 'photo' || i.kind === 'video').sort((a, b) => a.t < b.t ? 1 : a.t > b.t ? -1 : 0);
+const phOwn = i => i.src !== 'flickr';
+const phUnsent = i => typeof SY !== 'undefined' && SY.on && SY.st && phOwn(i) && ['thumb', 'view', 'blob'].some(f => i[f] && !SY.st.sent?.[i[f]]);
+function phDupes(all) {   // the same photo twice: same minute and same file size, or the same minute from your files and from Flickr
+  const by = new Map(), out = new Set();
+  for (const i of all) if (i.kind === 'photo' && !i.allDay) { const k = i.t.slice(0, 16); by.has(k) ? by.get(k).push(i) : by.set(k, [i]); }
+  for (const g of by.values()) if (g.length > 1) for (const a of g) if (g.some(b => b !== a && ((a.size && a.size === b.size) || phOwn(a) !== phOwn(b)))) out.add(a.id);
+  return out;
+}
+const PH_CHK = [
+  ['noll', 'No location', i => !i.ll],
+  ['name', 'Date not from the camera', i => phOwn(i) && i.kind === 'photo' && (i.dateFrom ? i.dateFrom !== 'photo' : !i.meta?.Camera)],
+  ['clock', 'Camera clock off', i => PH.clock.has(i.id)],
+  ['unsent', 'Not in Dropbox yet', phUnsent],
+  ['dupe', 'Possible duplicates', (i, d) => d.has(i.id)]];
+async function phClockScan() {   // where each photo was taken against where the timeline has you then: once, in the background
+  if (PH.clockRun || PH.clockDone) return; PH.clockRun = true;
+  try { for (const i of phAll()) if (i.ll && !i.allDay && !i.clockOk && (i.src === 'flickr' || i.llSrc === 'file')) { const c = await flickrClock(i); if (c) PH.clock.set(i.id, c); } }
+  finally { PH.clockRun = false; PH.clockDone = true; }
+  if (location.hash.startsWith('#/photos')) renderPhotos(true);
+}
+function renderPhotos(keep) {
+  const el = $('#v-photos'), all = phAll();
+  if (!all.length) { el.innerHTML = `<h2>Photos</h2><p class="mute">No photos yet. Add them with + on a day, put them in the Dropbox Inbox, or add a Flickr album on the Data page.</p>`; return; }
+  const y0 = keep ? window.scrollY : 0;
+  const dup = phDupes(all), own = all.filter(phOwn), fl = all.length - own.length;
+  const bySrc = i => PH.src === 'all' || (PH.src === 'own' ? phOwn(i) : PH.src === 'flickr' ? !phOwn(i) : i.kind === 'video');
+  const pool = all.filter(bySrc), years = [...new Set(pool.map(i => i.day.slice(0, 4)))];
+  if (PH.y && !years.includes(PH.y)) PH.y = null;
+  const inY = pool.filter(i => !PH.y || i.day.startsWith(PH.y));
+  const chk = PH_CHK.find(c => c[0] === PH.chk), list = chk ? inY.filter(i => chk[2](i, dup)) : inY;
+  const months = []; for (const i of list) { const m = i.day.slice(0, 7); if (months.at(-1)?.m !== m) months.push({m, l: []}); months.at(-1).l.push(i); }
+  const chip = (on, attr, txt) => `<a class="${on ? 'on' : ''}" ${attr}>${txt}</a>`;
+  const shown = months.slice(0, PH.more || 24);
+  const tile = i => {
+    const b = [i.kind === 'video' ? '<i title="Video">▶</i>' : '', !phOwn(i) ? '<i title="From Flickr">f</i>' : '', !i.ll ? '<i title="No location">⌀</i>' : '',
+      PH.clock.has(i.id) ? '<i title="Camera clock off">🕒</i>' : PH_CHK[1][2](i) ? '<i title="Date not from the camera">?</i>' : ''].join('');
+    return `<button class="phT${PH.sel.has(i.id) ? ' sel' : ''}" data-ph="${esc(i.id)}" title="${esc(fmtDay(i.day, {day: 'numeric', month: 'short', year: 'numeric'}) + (i.allDay ? '' : ' ' + hm(i.t)) + (nm(i) ? ' · ' + nm(i) : ''))}">${i.thumb ? `<img data-th="${esc(i.thumb)}" alt="">` : `<span class="phNo">${i.kind === 'video' ? '🎬' : '📷'}</span>`}${b ? `<span class="phB">${b}</span>` : ''}${PH.sel.has(i.id) ? '<span class="phOk">✓</span>' : ''}</button>`; };
+  el.innerHTML = `<h2>Photos</h2>
+    <p class="mute"><small>${all.length.toLocaleString(LANG)} ${all.length === 1 ? (all[0].kind === 'video' ? 'video' : 'photo') : all.some(i => i.kind === 'video') ? 'photos and videos' : 'photos'}${fl ? ` · ${own.length.toLocaleString(LANG)} added by you` : ''}<span id="phMB"></span>${fl ? ` · ${fl.toLocaleString(LANG)} from Flickr` : ''}</small></p>
+    <div class="wknav">${chip(PH.src === 'all', 'data-src="all"', 'All')}${fl ? chip(PH.src === 'own', 'data-src="own"', 'Added by you') + chip(PH.src === 'flickr', 'data-src="flickr"', 'Flickr') : ''}${all.some(i => i.kind === 'video') ? chip(PH.src === 'video', 'data-src="video"', 'Videos') : ''}<span class="phSp"></span>${years.length > 1 ? chip(!PH.y, 'data-y=""', 'All years') + years.map(y => chip(PH.y === y, `data-y="${y}"`, y)).join('') : ''}</div>
+    <div class="wknav phChk"><span class="mute"><small>Needs a look:</small></span>${PH_CHK.map(c => { const n = c[0] === 'clock' && !PH.clockDone ? null : inY.filter(i => c[2](i, dup)).length;
+      return n === 0 && PH.chk !== c[0] ? '' : chip(PH.chk === c[0], `data-chk="${c[0]}"`, `${esc(c[1])} ${n == null ? '…' : n.toLocaleString(LANG)}`); }).join('') || '<span class="mute"><small>nothing</small></span>'}</div>
+    <div class="phBar0"><span class="mute"><small>${list.length.toLocaleString(LANG)} shown${PH.selMode || PH.sel.size ? ' · tap photos to select them' : ''}</small></span><button id="phSelM" class="${PH.selMode ? 'on' : ''}">${PH.selMode ? 'Done selecting' : 'Select'}</button></div>
+    ${shown.map(g => `<div class="phM"><a href="#/month/${g.m}">${esc(fmtDay(g.m + '-01', {month: 'long', year: 'numeric'}))}</a> <span class="mute">${g.l.length}</span>${PH.selMode ? `<button class="lnk" data-selm="${g.m}">${g.l.every(i => PH.sel.has(i.id)) ? 'Clear month' : 'Select month'}</button>` : ''}</div>
+      <div class="phG">${g.l.map(tile).join('')}</div>`).join('')}
+    ${months.length > shown.length ? `<p><button id="phMore">Show more months (${months.length - shown.length} left)</button></p>` : ''}
+    ${PH.sel.size ? `<div class="phBar"><b>${PH.sel.size} selected</b><button id="phTime">Move time…</button><button id="phLoc">Location from timeline</button><button id="phTag">Add tag…</button>${PH.sel.size === 1 ? '<button id="phDay">Open day</button>' : ''}<button class="lnk" id="phClr">Clear</button><span class="phSp"></span><button class="danger" id="phDel">Delete</button></div>` : ''}`;
+  const io = new IntersectionObserver(async es => { for (const e of es) if (e.isIntersecting) { io.unobserve(e.target); e.target.src = await blobURL(e.target.dataset.th) || ''; } }, {rootMargin: '400px'});
+  $$('img[data-th]', el).forEach(im => io.observe(im));
+  (async () => { let b = 0; for (const i of own) for (const f of ['thumb', 'view', 'blob']) if (i[f] && !/^https/.test(i[f])) b += (await dbGet('blobs', i[f]))?.size || 0;
+    const s = $('#phMB', el); if (s && b) s.textContent = ` (${b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB'} on this device)`; })();
+  if (keep) window.scrollTo(0, y0);
+  phClockScan();
+  el.onclick = async e => {
+    const a = e.target.closest('[data-src],[data-y],[data-chk]');
+    if (a) { if (a.dataset.src) PH.src = a.dataset.src; if (a.dataset.y != null) PH.y = a.dataset.y || null; if (a.dataset.chk) PH.chk = PH.chk === a.dataset.chk ? null : a.dataset.chk; PH.more = 0; return renderPhotos(); }
+    const t = e.target.closest('[data-ph]');
+    if (t) { const id = t.dataset.ph;
+      if (!PH.selMode && !PH.sel.size) return openItem(id);
+      PH.sel.has(id) ? PH.sel.delete(id) : PH.sel.add(id); return renderPhotos(true); }
+    const m = e.target.closest('[data-selm]');
+    if (m) { const g = months.find(x => x.m === m.dataset.selm), on = g.l.every(i => PH.sel.has(i.id)); g.l.forEach(i => on ? PH.sel.delete(i.id) : PH.sel.add(i.id)); return renderPhotos(true); }
+    const sel = () => [...PH.sel].map(id => S.items.get(id)).filter(Boolean);
+    switch (e.target.id) {
+      case 'phSelM': PH.selMode = !PH.selMode; if (!PH.selMode) PH.sel.clear(); return renderPhotos(true);
+      case 'phMore': PH.more = (PH.more || 24) + 24; return renderPhotos(true);
+      case 'phClr': PH.sel.clear(); return renderPhotos(true);
+      case 'phDay': return go('#/day/' + sel()[0].day);
+      case 'phTime': return phMoveTime(sel());
+      case 'phTag': { const tg = prompt(`Tag for ${PH.sel.size} photo${PH.sel.size > 1 ? 's' : ''}:`)?.trim(); if (!tg) return;
+        for (const i of sel()) if (!(i.tags || []).includes(tg)) { i.tags = [...(i.tags || []), tg]; await saveItem(i); }
+        toast(`Tagged ${PH.sel.size} with "${tg}"`); return renderPhotos(true); }
+      case 'phLoc': { const its = sel(), had = its.filter(i => i.ll).length;
+        if (had && !confirm(`${had} of these already ${had > 1 ? 'have a location' : 'has a location'}. Replace ${had > 1 ? 'them' : 'it'} with where your timeline has you at that moment?`)) return;
+        let n = 0, none = 0; for (const i of its) { const ll = i.allDay ? null : await locationAt(i.t); if (!ll) { none++; continue; } i.ll = ll; i.llSrc = 'timeline'; PH.clock.delete(i.id); await saveItem(i); n++; }
+        if (its.some(i => !phOwn(i))) flickrPts();
+        toast(`${n} placed from your timeline${none ? ` · ${none} with no timeline at that time` : ''}`); return renderPhotos(true); }
+      case 'phDel': { const its = sel(), f = its.filter(i => !phOwn(i)).length;
+        if (!confirm(`Delete ${its.length} photo${its.length > 1 ? 's' : ''} from Lifelog?${its.length - f ? ` Your own photos are removed from this device${typeof SY !== 'undefined' && SY.on ? ' and from your other devices at the next sync' : ''}. This can't be undone.` : ''}${f ? ` ${f} from Flickr stay on Flickr and won't come back when the album is added again.` : ''}`)) return;
+        if (f) { S.flickr.gone = {...(S.flickr.gone || {})}; for (const i of its) if (!phOwn(i)) S.flickr.gone[i.fid] = 1; await dbPut('meta', S.flickr, 'flickr'); }
+        for (const i of its) { await deleteItem(i); PH.clock.delete(i.id); }
+        if (f) flickrPts();
+        PH.sel.clear(); toast(`Deleted ${its.length}`); return renderPhotos(true); }
+    }
+  };
+}
+function phMoveTime(its) {
+  modal(`<h2>Move time</h2><p class="mute"><small>For ${its.length} photo${its.length > 1 ? 's' : ''}: how far off the camera's clock was. A photo moves to another day if its new time crosses midnight.</small></p>
+    <div class="form"><label>Move</label><div><select id="mtDir"><option value="1">later</option><option value="-1">earlier</option></select> by <input id="mtH" type="number" min="0" max="240" value="1" style="width:5em"> h <input id="mtM" type="number" min="0" max="59" value="0" style="width:4em"> min</div></div>
+    <p id="mtEx" class="mute"><small></small></p>
+    <div class="btns"><button class="primary" id="mtGo">Move</button><button id="mtNo">Cancel</button></div>`, b => {
+    const mins = () => (+$('#mtDir', b).value) * ((+$('#mtH', b).value || 0) * 60 + (+$('#mtM', b).value || 0));
+    const shift = (t, m) => { const d = new Date(t + ':00Z'); d.setUTCMinutes(d.getUTCMinutes() + m); return d.toISOString().slice(0, 16); };
+    const ex = () => { const i = its.find(x => !x.allDay); $('#mtEx small', b).textContent = i ? `${i.t.replace('T', ' ')} → ${shift(i.t, mins()).replace('T', ' ')}` : 'These have no time of day.'; };
+    ['#mtDir', '#mtH', '#mtM'].forEach(s => $(s, b).oninput = ex); ex();
+    $('#mtNo', b).onclick = closeModal;
+    $('#mtGo', b).onclick = async () => { const m = mins(); if (!m) return closeModal();
+      for (const i of its) { if (i.allDay) continue; i.t = shift(i.t, m); if (i.t2) i.t2 = shift(i.t2, m); if (!phOwn(i)) i.tFix = i.t; i.clockOk = true; i.day = dayOf(i.t); PH.clock.delete(i.id); await saveItem(i); }
+      if (its.some(i => !phOwn(i))) flickrPts();
+      closeModal(); toast(`Moved ${its.length} by ${m > 0 ? '+' : '−'}${Math.floor(Math.abs(m) / 60)} h ${Math.abs(m) % 60} min`); renderPhotos(true); };
+  });
+}
+
 function renderYouTube(arg) {
   const el = $('#v-youtube');
   if (!YT.rows?.length) { el.innerHTML = `<h2>YouTube</h2><p class="mute">No YouTube history yet. Put the watch history from a Google Takeout (YouTube → history → watch history, HTML or JSON) in the Dropbox Inbox, or choose it on the Data page.</p>`; return; }
@@ -6638,12 +6746,13 @@ async function importFlickrAlbum(link, onProg) {
   const owner = set.ownername ? set.owner : set.owner, title = set.title || 'Flickr album';
   let n = 0, geo = 0, skip = 0;
   for (const x of photos) {
+    if (S.flickr.gone?.[x.id]) continue;   // you deleted it on the Photos page
     const ft = flickrTime(x); if (!ft.t || ft.gran >= 6) { skip++; continue; }   // only the year: no day to show it on
-    const ll = +x.latitude || +x.longitude ? [+x.latitude, +x.longitude] : null; if (ll) geo++;
-    const old = S.items.get('flickr-' + x.id) || {};
+    const old = S.items.get('flickr-' + x.id) || {};   // a place you set from the timeline stays when Flickr has none
+    const ll = +x.latitude || +x.longitude ? [+x.latitude, +x.longitude] : old.llSrc === 'timeline' ? old.ll : null; if (ll) geo++;
     const it = {...old, id: 'flickr-' + x.id, kind: 'photo', src: 'flickr', fid: x.id,
       t: old.tFix || (ft.allDay ? ft.t.slice(0, 10) + 'T00:00' : ft.t.slice(0, 16)), allDay: ft.allDay, tFlickr: ft.t, gran: ft.gran,
-      title: /\p{L}|\d/u.test(x.title || '') ? x.title : '', text: x.description?._content || '', ll, llSrc: ll ? 'flickr' : null, acc: +x.accuracy || null,
+      title: /\p{L}|\d/u.test(x.title || '') ? x.title : '', text: x.description?._content || '', ll, llSrc: ll ? (+x.latitude || +x.longitude ? 'flickr' : 'timeline') : null, acc: +x.accuracy || null,
       thumb: x.url_q || null, view: x.url_l || x.url_z || x.url_q || null, url: `https://www.flickr.com/photos/${x.pathalias || owner}/${x.id}/`,
       tags: old.tags || [], meta: {Source: 'Flickr · ' + title, ...(ft.allDay ? {Taken: ft.gran === 4 ? 'that month' : 'that day, no time'} : {}), ...(+x.views ? {Views: x.views} : {})},
       created: old.created || Date.now(), album: id};
@@ -6665,7 +6774,7 @@ function flickrPts() {
 const ppOwn = () => Object.fromEntries(Object.entries(S.pp || {}).map(([d, a]) => [d, a.filter(x => x[4] !== 'flickr')]).filter(([, a]) => a.length));
 // where the timeline had you when a Flickr photo was taken: a clock set wrong (a trip in another time zone) shows as a place far away
 async function flickrClock(it) {
-  if (it.src !== 'flickr' || it.allDay || !it.ll || it.clockOk) return null;
+  if (!(it.src === 'flickr' || it.llSrc === 'file') || it.allDay || !it.ll || it.clockOk) return null;   // your own photos too, when their place came from the photo
   const rec = await dbGet('days', it.day); const P = rec?.p || []; if (P.length < 5) return null;
   const m = minOfDay(it.t, it.day); let best = null;
   for (const pt of P) { const dt = Math.abs(pt[2] - m); if (!best || dt < best.dt) best = {dt, pt}; }
