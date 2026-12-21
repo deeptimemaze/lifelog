@@ -561,6 +561,7 @@ async function importInboxFile(file) {
     if (/"format":\s*"lifelog-photopoints"/.test(head)) return importPhotoPoints(JSON.parse(await file.text()), () => {});
     if (/"format":\s*"lifelog-mailreceipts"/.test(head)) return importMailReceipts(JSON.parse(await file.text()));
     if (/"format":\s*"lifelog-archive"/.test(head)) return importArchive(JSON.parse(await file.text()));
+    if (/"format":\s*"lifelog-tripsheet"/.test(head)) return importTripSheet(JSON.parse(await file.text()));
     if (/"format":\s*"lifelog-web"/.test(head)) return importWeb(JSON.parse(await file.text()).visits || []);
     if (/"Browser History"\s*:/.test(head)) return importWeb(webFromChrome(JSON.parse(await file.text())));
     if (/"format":\s*"lifelog-youtube"/.test(head)) return importYouTube(JSON.parse(await file.text()).views || []);
