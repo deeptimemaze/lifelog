@@ -652,7 +652,7 @@ html.dark .metric button.on{--seg-on:var(--line2);background:var(--line2);color:
   html{touch-action:pan-x pan-y}
   .leaflet-container{touch-action:none}
   main{padding:.6em;overflow-x:clip}
-  #top nav a[data-v=search],#top nav a[data-v=data],#top nav a[data-v=spend],#top nav a[data-v=insights]{display:none}
+  #top nav a[data-v=search],#top nav a[data-v=data],#top nav a[data-v=spend],#top nav a[data-v=insights],#top nav a[data-v=photos]{display:none}
   #top nav a.navmore{display:inline-block}
   html.lock,html.lock body{overflow:hidden;height:100%;overscroll-behavior:none}
   /* the day: Summary fits the screen, Timeline holds the rest */
@@ -1029,3 +1029,4 @@ a.inscard h3{margin:0 0 .3em}a.inscard p{margin:.2em 0}
 .phOk{position:absolute;right:4px;top:4px;width:20px;height:20px;border-radius:50%;background:var(--acc);color:#fff;font-size:12px;display:flex;align-items:center;justify-content:center}
 .phBar{position:sticky;bottom:.6em;margin-top:1em;display:flex;flex-wrap:wrap;gap:.4em;align-items:center;padding:.6em .8em;border:1px solid var(--line);border-radius:12px;background:var(--panel);box-shadow:0 4px 16px rgba(0,0,0,.12)}
 #v-photos .lnk{background:none;border:0;color:var(--acc);padding:0 .2em;cursor:pointer;box-shadow:none}
+@media (min-width:901px){#top nav{flex-shrink:0}#top .hud{flex-shrink:1;min-width:0;overflow:hidden;text-overflow:ellipsis}}
