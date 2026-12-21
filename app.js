@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 154, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 155, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -3915,10 +3915,13 @@ async function renderDay(date) {
   }
   for (const it of items) if (!attached.has(it)) entries.push({t: it.t, type: 'item', it});
   for (const list of watchGroups(date)) entries.push({t: date + 'T00:00', type: 'watch', list});
-  for (const ses of ytSessions(date)) entries.push({t: `${date}T${ytHm(ses.m0)}`, type: 'yt', ses});
-  if (WEB.rows?.length) {   // purchases bought during a session are named in it
+  // YouTube and browsing: hidden unless switched on with the chips on the Screen line
+  const ytSes = ytSessions(date), webSes = WEB.rows?.length ? webSessions(date) : [];
+  S.screen = {yt: ytSes, web: webSes};
+  if (S.settings.showYt) for (const ses of ytSes) entries.push({t: `${date}T${ytHm(ses.m0)}`, type: 'yt', ses});
+  if (S.settings.showWeb && webSes.length) {   // purchases bought during a session are named in it
     const near = [0, 1, 2].flatMap(k => S.byDay.get(addDays(date, k)) || []).filter(i => i.kind === 'transaction'), bought = near.map(i => [i, webBuy(i)]).filter(([, b]) => b && b.t1.slice(0, 10) === date);
-    for (const ses of webSessions(date)) entries.push({t: `${date}T${ytHm(ses.m0)}`, type: 'web', ses, buys: bought.filter(([, b]) => { const m = minOfDay(b.t1, date); return m >= ses.m0 && m <= ses.m1; }).map(x => x[0])});
+    for (const ses of webSes) entries.push({t: `${date}T${ytHm(ses.m0)}`, type: 'web', ses, buys: bought.filter(([, b]) => { const m = minOfDay(b.t1, date); return m >= ses.m0 && m <= ses.m1; }).map(x => x[0])});
   }
   for (const c of pstays) if (!c.visit && !c.act) entries.push({t: c.t0.slice(0, 16), type: 'pstay', c});
   // photo stays in gaps become stops on the day's route: legs to and from the visits and trips around them
@@ -4016,6 +4019,8 @@ async function renderDay(date) {
       <div class="sub">${esc(K.l)}${S.rcptByTx.has(it.id) ? ' · 🧾 ' + rcptBrief(S.rcptByTx.get(it.id)) : ''}${mailNote(it)}${custNote(it)}${it.kind === 'transaction' ? epNote(it) + webNote(it) : ''}${it.t2 ? ' · until ' + hm(it.t2) : ''}${it.meta?.From ? ' · ' + esc(it.meta.From) : ''}${it.tags?.length ? ' · ' + it.tags.map(t => '#' + esc(t)).join(' ') : ''}</div>
       ${it.text ? `<p>${esc(it.text.length > 280 ? it.text.slice(0, 280) + '…' : it.text)}</p>` : ''}${tg}</div></li>`;
   }).join('');
+  { const {yt, web} = S.screen, nv = yt.reduce((t, x) => t + x.l.length, 0), np = web.reduce((t, x) => t + x.l.length, 0);
+    if (yt.length || web.length) feed.insertAdjacentHTML('afterbegin', `<li class="scrline"><span class="mute">Screen</span>${yt.length ? `<button class="chip${S.settings.showYt ? ' on' : ''}" data-scr="showYt" aria-pressed="${!!S.settings.showYt}">▶️ YouTube · ${yt.length} · ${nv} video${nv > 1 ? 's' : ''}</button>` : ''}${web.length ? `<button class="chip${S.settings.showWeb ? ' on' : ''}" data-scr="showWeb" aria-pressed="${!!S.settings.showWeb}">🌐 Browsing · ${web.length} · ${np} page${np > 1 ? 's' : ''}</button>` : ''}</li>`); }
   // paid without a place: one line, opened on a click
   { const ep = epChargeOf(date), offCar = (S.byDay.get(date) || []).filter(i => S.money?.get(i.id) === 'car' && S.offDay.has(i.id) && i.id !== ep?.c.id);
     if (offCar.length) feed.insertAdjacentHTML('beforeend', `<li class="npline"><details><summary>🚗 ${offCar.length} car cost${offCar.length > 1 ? 's' : ''} without a place · ${fmtMoney(offCar.reduce((t, i) => t + amountOf(i), 0))}</summary>
@@ -4325,6 +4330,8 @@ function wireDay() {
     }, 600);
   });
   $('#dFeed').onclick = e => {
+    const sc = e.target.closest('button[data-scr]');
+    if (sc) { e.stopPropagation(); S.settings[sc.dataset.scr] = !S.settings[sc.dataset.scr]; dbPut('meta', S.settings, 'settings'); const y = window.scrollY, f = $('#dFeed').scrollTop; return renderDay(S.day).then(() => { window.scrollTo(0, y); $('#dFeed').scrollTop = f; }); }
     const wb = e.target.closest('a.webbuy'); if (wb) { e.preventDefault(); e.stopPropagation(); return openItem(wb.dataset.id); }
     const sb = e.target.closest('button[data-stopyes], button[data-stopno]');
     if (sb) { e.stopPropagation(); return setStop(sb.dataset.stopyes || sb.dataset.stopno, !!sb.dataset.stopyes); }
