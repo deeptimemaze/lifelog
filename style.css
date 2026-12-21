@@ -1038,3 +1038,4 @@ a.inscard h3{margin:0 0 .3em}a.inscard p{margin:.2em 0}
 .sqM{min-height:120px;border-radius:8px;overflow:hidden;background:var(--bg);display:flex;align-items:center;justify-content:center}
 .sqBr{display:flex;flex-direction:column;gap:.3em;max-height:50vh;overflow:auto;margin:.6em 0}
 @media (max-width:640px){.sqC{grid-template-columns:1fr}.sqM{min-height:140px}}
+.dtrip{font-size:.5em;font-weight:400;letter-spacing:0}

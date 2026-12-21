@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 159, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 160, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -203,7 +203,7 @@ function mergeStays(rec, hidden) {
         continue;
       }
     }
-    out.push({s: v.s, e: v.e, d: v.d, pid, r, raws: [v], note: r.note || v.stop?.note || v.gps?.note || v.back?.note || v.cut?.note || v.flipV?.note, from: r.from});
+    out.push({s: v.s, e: v.e, d: v.d, pid, r, raws: [v], note: r.note || v.stop?.note || v.gps?.note || v.back?.note || v.cut?.note || v.flipV?.note || v.sheet?.note || undefined, from: r.from});
   }
   return out;
 }
@@ -1855,9 +1855,100 @@ async function renderOtd(md) {
     ${md !== today.slice(5) ? `<p class="mute" style="text-align:center"><small><a href="#/otd">Back to today</a></small></p>` : ''}
     ${rows.length ? `<ol class="otd">${rows.join('')}</ol>` : '<p class="mute">Nothing on this date in earlier years.</p>'}`;
 }
-// where a trip went: the towns you spent most time in, by your visits during it
+// ---------------------------------------------------------------- trip sheets: your own timetable of a trip (a spreadsheet, made into a
+// lifelog-tripsheet file) adds the stops Google missed, names the visits Google got wrong, gives purchases their time and stop, and names
+// the trip. Everything it changes is marked with the sheet, so importing it again first takes the earlier import away.
+const sheetFold = t => (t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
+const sheetSame = (a, b) => { const x = sheetFold(a), y = sheetFold(b); return !!x && !!y && (x.startsWith(y) || y.startsWith(x)); };
+function tripSheetFor(date) { for (const t of Object.values(S.tripSheets || {})) if (t.s <= date && date <= t.e) return t; return null; }
+async function undoTripSheet(src) {
+  const old = S.tripSheets?.[src]; if (!old) return;
+  for (const k of old.fix || []) delete S.visitFix[k];
+  for (const it of S.items.values()) if (it.sheet === src) {
+    if (it.llSrc === 'timeline') { it.ll = null; it.llSrc = null; }
+    it.pid = null; delete it.link; delete it.linkWhy; delete it.sheet; txReset(it);
+    if (it.bookDay) { it.t = it.bookDay + 'T00:00'; it.allDay = true; delete it.bookDay; }
+    it.day = dayOf(it.t); it.updated = Date.now(); await dbPut('items', it);
+  }
+  for (let d = addDays(old.s, -1); d <= addDays(old.e, 1); d = addDays(d, 1)) {
+    const rec = await dbGet('days', d); if (!rec?.v) continue; let ch = false;
+    rec.v = rec.v.filter(v => { if (v.sheet?.src !== src) return true; ch = true; if (v.sheet.add) { const q = S.places.get(v.pid); if (q) { q.n = Math.max(0, (q.n || 1) - 1); q.days = (q.days || []).filter(x => x !== d); } return false; }
+      if (v.sheet.cutFrom) v.e = v.sheet.cutFrom; delete v.sheet; return true; });
+    if (ch) { await dbPut('days', rec); S.summary[d] = summarizeDay(rec); }
+  }
+  // the places the sheet made go too, unless something else now uses them
+  const used = new Set([...Object.values(S.visitFix), ...[...S.items.values()].map(i => i.pid).filter(Boolean)]);
+  for (const q of [...S.places.values()]) if (q.sheet === src && !used.has(q.id) && !(q.days || []).length) { S.places.delete(q.id); await dbDel('places', q.id); }
+  delete S.tripSheets[src];
+}
+async function importTripSheet(d) {
+  const src = d.source || d.name, stops = (d.stops || []).filter(x => x.d && x.s && x.name); if (!src || !stops.length) throw new Error('no stops in this trip sheet');
+  S.tripSheets ||= {};
+  await undoTripSheet(src);
+  const days = [...new Set(stops.map(x => x.d))].sort(), rec0 = {src, name: d.name || src, s: days[0], e: days[days.length - 1], fix: []};
+  const r = {added: 0, named: 0, linked: 0, moved: 0, skipped: []};
+  const T = (day, hm) => hm.length > 5 ? hm : day + 'T' + hm;
+  const placeFor = async (x, ll, split) => {      // a place you already have with that name nearby, or a new one
+    let best = null;
+    for (const q of S.places.values()) { if (q.alias || !q.ll) continue; const dd = hav(q.ll, ll); if (dd <= 400 && (x.rename ? sheetFold(placeName(q.id)) === sheetFold(x.name) : sheetSame(placeName(q.id), x.name)) && (!best || dd < best.d)) best = {q, d: dd}; }
+    if (best) return rootOf(best.q.id);
+    const q = {id: 'own-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: x.name, ll, cat: x.cat || undefined, n: 0, days: [], type: 'UNKNOWN', sheet: src, ...(split ? {split} : {})};
+    S.places.set(q.id, q); await dbPut('places', q); return q.id;
+  };
+  const renames = [];
+  for (const day of days) {
+    const rec = await dbGet('days', day); if (!rec) { r.skipped.push(...stops.filter(x => x.d === day).map(x => `${day} ${x.name}: no timeline that day`)); continue; }
+    const acts = rec.a || [];
+    for (const x of stops.filter(x => x.d === day).sort((a, b) => a.s < b.s ? -1 : 1)) {
+      const s = T(day, x.s), bound = x.e ? T(day, x.e) : addMin(s, 60), note = `from your trip sheet “${rec0.name}”`;
+      let pid = null, at = null;
+      if (x.g) {      // Google saw you there: name the visit from the sheet if Google got it wrong
+        const v = rec.v.find(v => v.s === T(day, x.g)); if (!v) { r.skipped.push(`${day} ${x.s} ${x.name}: Google's visit at ${x.g} not found`); continue; }
+        const gp = resolvePid(v), gname = placeName(gp);
+        const same = !x.rename && sheetSame(gname, x.name);
+        v.sheet = {src, note: x.note ? `${x.note} · ${note}` : same ? note : `Google said “${gname}” · ${note}`};
+        if (!same) { pid = await placeFor(x, x.ll || S.places.get(gp)?.ll, gp); renames.push([v, pid, day]); r.named++; } else pid = rootOf(gp);
+        at = v.s < s && v.e > s ? s : v.s;
+      } else {        // a stop Google missed: from its time in the sheet to the next stop, a visit Google has, or a ride
+        let e = bound;
+        const inV = rec.v.find(v => !v.sheet?.add && v.s < s && s < v.e && dayOf(v.s) === day && dayOf(v.e) === day);
+        if (inV) { if (!inV.sheet || !inV.sheet.cutFrom) inV.sheet = {...(inV.sheet || {src, note: ''}), src, cutFrom: inV.e}; inV.e = s; inV.d = minsBetween(inV.s, inV.e); }
+        let s1 = s; const prev = rec.v.filter(v => !v.sheet?.add && v.s < s1 && v.e > s1 && v !== inV); if (prev.length) s1 = prev.reduce((m, v) => v.e > m ? v.e : m, s1);
+        for (const v of rec.v) if (v !== inV && v.s >= s1 && v.s < e) e = v.s;
+        for (const a of acts) if (a.s > addMin(s1, 15) && a.s < e && effMode(a) !== 'WALKING') e = a.s;
+        if (minsBetween(s1, e) < 3) { r.skipped.push(`${day} ${x.s} ${x.name}: no room between Google's visits`); continue; }
+        let ll = x.ll;
+        if (!ll) { const m0 = minOfDay(s1, day), m1 = minOfDay(e, day), pts = (rec.p || []).filter(p => p[2] >= m0 && p[2] <= m1);
+          const near = pts.length ? pts : (rec.p || []).filter(p => Math.abs(p[2] - m0) <= 30).sort((a, b) => Math.abs(a[2] - m0) - Math.abs(b[2] - m0)).slice(0, 1);
+          if (near.length) ll = [median(near.map(p => p[0])), median(near.map(p => p[1]))]; }
+        if (!ll) { r.skipped.push(`${day} ${x.s} ${x.name}: no position`); continue; }
+        pid = await placeFor(x, ll);
+        rec.v.push({s: s1, e, pid, d: minsBetween(s1, e), sheet: {src, add: true, note: (x.note ? x.note + ' · ' : '') + (x.ll ? note : note + ', placed from your GPS track')}});
+        const q = S.places.get(pid); q.n = (q.n || 0) + 1; q.days = [...new Set([...(q.days || []), day])].sort(); await dbPut('places', q);
+        at = s1; r.added++;
+      }
+      for (const t of x.tx || []) {     // the purchases made there, by their booked day and amount
+        const it = [...S.items.values()].find(i => i.kind === 'transaction' && i.day === t.d && Math.abs(amountOf(i) - t.a) < 1 && !S.dupOf?.has(i.id));
+        if (!it) { r.skipped.push(`${day} ${x.name}: no purchase of ${t.a} booked ${t.d}`); continue; }
+        if (it.pid && !['auto', 'geo', 'script', 'receipt'].includes(it.link)) continue;    // you linked it yourself
+        if (it.day !== day) { it.bookDay ||= it.day; r.moved++; }
+        it.t = at; it.allDay = false; it.day = day; it.pid = rootOf(pid); it.link = 'sheet'; it.linkWhy = `${x.name} at ${x.s}, ${note}`; it.sheet = src;
+        const p = S.places.get(it.pid); if (p?.ll && (!it.ll || it.llSrc === 'timeline')) { it.ll = p.ll; it.llSrc = 'timeline'; }
+        it.updated = Date.now(); await dbPut('items', it); r.linked++;
+      }
+    }
+    rec.v.sort((a, b) => a.s < b.s ? -1 : 1); await dbPut('days', rec); S.summary[day] = summarizeDay(rec);
+  }
+  for (const [v, pid] of renames) { const k = visitKey(v); S.visitFix[k] = pid; rec0.fix.push(k); }
+  S.tripSheets[src] = rec0; await dbPut('meta', S.tripSheets, 'tripSheets'); await dbPut('meta', S.visitFix, 'visitFix'); await dbPut('meta', S.summary, 'summary');
+  S.tripNames = new Map(); computeEff(); S.pat = S.qual = null; indexItems();
+  return `Trip sheet “${rec0.name}”: ${r.added} stops added, ${r.named} visits named from the sheet, ${r.linked} purchases linked${r.moved ? ` (${r.moved} moved to the day you were there)` : ''}${r.skipped.length ? ` · ${r.skipped.length} left out: ${r.skipped.join('; ')}` : ''}`;
+}
+// where a trip went: the towns you spent most time in, by your visits during it (or the name your trip sheet gives it)
 async function tripPlaces(t) {
   if (S.tripNames?.has(t.id)) return S.tripNames.get(t.id);
+  const sh = Object.values(S.tripSheets || {}).find(x => x.s <= dayOf(t.e) && x.e >= dayOf(t.s));
+  if (sh) { (S.tripNames ||= new Map()).set(t.id, [sh.name]); return [sh.name]; }
   const home = new Set(homePlaces().map(q => q.id)), mins = new Map();
   for (let d = dayOf(t.s); d <= dayOf(t.e); d = addDays(d, 1)) {
     const rec = await dbGet('days', d); if (!rec?.v) continue;
@@ -3964,7 +4055,7 @@ async function renderDay(date) {
   endPlacing();
   S.day = date; workNear.clear(); renderTour(date);
   if (location.hash !== '#/day/' + date) history.replaceState(null, '', '#/day/' + date);
-  $('#dTitle').textContent = fmtDay(date);
+  const tsh = tripSheetFor(date); $('#dTitle').innerHTML = esc(fmtDay(date)) + (tsh ? ` <small class="mute dtrip">· ${esc(tsh.name)} · day ${Math.round(minsBetween(tsh.s + 'T00:00', date + 'T00:00') / 1440) + 1} of ${Math.round(minsBetween(tsh.s + 'T00:00', tsh.e + 'T00:00') / 1440) + 1}</small>` : '');
   $('#dPick').value = date;
   let rec = (await dbGet('days', date)) || {date, v: [], a: [], p: []};
   if (S.day !== date) return;
@@ -4190,7 +4281,7 @@ async function renderDay(date) {
     if (e.type === 'visit') {
       const v = e.v;
       const st = v.s < date ? '←' : hm(v.s), en = dayOf(v.e) > date ? '→' : hm(v.e);
-      const moved = v.raws.some(x => x.pid !== v.pid), notes = [];
+      const moved = v.raws.some(x => x.pid !== v.pid && !x.sheet), notes = [];
       if (v.raws.length > 1) notes.push(`${v.raws.length} visits merged`);
       if (moved && !v.from) notes.push('includes nearby spots you merged');
       if (v.insp) notes.unshift(esc(inspSub(v.insp)));
@@ -4619,7 +4710,7 @@ async function openItem(id) {
        <select id="tSel"><option value="">— choose a trip —</option>${acts.map(a => `<option value="${esc(actKey(a))}">${esc(tripLabel(a))}</option>`).join('')}</select>
        <div class="btns"><button id="tLink">Link to trip</button></div></div>`;
   const linkHtml = at ? `<div class="linkbox">📍 Part of your visit at <a href="#" id="iPlace">${esc(placeName(at.pid))}</a> <span class="mute">${hm(at.s < it.day ? it.day + 'T00:00' : at.s)}–${dayOf(at.e) > it.day ? '→' : hm(at.e)}</span>
-      <span class="mute">${it.link === 'rule' ? '(linked by your rule for this shop)' : it.link === 'script' ? '(matched by the transaction script)' : it.link === 'auto' || it.link === 'geo' || it.link === 'receipt' ? '(' + esc(it.linkWhy || 'linked automatically') + ')' : !it.pid ? '(taken during the visit)' : ''}</span>
+      <span class="mute">${it.link === 'rule' ? '(linked by your rule for this shop)' : it.link === 'script' ? '(matched by the transaction script)' : it.link === 'sheet' ? '(' + esc(it.linkWhy || 'from your trip sheet') + ')' : it.link === 'auto' || it.link === 'geo' || it.link === 'receipt' ? '(' + esc(it.linkWhy || 'linked automatically') + ')' : !it.pid ? '(taken during the visit)' : ''}</span>
       <div class="btns"><button id="iUnlink">Not part of this visit</button>${rule ? '<button id="iForget">Stop linking this shop automatically</button>' : ''}</div></div>`
     : week.length > 1 || (week.length && week[0][0] !== it.day) ? `<div class="linkbox"><label for="iVisit">Part of a visit? <span class="mute"><small>· this day or the week before</small></span></label>
       <select id="iVisit"><option value="">— choose a visit —</option>${week.map(([d, vs]) => `<optgroup label="${esc(shortDay(d))}${d === it.day ? ' · this day' : ''}">${vs.map(v => `<option value="${esc(d + '|' + v.pid)}">${hm(v.s < d ? d + 'T00:00' : v.s)} ${esc(placeName(v.pid))}</option>`).join('')}</optgroup>`).join('')}</select>`
@@ -7897,7 +7988,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   const parts = [`{"format":"lifelog-backup","v":${BACKUP_V},"app":${APP_V},"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
   const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
-  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"parkFix":${JSON.stringify(S.parkFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"stopFix":${JSON.stringify(S.stopFix || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"parkFix":${JSON.stringify(S.parkFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"stopFix":${JSON.stringify(S.stopFix || {})}`, `,"tripSheets":${JSON.stringify(S.tripSheets || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
   if (S.archive?.recs) parts.push(`,"archive":${JSON.stringify(S.archive)}`);
   if (YT.rows?.length) parts.push(`,"youtube":${JSON.stringify(YT.rows)}`);
   if (WEB.rows?.length) parts.push(`,"web":${JSON.stringify(WEB.rows)}`);
@@ -7937,6 +8028,7 @@ async function importBackup(file, onProg) {
   if (d.format === 'lifelog-archive') return importArchive(d);
   if (d.format === 'lifelog-youtube') return importYouTube(d.views || []);
   if (d.format === 'lifelog-web') return importWeb(d.visits || []);
+  if (d.format === 'lifelog-tripsheet') return importTripSheet(d);
   if (Array.isArray(d['Browser History'])) return importWeb(webFromChrome(d));
   if (Array.isArray(d) && d.some(o => o?.titleUrl && o?.time)) return importYouTube(ytFromJson(d));
   if (d.format !== 'lifelog-backup') throw new Error('Not a Lifelog backup file');
@@ -7962,7 +8054,7 @@ async function importBackup(file, onProg) {
   }
   if (d.shopFix) await dbPut('meta', {...S.shopFix, ...d.shopFix}, 'shopFix');
   if (d.billFix) await dbPut('meta', {...S.billFix, ...d.billFix}, 'billFix');
-  for (const F of ['spendFix', 'whoFix', 'payerFix', 'nameFix', 'stopFix']) if (d[F]) await dbPut('meta', {...(S[F] || {}), ...d[F]}, F);
+  for (const F of ['spendFix', 'whoFix', 'payerFix', 'nameFix', 'stopFix', 'tripSheets']) if (d[F]) await dbPut('meta', {...(S[F] || {}), ...d[F]}, F);
   if (d.shopGeo) await dbPut('meta', {...S.shopGeo, ...d.shopGeo}, 'shopGeo');
   if (d.settings) await dbPut('meta', d.settings, 'settings');
   if (d.modeFix) await dbPut('meta', {...S.modeFix, ...d.modeFix}, 'modeFix');
@@ -8008,6 +8100,7 @@ async function loadState() {
   S.trips = await dbAll('trips');
   S.modeFix = (await dbGet('meta', 'modeFix')) || {};
   S.stopFix = (await dbGet('meta', 'stopFix')) || {};
+  S.tripSheets = (await dbGet('meta', 'tripSheets')) || {};
   S.visitFix = (await dbGet('meta', 'visitFix')) || {};
   S.shopFix = (await dbGet('meta', 'shopFix')) || {};
   S.wxDays = (await dbGet('meta', 'wxDays')) || {};
