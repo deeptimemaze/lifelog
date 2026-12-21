@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 157, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 158, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -5903,7 +5903,7 @@ const ORDER_TX = /ebay|paypal/i;
 function orderFind(r, taken) {   // the payment(s) an order or receipt mail is about: [] if none
   const pay = r.pay ? new RegExp(r.pay, 'i') : null, named = i => pay?.test(i.title || '') || ORDER_TX.test(i.title || '');
   const days = [...Array((r.window ?? 5) + 1).keys(), -1].map(n => addDays(r.date, n));
-  const on = d => (S.byDay.get(d) || []).filter(i => i.kind === 'transaction' && !taken.has(i.id) && !S.dupOf.has(i.id) && i.src !== 'mail');
+  const on = d => (S.byDay.get(d) || []).filter(i => i.kind === 'transaction' && (!taken.has(i.id) || (r.items?.length && S.mailBy?.get(i.id)?.kind === 'pickup')) && !S.dupOf.has(i.id) && i.src !== 'mail');   // a receipt with the products may take over from a pickup notice
   if (r.total && r.cur && r.cur !== 'SEK') {   // paid in euros, dollars or pounds: a payment to them for about that much in kronor
     const sek = fxSek(r.total, r.cur, r.date); if (!sek || !pay) return [];
     for (const d of days) { const c = on(d).filter(i => pay.test(i.title || '') && Math.abs(amountOf(i) / sek - 1) < 0.12).sort((x, y) => Math.abs(amountOf(x) - sek) - Math.abs(amountOf(y) - sek)); if (c.length) return [c[0]]; }
@@ -5981,15 +5981,15 @@ async function applyMail() {
       continue;
     }
     if (r.kind === 'order') { const got = r.total || r.pay ? orderFind(r, taken) : [];
-      // a receipt from your folder with no payment anywhere (paid by Swish, invoice or cash): the receipt is the purchase, unless the bank export covers that day
-      if (!got.length && r.make && r.total && !inBank(r.date)) { const id = 'mail-tx-' + r.ref, a = r.total.toFixed(2) + ' SEK';
+      // a receipt from your folder with no payment anywhere (paid by Swish, invoice or cash): the receipt is the purchase, unless the bank export covers that day; a payment that already holds another receipt is still that purchase
+      if (!got.length && r.make && r.total && !inBank(r.date) && !orderFind(r, new Set()).length) { const id = 'mail-tx-' + r.ref, a = r.total.toFixed(2) + ' SEK';
         want.set(id, {ll: null, llSrc: null, tags: [], url: '', created: 0, kind: 'transaction', title: r.shop, text: a, id, src: 'mail', mail: r.ref, day: r.date, t: r.date + 'T' + (r.time || '00:00'), allDay: !r.time,
           meta: {Amount: a, ...(r.cat ? {Category: r.cat} : {}), From: 'your receipts folder, not in your spreadsheet'}}); S.mailBy.set(id, r);
         if (!S.items.get(id)?.link) {   // you were at the shop that day: the purchase was made there, during that visit
           const rec = await dbGet('days', r.date), w = shopKey(r.shop || '').slice(0, 8);
           const v = rec?.v && w.length >= 5 && dayVisitsOf(rec).find(v => shopKey(placeName(v.pid)).includes(w) && (!r.time || (minsBetween(v.s, want.get(id).t) >= -15 && minsBetween(want.get(id).t, v.e) >= -15)));
           if (v) Object.assign(want.get(id), {pid: v.pid, link: 'auto', linkWhy: 'you were at ' + placeName(v.pid) + ' that day', ...(r.time ? {} : {t: v.s.slice(0, 16), allDay: false})}); } }
-      for (const it of got) { taken.add(it.id); S.mailBy.set(it.id, r);   // otherwise it only adds detail
+      for (const it of got) { taken.add(it.id); const pk = S.mailBy.get(it.id); S.mailBy.set(it.id, pk?.kind === 'pickup' && pk.place && !r.place ? {...r, place: (r.shop || MAIL_SRC[pk.src]) + ' · picked up at ' + pk.place} : r);   // otherwise it only adds detail
         if (r.store && r.time && it.mailT !== r.ref && (it.allDay || it.t.slice(11, 16) === '00:00') && it.day === r.date) { it.mailT = r.ref; it.rt = r.date + 'T' + r.time; it.t = it.rt; it.allDay = false; await dbPut('items', it); changed++; } }
       continue; }
     const it = mailFind(r, taken);
