@@ -92,6 +92,8 @@ const CHECKABLE = {WALKING:[0,9],RUNNING:[0,22],CYCLING:[0,40],IN_PASSENGER_VEHI
 // ---------------------------------------------------------------- helpers
 const $ = (s, r=document) => r.querySelector(s);
 const $$ = (s, r=document) => [...r.querySelectorAll(s)];
+// a link from imported data opens only if it is a web address: a file could otherwise hide a javascript: link that runs code when clicked
+const webURL = u => /^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -145,7 +147,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 165, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 166, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -4811,7 +4813,7 @@ async function openItem(id) {
     ${clk ? `<div class="warnbox">🕒 <b>The camera's clock may be off</b><div><small>At ${hm(it.t)} your timeline has you ${fmtKm(clk.off)} from where this photo was taken.${clk.fix ? ` You were there at ${hm(clk.fix)}.` : ' It never came near that place this day, so Lifelog can\'t tell the right time.'}</small></div>
       <div class="btns">${clk.fix ? `<button class="primary" id="fkFix">Show at ${hm(clk.fix)}</button>` : ''}<button id="fkOk">The time is right</button></div></div>` : ''}
     ${it.tFix ? `<div class="linkbox">🕒 <span class="mute"><small>Shown at ${hm(it.t)}: Flickr says ${hm(it.tFlickr.slice(0, 16))}, but you were here then by your timeline.</small></span> <button id="fkUnfix">Use Flickr's time</button></div>` : ''}
-    ${it.url ? `<p><a href="${esc(it.url)}" target="_blank" rel="noopener">${it.src === 'flickr' ? 'Open on Flickr' : esc(it.url)}</a></p>` : ''}
+    ${it.url ? (webURL(it.url) ? `<p><a href="${esc(webURL(it.url))}" target="_blank" rel="noopener">${it.src === 'flickr' ? 'Open on Flickr' : esc(it.url)}</a></p>` : `<p class="mute"><small>${esc(it.url)}</small></p>`) : ''}
     ${it.text ? (it.kind === 'email' ? `<pre class="mail">${esc(it.text)}</pre>` : `<p style="white-space:pre-wrap">${esc(it.text)}</p>`) : ''}
     ${it.kind === 'transaction' ? sortHtml
       : it.tags?.length ? `<p>${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}</p>` : ''}
