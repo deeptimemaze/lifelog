@@ -15,7 +15,7 @@
 
 const DBX_KEY = localStorage.getItem('lifelog-dbx-key') || 'xaelmc552g4krig';
 const DBX_FOLDER = 'Deeptimemaze-Lifelog';   // Dropbox names the app's folder after the app: Dropbox → Apps → <this>
-const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'spendFix', 'nameFix', 'whoFix', 'payerFix', 'noLunch', 'shopGeo', 'photoPts', 'receipts', 'prodGroup', 'parkFix', 'mail', 'archive', 'stopFix', 'tripSheets'];
+const SYNC_META = ['modeFix', 'visitFix', 'shopFix', 'billFix', 'spendFix', 'nameFix', 'whoFix', 'payerFix', 'noLunch', 'shopGeo', 'photoPts', 'receipts', 'prodGroup', 'parkFix', 'mail', 'archive', 'stopFix', 'tripSheets', 'people'];
 const metaLocal = k => k === 'photoPts' ? ppOwn() : k === 'receipts' ? Object.fromEntries(S.rcpt || []) : S[k] || {};
 const PLACE_LOCAL = ['en', 'edays', 'n', 'days'];     // worked out on each device from its own timeline
 const TEXT_KINDS = new Set(['diary', 'note']);
@@ -815,7 +815,7 @@ async function importBankFiles(files, dry) {
   return `${add.length} new purchase${add.length > 1 ? 's' : ''} · ${days[0]}${days.length > 1 ? ' – ' + days[days.length - 1] : ''}`;
 }
 // Card files name a shop the way the card terminal does: in capitals, cut at 20 characters, with the town
-// tacked on and å/ä/ö written as "A." or "O." (WKB GA.RDET, CIRCLE K SKONDAL NYN). Older purchases, from the
+// tacked on and å/ä/ö written as "A." or "O." (LUNCHBAR GA.RDEN, CIRCLE K CENTRUM STA). Older purchases, from the
 // bank's app, have the clean name, address and category. A new row takes those from the older shop whose name
 // it starts with (and the branch whose address fits the rest best), so the shop rules, places on the map,
 // lunches and bills you set up for that shop work for it too. The bank's own text is kept as "Bank text".

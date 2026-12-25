@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 162, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 163, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -395,7 +395,7 @@ function moneyKind(it) {
 }
 // the same payment imported twice from two different files (same day, same amount): counted once
 const txFamily = it => String(it.id).replace(/\d+$/, '');
-// ---- Names: the bank's "ICA GARDET ROKUBBSG" reads as the "ICA Gärdet Rökubbsgatan" your spreadsheet calls it.
+// ---- Names: the bank's "ICA STORGATAN STORG" reads as the "ICA Storgatan Storgatan" your spreadsheet calls it.
 // Your own name for a payee wins (S.nameFix, by the name as imported); else a copy of the same payment in your
 // spreadsheet says what it is; else the spreadsheet name it starts like, the one you have bought from most.
 const isRawName = t => /[A-ZÅÄÖ]{2}/.test(t || '') && !/[a-zåäö]/.test(t || '');
@@ -466,7 +466,7 @@ function findDuplicates() {
       its.forEach((it, i) => { const prim = main[i]; if (!prim || S.dupOf.has(it.id) || S.dupOf.has(prim.id)) return; mark(it, prim); });
     }
   }
-  // an older card record with its amount in the name ("ICA KVANTUM SICKLA 0201 NACKA 286,41"), sometimes an
+  // an older card record with its amount in the name ("ICA KVANTUM CENTRUM 0201 STADEN 286,41"), sometimes an
   // öre off from the clean copy of the same purchase, even within one file
   const w1 = t => shopKey(t).split(' ')[0];
   for (const it of S.items.values()) {
@@ -2908,17 +2908,31 @@ function txCat(it) {
   if (!r) r = {cat: 'other', src: c ? 'category' : 'none', from: c};
   txCatCache.set(it.id, r); return r;
 }
-// who it was for, when your categories say so ("Kläder / T-shirt till Ivan", "Telefoni / Sigge"), or you set it
-const FOR_WHO = ['Ivan', 'Sigge'];
+// who it was for, when your categories name one of the people you buy for ("Clothes / T-shirt for Alex", "Phone / Alex"), or you set it.
+// The people are your own list (meta 'people', {name: true}; false once removed, so the removal syncs), never part of the code.
+const people = () => Object.keys(S.people || {}).filter(n => S.people[n]).sort((a, b) => a.localeCompare(b, LANG));
 function forWhoAuto(it) {
-  const c = (it.meta?.Category || '') + ' ' + (/^\p{Lu}\p{Ll}+( \p{Lu}\p{Ll}+)?$/u.test(it.title || '') ? it.title : ''); return FOR_WHO.find(n => new RegExp('\\b' + n + 's?\\b', 'i').test(c)) || null;
+  const c = (it.meta?.Category || '') + ' ' + (/^\p{Lu}\p{Ll}+( \p{Lu}\p{Ll}+)?$/u.test(it.title || '') ? it.title : ''); return people().find(n => new RegExp('\\b' + n + 's?\\b', 'i').test(c)) || null;
 }
 // Four questions sort a purchase, each answered for this one purchase, for every one from its payee, or by Lifelog:
 // who pays in the end (you, your employer, someone who pays you back), who it was for, what it was (its box), where it shows.
 // The purchase's own answer wins over the payee's; the payee's over Lifelog's guess.
-const WHO_L = {me: 'Me', Sigge: 'Sigge', Ivan: 'Ivan', 'gift:Sigge': 'Gift for Sigge', 'gift:Ivan': 'Gift for Ivan'};
+const whoL = () => { const P = people(); return {me: 'Me', ...Object.fromEntries(P.map(n => [n, n])), ...Object.fromEntries(P.map(n => ['gift:' + n, 'Gift for ' + n]))}; };
+const whoLabel = v => whoL()[v] || (String(v).startsWith('gift:') ? 'Gift for ' + v.slice(5) : v);
+// the Family box: one line for each person, one for gifts to each, and Kids
+function setFamilyBox() { const P = people(); BOXES.family.s = P.length ? P.join(P.length === 2 ? ' and ' : ', ') : 'kids and gifts'; BOXES.family.subs = [...P, ...P.map(n => 'Gifts for ' + n), 'Kids']; }
+// before v162 the names were in the code: the first time, take them from the purchases you had already sorted
+async function loadPeople() {
+  S.people = await dbGet('meta', 'people');
+  if (!S.people) { S.people = {};
+    const add = v => { v = String(v || '').replace(/^gift:/, ''); if (v && v !== 'me') S.people[v] = true; };
+    for (const it of S.items.values()) if (it.kind === 'transaction') { add(it.who); add(it.gift); add(it.forWho); }
+    for (const v of Object.values(S.whoFix || {})) add(v);
+    await dbPut('meta', S.people, 'people'); }
+  setFamilyBox();
+}
 const PAYER_L = {me: 'Me', work: 'My employer', other: 'Someone else, pays me back'};
-function whoOf(it) {   // {v: 'me' | 'Sigge' | 'gift:Sigge' …, by: 'you' | 'payee' | 'auto'}
+function whoOf(it) {   // {v: 'me' | a name | 'gift:' + a name …, by: 'you' | 'payee' | 'auto'}
   if (it.who) return {v: it.who, by: 'you'};
   if (it.gift) return {v: 'gift:' + it.gift, by: 'you'};
   if (it.forWho !== undefined) return {v: it.forWho || 'me', by: 'you'};
@@ -2986,7 +3000,7 @@ const BOXES = {
   takeaway: {l: 'Take-away dinners', s: 'picked up, eaten at home', subs: ['Pizza', 'Indian', 'Thai', 'Sushi', 'Burgers', 'Other']},
   eatout: {l: 'Eating out', s: 'sat down somewhere', subs: ['Restaurants', 'Pubs and bars', 'Cafés']},
   car: {l: 'Car', s: 'wherever it was paid', subs: [...CAR_SUBS.map(c => c[0]), 'Other']},
-  family: {l: 'Family', s: 'Sigge and Ivan', subs: ['Sigge', 'Ivan', 'Gifts for Sigge', 'Gifts for Ivan', 'Kids']},
+  family: {l: 'Family', s: 'kids and gifts', subs: ['Kids']},   // filled in from your people by setFamilyBox
   health: {l: 'Health', s: 'care and medicine', subs: ['Pharmacy', 'Dentist', 'Healthcare', 'Glasses']},
   travel: {l: 'Travel', s: 'getting around, staying away', subs: ['Public transport', 'Taxi', 'Flights', 'Hotels', 'Holiday, other']},
   culture: {l: 'Culture and outings', s: 'tickets and entries', subs: ['Concerts and clubs', 'Cinema', 'Museums and sights', 'Theatre', 'Swimming and sport', 'Other']},
@@ -3224,7 +3238,7 @@ async function ensureEatStays(list) {
     S.eatStay.set(i.id, vs.length ? Math.max(...vs.map(v => minOfDay(v.e, i.day) - minOfDay(v.s, i.day))) : null);
   }
 }
-// lunch places: "WKB" and "WKB Gärdet", "Restaurang UMI" and "Restaurang Umi" are one line
+// lunch places: "Lunchbar" and "Lunchbar Centrum", "Restaurang SOL" and "Restaurang Sol" are one line
 const lunchKey = n => shopKey(String(n).replace(/^(restaurang|restaurant)\s+/i, '')).split(' ')[0] || shopKey(n);
 const BOX_COL = {fixed: 'var(--bx-fixed)', digital: 'var(--bx-digital)', things: 'var(--bx-things)', lunch: 'var(--bx-lunch)', takeaway: 'var(--bx-takeaway)', eatout: 'var(--bx-eatout)', car: 'var(--bx-car)',
   health: 'var(--bx-health)', travel: 'var(--bx-travel)', culture: 'var(--bx-culture)', family: 'var(--bx-family)', rest: 'var(--bx-rest)'};
@@ -3279,7 +3293,7 @@ document.addEventListener('focusin', e => { const sl = e.target; if (!(sl instan
 document.addEventListener('focusout', e => { const sl = e.target; if (!(sl instanceof HTMLSelectElement) || !sl.dataset.bynote) return; const o = sl.options[0]; if (o?.dataset.t) { o.text = o.dataset.t; delete o.dataset.t; } });
 document.addEventListener('change', e => { const sl = e.target; if (!(sl instanceof HTMLSelectElement) || !sl.dataset.bynote) return; const o = sl.options[0]; if (o?.dataset.t) { o.text = o.dataset.t; delete o.dataset.t; } if (sl.value) sl.classList.remove('sguess', 'spayee'); });
 // ---- Purchases: search everything you have paid for, and put a purchase, or everything from one payee, in its box
-const whoOptions = (cur, auto) => `<option value="">${esc(auto)}</option>` + Object.entries(WHO_L).map(([v, l]) => `<option value="${esc(v)}"${cur === v ? ' selected' : ''}>${l}</option>`).join('');
+const whoOptions = (cur, auto) => `<option value="">${esc(auto)}</option>` + Object.entries(whoL()).map(([v, l]) => `<option value="${esc(v)}"${cur === v ? ' selected' : ''}>${l}</option>`).join('');
 const payerOptions = (cur, auto) => `<option value="">${esc(auto)}</option>` + Object.entries(PAYER_L).map(([v, l]) => `<option value="${v}"${cur === v ? ' selected' : ''}>${v === 'work' ? 'My employer (for work, not counted)' : l}</option>`).join('');
 const boxOptions = (cur, withAuto) => (withAuto ? `<option value="">${esc(withAuto)}</option>` : '') + BOX_ORDER.map(b => `<optgroup label="${esc(BOXES[b].l)}">${
   b === 'lunch' ? `<option value="lunch"${cur === 'lunch' ? ' selected' : ''}>Workday lunch (by place)</option>` : (b === 'takeaway' || b === 'car' ? [`${b}`] : []).map(v => `<option value="${v}"${cur === v ? ' selected' : ''}>${esc(BOXES[b].l)} (worked out)</option>`).join('') + BOXES[b].subs.map(s => `<option value="${b}/${esc(s)}"${cur === `${b}/${s}` ? ' selected' : ''}>${esc(s)}</option>`).join('')}</optgroup>`).join('')
@@ -3299,7 +3313,9 @@ async function renderSpend(arg) {
       <select id="spPer"><option value="">All years</option>${months.map(m => `<option value="${m}" selected>${esc(new Date(m + '-15T12:00').toLocaleDateString(LANG, {month: 'long', year: 'numeric'}))}</option>`).join('')}${years.map(y => `<option value="${y}"${S.spPeriod === y ? ' selected' : ''}>${y}</option>`).join('')}</select>
       <select id="spBox"><option value="">Every box</option>${BOX_ORDER.map(b => `<option value="${b}"${S.spBox === b ? ' selected' : ''}>${esc(BOXES[b].l)}</option>`).join('')}<option value="other"${S.spBox === 'other' ? ' selected' : ''}>Not sorted (Everyday · Other)</option><option value="mine"${S.spBox === 'mine' ? ' selected' : ''}>Your own choices</option><option value="gift"${S.spBox === 'gift' ? ' selected' : ''}>Gifts</option><option value="work"${S.spBox === 'work' ? ' selected' : ''}>For work, not counted</option><option value="owed"${S.spBox === 'owed' ? ' selected' : ''}>Paid for others, paid back</option></select>
     </div>
+    <div id="spPeople" class="sppeople"></div>
     <div id="spSum" class="mute"></div><div id="spMis"></div><div id="spList"></div>`;
+  drawPeople();
   const draw = () => {
     const q = (S.spQ || '').trim().toLowerCase();
     let res = all.filter(i => !S.spPeriod || i.day.startsWith(S.spPeriod));
@@ -3343,12 +3359,27 @@ async function renderSpend(arg) {
       <table class="mtable small sptab">${[...g.l].sort((a, b) => a.day < b.day ? 1 : -1).map(i => { const r = spendBox(i);
         return `<tr><td><a href="#" data-open="${esc(i.id)}">${esc(fmtDay(i.day, {day: 'numeric', month: 'short', year: 'numeric'}))}</a> <span class="mute"><small>${nm(i) !== i.title ? esc(i.title) + ' · ' : ''}${esc(catText(i))}</small></span>${(x => x.length ? `<br><small class="spitems">${S.mailBy?.get(i.id)?.kind === 'order' ? '📦 ' : ''}${esc(x.slice(0, 3).map(y => y[0]).join(' · ').slice(0, 160))}${x.length > 3 ? ` +${x.length - 3}` : ''}</small>` : '')(ONLINE_SHOP.test(i.title || '') || S.mailBy?.has(i.id) ? itemsOf(i) : [])}</td><td>${isNeg(i) ? '−' : ''}${fmtMoney(amountOf(i))}</td>
           <td>${r || isWorkTx(i) ? `<select data-spit="${esc(i.id)}" title="What it was"${isWorkTx(i) ? ' disabled' : baseCls(i, i.box)}>${boxOptions(i.box || '', isWorkTx(i) ? 'For work: not counted' : baseLabel(i))}</select>` : '<span class="mute"><small>not counted</small></span>'}</td>
-          <td>${r || isWorkTx(i) ? `<select data-spwho="${esc(i.id)}" title="Who it was for">${(w => whoOptions(w.by === 'you' ? w.v : '', (w.by === 'payee' ? 'As the payee: ' : 'For: ') + WHO_L[w.v]))(whoOf(i))}</select>
+          <td>${r || isWorkTx(i) ? `<select data-spwho="${esc(i.id)}" title="Who it was for">${(w => whoOptions(w.by === 'you' ? w.v : '', (w.by === 'payee' ? 'As the payee: ' : 'For: ') + whoLabel(w.v)))(whoOf(i))}</select>
             <select data-sppayer="${esc(i.id)}" title="Who pays in the end">${(p => payerOptions(p.by === 'you' ? p.v : '', (p.by === 'payee' ? 'As the payee: ' : 'Paid by: ') + PAYER_L[p.v]))(payerOf(i))}</select>` : ''}</td></tr>`; }).join('')}</table>`; };
   S.spMax = 150;
   let tm; $('#spQ').oninput = e => { clearTimeout(tm); tm = setTimeout(() => { S.spQ = e.target.value; S.spMax = 150; draw(); }, 200); };
   $('#spPer').onchange = e => { S.spPeriod = e.target.value; draw(); };
   $('#spBox').onchange = e => { S.spBox = e.target.value; draw(); };
+  // the people you buy for: kept with your data (synced and in backups), so no names are in the app itself
+  function drawPeople(edit) {
+    const box = $('#spPeople'), P = people();
+    if (edit) {
+      box.innerHTML = `<small class="mute">People you buy for, separated by commas:</small> <input id="ppIn" value="${esc(P.join(', '))}" placeholder="for example your children"> <button id="ppSave">Save</button> <a href="#" id="ppCancel"><small>cancel</small></a>`;
+      const save = async () => { const want = [...new Set($('#ppIn').value.split(',').map(x => x.trim()).filter(Boolean))];
+        for (const n of Object.keys(S.people)) if (!want.includes(n)) S.people[n] = false;
+        for (const n of want) S.people[n] = true;
+        await dbPut('meta', S.people, 'people'); setFamilyBox(); txCatCache.clear(); drawPeople(); draw(); toast(want.length ? 'Saved: ' + want.join(', ') : 'No one saved'); };
+      $('#ppSave').onclick = save; $('#ppIn').onkeydown = e => { if (e.key === 'Enter') save(); };
+      $('#ppCancel').onclick = e => { e.preventDefault(); drawPeople(); }; $('#ppIn').focus(); return;
+    }
+    box.innerHTML = `<small class="mute">${P.length ? `People you buy for: <b>${esc(P.join(', '))}</b>` : 'Add the people you buy for, such as your children, to sort purchases as for them or as gifts.'} <a href="#" id="ppEdit">${P.length ? 'change' : 'add'}</a></small>`;
+    $('#ppEdit').onclick = e => { e.preventDefault(); drawPeople(1); };
+  }
   el.onclick = async e => {
     const sv = e.target.closest('[data-spnamesave]'), au = e.target.closest('[data-spnameauto]'); if (!sv && !au) return;
     const k = (sv || au).dataset.spnamesave || (sv || au).dataset.spnameauto, g = [...new Map(all.map(i => [payKey(i), 1])).keys()].includes(k) ? all.filter(i => payKey(i) === k) : [];
@@ -4761,7 +4792,7 @@ async function openItem(id) {
       <div class="sortq"><div class="sortl">Applies to</div><div class="seg wseg wscope"><button data-sc="one" class="on">Only this one</button><button data-sc="payee">Every one from “${esc(nm(it))}”${nPay > 1 ? ` (${nPay})` : ''}</button></div></div>
       <div class="sortq"><div class="sortl">Who pays in the end</div>${seg('payer', P.v, PAYER_L)}
         <small class="mute">${work ? 'For work: kept on the day, left out of your spending, listed under “Not counted · for work” on the month page. ' : P.v === 'other' ? 'Counted under “Paid for others”; when they pay you back, that comes in as money back and evens it out. ' : ''}${by({...P, q: 'payer', next: nextOf('payer')}, P.by === 'auto' && isOwed(it) ? 'from your category “Utlägg”' : '')}</small></div>
-      <div class="sortq${work ? ' sortoff' : ''}"><div class="sortl">Who it was for</div>${seg('who', W.v, WHO_L)}
+      <div class="sortq${work ? ' sortoff' : ''}"><div class="sortl">Who it was for</div>${seg('who', W.v, whoL())}
         <small class="mute">${work ? 'Not asked while your employer pays.' : by({...W, q: 'who', next: nextOf('who')}, W.mail ? `from the ${MAIL_SRC[S.mailBy.get(it.id).src]} receipt in your email, bought on ${esc(W.v)}’s account` : W.by === 'auto' && W.v !== 'me' ? 'from your category' : '')}</small></div>
       <div class="sortq${work ? ' sortoff' : ''}"><div class="sortl">What it was</div><select data-swhat${work ? ' disabled' : baseCls(it, it.box)}>${boxOptions(it.box || '', work ? 'For work: not counted' : baseLabel(it))}</select>
         <small class="mute">${work ? 'Not counted, so in no box.' : by({by: whatBy, q: 'what', next: nextOf('what')}, whatBy === 'auto' ? whyBox(it) : '')}${it.tags?.length ? ` · Your Swedish category: ${it.tags.map(t => `<a href="#/search" data-tag="${esc(t)}">#${esc(t)}</a>`).join(' ')}${it.meta?.Category && it.meta.Category !== it.tags[0] ? ' · ' + esc(it.meta.Category) : ''}` : ''}</small></div>
@@ -4823,7 +4854,7 @@ async function openItem(id) {
     $$('[data-sc]', b).forEach(x => x.onclick = () => $$('[data-sc]', b).forEach(y => y.classList.toggle('on', y === x)));
     let toPayeeWas = false;
     const sortDone = async msg => { indexItems(); route(); await openItem(it.id); if (toPayeeWas) $$('[data-sc]').forEach(y => y.classList.toggle('on', y.dataset.sc === 'payee')); toast(msg); };
-    $$('[data-sq]', b).forEach(x => x.onclick = async () => { toPayeeWas = toPayee(); const q = x.dataset.sq, v = x.dataset.sv, L = q === 'payer' ? PAYER_L : WHO_L;
+    $$('[data-sq]', b).forEach(x => x.onclick = async () => { toPayeeWas = toPayee(); const q = x.dataset.sq, v = x.dataset.sv, L = q === 'payer' ? PAYER_L : whoL();
       await setSort(it, q, v, toPayeeWas); await sortDone(`${toPayeeWas ? `Every one from “${nm(it)}”` : 'This purchase'}: ${q === 'payer' ? 'paid by ' + L[v].toLowerCase() : v === 'me' ? 'for you' : v.startsWith('gift:') ? L[v].toLowerCase() : 'for ' + L[v]}`); });
     if ($('[data-swhat]', b)) $('[data-swhat]', b).onchange = async e => { toPayeeWas = toPayee(); await setSort(it, 'what', e.target.value || null, toPayeeWas); await sortDone(e.target.value ? `${toPayeeWas ? `Every one from “${nm(it)}”` : 'This purchase'}: ${boxLabel(spendBox(it))}` : 'Back to Lifelog’s guess'); };
     $$('[data-sreset]', b).forEach(x => x.onclick = async e => { e.preventDefault(); const q = x.dataset.sreset, own = q === 'payer' ? !!it.payer : q === 'who' ? whoOf(it).by === 'you' : !!it.box;
@@ -4876,7 +4907,7 @@ function nearestPlace(ll, max) {
   for (const q of S.places.values()) { if (q.alias || !q.ll) continue; const d = hav(q.ll, ll); if (d < bd) { bd = d; best = q.id; } }
   return best ? rootOf(best) : null;
 }
-// a placed shop also covers its name variants: "ICA Kvantum Bea" = "ICA KVANTUM BEA LIVSME ENSKEDE" (each word of the placed name, at least two)
+// a placed shop also covers its name variants: "ICA Kvantum Torget" = "ICA KVANTUM TORGET LIVSME STADEN" (each word of the placed name, at least two)
 const geoKeyCache = new Map();
 function geoKeyFor(title) {
   const k = shopKey(title); if (!k) return null;
@@ -6034,7 +6065,7 @@ function storePlaces() {        // each store's place: from purchases already li
   for (const st of new Set([...S.rcpt.values()].map(r => r.store))) {
     const m = n.get(st), best = m && [...m.entries()].sort((a, b) => b[1] - a[1])[0], c = chainOf([...S.rcpt.values()].find(r => r.store === st));
     const ws = storeWords(st), named = ws.length ? [...S.places.values()].filter(p => !p.mergedInto && chainPlace(c, p.id) && ws.every(w => shopKey(placeName(p.id)).split(' ').includes(w))).map(p => rootOf(p.id)) : [];
-    // a place at the store's street in the same area ("Sickla köpkvarter" on Siroccogatan), named by its address or the mall
+    // a place at the store's street in the same area (a shopping centre on the same street), named by its address or the mall
     const addr = [...S.rcpt.values()].find(r => r.store === st && r.addr)?.addr || '', street = shopKey(addr.split(',')[0]).replace(/\s*\d.*$/, '').trim();
     const disp = p => shopKey([placeName(p.id), p.g?.name, p.g?.display].join(' '));
     const full = shopKey(addr.split(',')[0]), mall = /k(o|ö)pkvarter|k(o|ö)pcentrum|centrum|galleria|\bmall\b/i;
@@ -7263,7 +7294,7 @@ function archiveCardHtml() {
       ${back.length ? `<tr><td>Money back from shops</td><td class="r">${back.length.toLocaleString(LANG)}</td><td class="r">${fmtMoney(sum(back))}</td></tr>` : ''}
       <tr><td>Bills and fees</td><td class="r">${bills.toLocaleString(LANG)}</td><td class="r">${fmtMoney(sum(tx.filter(r => r.bill)))}</td></tr>
       ${Object.keys(INC_L).filter(k => by(k).length).map(k => `<tr><td>💰 ${INC_L[k]}</td><td class="r">${by(k).length.toLocaleString(LANG)}</td><td class="r">${fmtMoney(sum(by(k)))}</td></tr>`).join('')}</table>
-    <p class="mute"><small>Only yours: rows marked Tove, account 752 199 188 and the joint card were left out, and so were transfers between your accounts and cash.${copies ? ` ${copies} turned out to be copies of purchases you already had, and are counted once.` : ''}</small></p>
+    <p class="mute"><small>Only yours: rows marked as someone else’s, their accounts and the joint card were left out, and so were transfers between your accounts and cash.${copies ? ` ${copies} turned out to be copies of purchases you already had, and are counted once.` : ''}</small></p>
     <div class="btns"><button id="arcUndo">Remove what it added</button></div></div>`;
 }
 function oldCardHtml() {
@@ -7988,7 +8019,7 @@ async function exportBackup(withTl, withFiles, onProg, opt = {}) {
   const parts = [`{"format":"lifelog-backup","v":${BACKUP_V},"app":${APP_V},"exported":${JSON.stringify(new Date().toISOString())}`];
   const items = [...S.items.values()];
   const places = [...S.places.values()].map(({en, edays, ...p}) => p);     // counts are worked out again on restore
-  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"parkFix":${JSON.stringify(S.parkFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"stopFix":${JSON.stringify(S.stopFix || {})}`, `,"tripSheets":${JSON.stringify(S.tripSheets || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
+  parts.push(`,"items":${JSON.stringify(items)}`, `,"places":${JSON.stringify(places)}`, `,"settings":${JSON.stringify(S.settings)}`, `,"modeFix":${JSON.stringify(S.modeFix)}`, `,"visitFix":${JSON.stringify(S.visitFix)}`, `,"shopFix":${JSON.stringify(S.shopFix)}`, `,"noLunch":${JSON.stringify(S.noLunch || {})}`, `,"mail":${JSON.stringify(S.mail)}`, `,"billFix":${JSON.stringify(S.billFix || {})}`, `,"parkFix":${JSON.stringify(S.parkFix || {})}`, `,"spendFix":${JSON.stringify(S.spendFix || {})}`, `,"whoFix":${JSON.stringify(S.whoFix || {})}`, `,"payerFix":${JSON.stringify(S.payerFix || {})}`, `,"stopFix":${JSON.stringify(S.stopFix || {})}`, `,"tripSheets":${JSON.stringify(S.tripSheets || {})}`, `,"people":${JSON.stringify(S.people || {})}`, `,"nameFix":${JSON.stringify(S.nameFix || {})}`, `,"shopGeo":${JSON.stringify(S.shopGeo || {})}`, `,"receipts":${JSON.stringify([...S.rcpt.values()])}`, `,"prodGroup":${JSON.stringify(S.prodGroup || {})}`);
   if (S.archive?.recs) parts.push(`,"archive":${JSON.stringify(S.archive)}`);
   if (YT.rows?.length) parts.push(`,"youtube":${JSON.stringify(YT.rows)}`);
   if (WEB.rows?.length) parts.push(`,"web":${JSON.stringify(WEB.rows)}`);
@@ -8054,7 +8085,7 @@ async function importBackup(file, onProg) {
   }
   if (d.shopFix) await dbPut('meta', {...S.shopFix, ...d.shopFix}, 'shopFix');
   if (d.billFix) await dbPut('meta', {...S.billFix, ...d.billFix}, 'billFix');
-  for (const F of ['spendFix', 'whoFix', 'payerFix', 'nameFix', 'stopFix', 'tripSheets']) if (d[F]) await dbPut('meta', {...(S[F] || {}), ...d[F]}, F);
+  for (const F of ['spendFix', 'whoFix', 'payerFix', 'nameFix', 'stopFix', 'tripSheets', 'people']) if (d[F]) await dbPut('meta', {...(S[F] || {}), ...d[F]}, F);
   if (d.shopGeo) await dbPut('meta', {...S.shopGeo, ...d.shopGeo}, 'shopGeo');
   if (d.settings) await dbPut('meta', d.settings, 'settings');
   if (d.modeFix) await dbPut('meta', {...S.modeFix, ...d.modeFix}, 'modeFix');
@@ -8115,6 +8146,7 @@ async function loadState() {
   S.billFix = (await dbGet('meta', 'billFix')) || {};
   S.spendFix = (await dbGet('meta', 'spendFix')) || {};
   S.whoFix = (await dbGet('meta', 'whoFix')) || {}; S.payerFix = (await dbGet('meta', 'payerFix')) || {};
+  await loadPeople();
   // "for work" was a box; it is now who pays in the end
   if (Object.values(S.spendFix).includes('work')) { for (const [k, v] of Object.entries(S.spendFix)) if (v === 'work') { S.payerFix[k] = 'work'; delete S.spendFix[k]; } await dbPut('meta', S.spendFix, 'spendFix'); await dbPut('meta', S.payerFix, 'payerFix'); }
   S.nameFix = (await dbGet('meta', 'nameFix')) || {};
