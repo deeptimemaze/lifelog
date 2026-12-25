@@ -145,7 +145,7 @@ const os = (s, m='readonly') => db.transaction(s, m).objectStore(s);
 const dbGet = (s, k) => rq(os(s).get(k));
 const dbAll = s => rq(os(s).getAll());
 const dbKeys = s => rq(os(s).getAllKeys());
-const APP_V = 164, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
+const APP_V = 165, BACKUP_V = 2;    // APP_V follows the cache name in sw.js
 // every write also tells sync.js, which records edits to purchases, notes, places and your corrections
 const dbPut = (s, v, k) => { syncTrack(s, v, k); return rq(os(s, 'readwrite').put(v, k)); };
 const dbDel = (s, k) => { if (s === 'items' || s === 'places') syncTrack(s, undefined, k); return rq(os(s, 'readwrite').delete(k)); };
@@ -7855,6 +7855,40 @@ function applyTheme() {
   document.querySelector('meta[name=theme-color]').content = dk ? '#050505' : '#eeeee8';
 }
 darkQ.addEventListener?.('change', () => applyTheme());
+// ---- Storage: the browser only reports one total for the whole web address, which Lifelog shares with Crate and Drift
+// (deeptimemaze.github.io). So Lifelog measures what every app there keeps, and takes its part of the real total:
+// offline files exactly, and the database total (stored compressed) split by how much each database holds.
+const rawSize = v => { if (v == null) return 0; if (v instanceof Blob) return v.size; if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return v.byteLength;
+  if (typeof v === 'string') return v.length; if (typeof v !== 'object') return 8; let n = 0; if (Array.isArray(v)) { for (const x of v) n += rawSize(x) + 1; return n; } for (const k in v) n += k.length + rawSize(v[k]); return n; };
+async function idbRawSize(name) {
+  const d = await new Promise((res, rej) => { const r = indexedDB.open(name); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); r.onupgradeneeded = () => { r.transaction.abort(); }; });
+  let n = 0;
+  try { for (const st of d.objectStoreNames) n += await new Promise((res, rej) => { let b = 0; const q = d.transaction(st).objectStore(st).openCursor();
+    q.onsuccess = () => { const c = q.result; if (!c) return res(b); b += rawSize(c.key) + rawSize(c.value); c.continue(); }; q.onerror = () => rej(q.error); }); }
+  finally { d.close(); }
+  return n;
+}
+async function storageShare(mineDb, mineCache) {
+  const est = await navigator.storage.estimate(); if (!indexedDB.databases) return {est, mine: null};
+  let cacheAll = 0, cacheMine = 0;
+  if (self.caches) for (const k of await caches.keys()) { let b = 0; const c = await caches.open(k);
+    for (const r of await c.keys()) { const x = await c.match(r); b += +x.headers.get('content-length') || (await x.blob()).size; }
+    cacheAll += b; if (mineCache(k)) cacheMine += b; }
+  let rawAll = 0, rawMine = 0;
+  for (const {name} of await indexedDB.databases()) { if (!name) continue; const n = await idbRawSize(name).catch(() => 0); rawAll += n; if (mineDb(name)) rawMine += n; }
+  const idb = est.usageDetails?.indexedDB ?? Math.max(0, est.usage - cacheAll);
+  const mine = Math.min(est.usage, (rawAll ? idb * rawMine / rawAll : 0) + cacheMine);
+  return {est, mine, others: Math.max(0, est.usage - mine)};
+}
+const fmtMB = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB';
+async function fillStorageUse() {
+  const el = $('#stoUse'); if (!el) return;
+  try { const {est, mine, others} = await storageShare(n => n.startsWith('lifelog'), k => k.startsWith('lifelog-'));
+    if (!$('#stoUse')) return;
+    $('#stoUse').innerHTML = mine == null ? `This web address uses ${fmtMB(est.usage)} of ${fmtMB(est.quota)} the browser allows, shared with Crate and Drift.`
+      : `Lifelog uses about ${fmtMB(mine)} on this device, of ${fmtMB(est.quota)} the browser allows.${others > 1e6 ? `<br><span class="mute"><small>Crate and Drift share this web address and use about ${fmtMB(others)} more.</small></span>` : ''}`;
+  } catch (e) { el.textContent = ''; }
+}
 async function renderData() {
   const info = await dbGet('meta', 'timelineInfo');
   const est = navigator.storage?.estimate ? await navigator.storage.estimate() : null;
@@ -7937,7 +7971,7 @@ async function renderData() {
     <div class="card"><h3>Bills and off the timeline</h3><p>Bills, and purchases with no real place or time (online shopping, gifts, Swish, money paid back), are counted on the month page instead of in the day's timeline. ${S.recurPayee?.size || 0} payees count as bills, ${Object.values(S.billFix || {}).filter(v => v === 'off').length} are off the timeline by your choice.</p><div class="btns"><button data-bills>Manage…</button></div></div>
 
     <div class="card"><h3>Storage</h3>
-      <p>${est ? `Using ${(est.usage / 1e6).toFixed(0)} MB of ${(est.quota / 1e9).toFixed(1)} GB available.` : ''} ${persisted ? '✓ Protected from automatic cleanup.' : ''}</p>
+      <p id="stoUse">${est ? 'Measuring…' : ''}</p>${persisted ? '<p>✓ Protected from automatic cleanup.</p>' : ''}
       ${persisted ? '' : '<p class="mute"><small>Browsers may clear site data that is not used for a while. Ask for protection, and on iPhone add Lifelog to your Home Screen.</small></p><button id="persist">Protect my data</button>'}
       <div class="btns"><button class="danger" id="wipe">Delete everything…</button></div></div>
   </div>`;
@@ -8004,6 +8038,7 @@ async function renderData() {
   $('#bkInBtn').onclick = () => $('#bkIn').click();
   if ($('#awList')) $('#awList').onclick = () => openAway();
   $('#bkIn').onchange = async e => { const f = e.target.files[0]; if (f) { try { const msg = await importBackup(f, m => $('#bkProg').textContent = m); $('#bkProg').textContent = msg || ''; toast(msg || 'Backup restored'); } catch (er) { $('#bkProg').textContent = 'Restore failed: ' + er.message; } } };
+  fillStorageUse();
   const ps = $('#persist'); if (ps) ps.onclick = async () => { const ok = await navigator.storage.persist(); toast(ok ? 'Data protected' : 'The browser declined. On iPhone, add to Home Screen first.'); renderData(); };
   $('#wipe').onclick = async () => {
     if (!confirm(SY.on ? 'Delete ALL Lifelog data on this device: timeline, places, notes, photos and files? Your encrypted copy in Dropbox is kept, and this device fills up again from it while sync is on (disconnect first to keep it empty).' : 'Delete ALL Lifelog data on this device: timeline, places, notes, photos and files? This cannot be undone.')) return;
